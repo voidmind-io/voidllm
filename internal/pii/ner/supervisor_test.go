@@ -91,6 +91,9 @@ func stopSupervisor(t *testing.T, sup *Supervisor) {
 }
 
 func TestSupervisor_StartReadyAndStop(t *testing.T) {
+	// The environment of the helper is checked, so no setting of the machine
+	// that runs the test may reach it.
+	t.Setenv(stuckTimeoutEnv, "")
 	m := nertest.NewModel(t)
 	sup, socketDir := newSupervisor(t, m, nil)
 	if err := sup.Start(context.Background()); err != nil {
@@ -268,6 +271,68 @@ func TestSupervisor_RestartsAStuckHelper(t *testing.T) {
 			t.Errorf("log lacks %q: %s", want, out)
 		}
 	}
+}
+
+// A failure of a request that an earlier helper was sent says nothing about
+// the current one, and a report still queued for that one takes no place of
+// its successor's.
+func TestSupervisor_LateFailureOfAnEarlierHelper(t *testing.T) {
+	t.Parallel()
+	earlier := &instance{client: &Client{}, suspect: make(chan struct{}, 1)}
+	current := &instance{client: &Client{}, suspect: make(chan struct{}, 1)}
+	sup := &Supervisor{}
+	sup.reportFailure(current.client, errTransport)
+	sup.cur.Store(earlier)
+	sup.reportFailure(earlier.client, errTransport)
+	sup.cur.Store(current)
+	sup.reportFailure(earlier.client, errTransport)
+	if len(current.suspect) != 0 {
+		t.Fatal("a suspicion without a current helper or of an earlier one")
+	}
+	sup.reportFailure(current.client, errTransport)
+	if len(current.suspect) != 1 {
+		t.Fatal("no suspicion of the current helper")
+	}
+}
+
+// The failure of a replacement is acted on, also while a report about the
+// helper before it is still queued.
+func TestSupervisor_ReplacementIsProbedAfterAQueuedReport(t *testing.T) {
+	m := nertest.NewModel(t)
+	sup, _ := newSupervisor(t, m, nil)
+	// Only a suspicion probes within this test.
+	sup.opts.ProbeInterval = time.Hour
+	sup.opts.ProbeTimeout = 300 * time.Millisecond
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer stopSupervisor(t, sup)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	until := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.After(4 * time.Second)
+		for !cond() {
+			select {
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s: starts=%d", what, m.Starts(t))
+			case <-tick.C:
+			}
+		}
+	}
+	first := sup.cur.Load()
+	// Every probe fails from here on, so a suspicion restarts the helper.
+	m.SetMode(t, "hang")
+	sup.reportFailure(first.client, errTransport)
+	until("the first helper to go", func() bool { return sup.cur.Load() != first })
+	m.SetMode(t, "ok")
+	until("the replacement", func() bool { return sup.cur.Load() != nil })
+	// The loop of the first helper is gone: this one stays queued.
+	first.suspect <- struct{}{}
+	second, starts := sup.cur.Load(), m.Starts(t)
+	m.SetMode(t, "hang")
+	sup.reportFailure(second.client, errTransport)
+	until("the replacement to be probed", func() bool { return m.Starts(t) > starts })
 }
 
 // The limit of one model run reaches the helper through its environment.

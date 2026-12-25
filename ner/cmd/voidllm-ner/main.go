@@ -58,11 +58,19 @@ const stuckTimeoutEnv = "VOIDLLM_NER_STUCK_TIMEOUT"
 // the model takes too long. VoidLLM looks for it in the error line.
 const stuckCode = "inference_stuck"
 
+// stuckNotPositive refuses a limit of zero or less. VoidLLM looks for "stuck
+// timeout" in the error line.
+const stuckNotPositive = "stuck timeout must be positive"
+
 // defaultStuckTimeout is the longest one run of the model may take unless
 // -stuck-timeout says otherwise. It is several times the longest normal run:
 // one batch of the accurate model on a busy CPU with one thread per session
 // takes up to about half a minute.
 const defaultStuckTimeout = 3 * time.Minute
+
+// stuckLogTimeout bounds how long ending a stuck helper waits for its log
+// line to be written.
+const stuckLogTimeout = time.Second
 
 // shutdownTimeout bounds the wait for running requests at shutdown.
 const shutdownTimeout = 10 * time.Second
@@ -156,24 +164,30 @@ func parseFlags(args []string) (options, error) {
 		return o, errors.New("unexpected arguments")
 	}
 	set := setFlags(fs)
-	// The helper VoidLLM starts takes this one setting from the environment
-	// too: VoidLLM passes no flag for it.
-	if v := os.Getenv(stuckTimeoutEnv); v != "" && !set["stuck-timeout"] {
-		if err := fs.Set("stuck-timeout", v); err != nil {
-			return o, fmt.Errorf("stuck timeout: environment variable %s: %w", stuckTimeoutEnv, err)
-		}
-	}
-	if o.cfg.StuckTimeout <= 0 {
-		return o, errors.New("stuck timeout must be positive")
-	}
 	if err := model.ValidateDevice(o.cfg.Device, o.cfg.GPUID, set["gpu-id"]); err != nil {
 		return o, err
 	}
 	if !filepath.IsAbs(o.workdir) {
 		return o, errors.New("-workdir must be absolute")
 	}
+	// A flag the operator gave is checked whatever the run is for; the default
+	// is positive.
+	if o.cfg.StuckTimeout <= 0 {
+		return o, errors.New(stuckNotPositive)
+	}
 	if o.checkRuntime {
 		return o, nil
+	}
+	// The helper VoidLLM starts takes this one setting from the environment
+	// too: VoidLLM passes no flag for it. It is read after the runtime check,
+	// which runs no model: a wrong value must not pass for an unusable GPU.
+	if v := os.Getenv(stuckTimeoutEnv); v != "" && !set["stuck-timeout"] {
+		if err := fs.Set("stuck-timeout", v); err != nil {
+			return o, fmt.Errorf("stuck timeout: environment variable %s: %w", stuckTimeoutEnv, err)
+		}
+	}
+	if o.cfg.StuckTimeout <= 0 {
+		return o, errors.New(stuckNotPositive)
 	}
 	if o.socket == "" || o.cfg.Dir == "" {
 		return o, errors.New("-socket and -model-dir are required")
@@ -328,14 +342,24 @@ func stuckFlag(fs *flag.FlagSet, cfg *model.Config) {
 
 // endStuck returns what ends the process when a run of the model takes too
 // long. A native call cannot be interrupted, so there is no orderly shutdown,
-// which would wait for it: the line is logged and exit ends every thread.
+// which would wait for it: the line is logged and exit ends every thread. A
+// log that nobody reads blocks its writer, so the line gets stuckLogTimeout
+// and the process ends either way.
 func endStuck(log *slog.Logger, exit func(int)) func(run, limit time.Duration) {
 	return func(run, limit time.Duration) {
-		log.LogAttrs(context.Background(), slog.LevelError, "voidllm-ner failed",
-			slog.String("error", stuckCode),
-			slog.Int64("run_ms", run.Milliseconds()),
-			slog.Int64("limit_ms", limit.Milliseconds()),
-		)
+		written := make(chan struct{})
+		go func() {
+			defer close(written)
+			log.LogAttrs(context.Background(), slog.LevelError, "voidllm-ner failed",
+				slog.String("error", stuckCode),
+				slog.Int64("run_ms", run.Milliseconds()),
+				slog.Int64("limit_ms", limit.Milliseconds()),
+			)
+		}()
+		select {
+		case <-written:
+		case <-time.After(stuckLogTimeout):
+		}
 		exit(1)
 	}
 }

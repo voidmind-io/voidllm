@@ -807,7 +807,7 @@ VoidLLM starts whether or not the helper is reachable or licensed. It asks the h
 | Helper ready, license includes the service | `200` | `"pii_detector":"ok"` |
 | Helper ready or without its own license, the license of VoidLLM does not include the service | `200` | `"pii_detector":"license_required"` |
 | Helper without a valid license, the license of VoidLLM includes the service | `200` | `"pii_detector":"helper_license_required"` |
-| Helper not ready for any other reason, whatever the license of VoidLLM, `mode: sidecar` | `503` | `"pii_detector":"down"` and `"pii_detector_reason"`: `loading`, `unreachable`, `unauthorized`, `wrong_model`, `unsupported_labels` or `invalid_response` |
+| Helper not ready for any other reason, whatever the license of VoidLLM, `mode: sidecar` (and `managed`) | `503` | `"pii_detector":"down"` and `"pii_detector_reason"`: `loading`, `unreachable`, `unauthorized`, `wrong_model`, `unsupported_labels` or `invalid_response` |
 | The same in `mode: remote` | `200` | `"status":"ok"`, `"pii_detector":"down"` and `"pii_detector_reason"` as above |
 
 In `mode: sidecar`, as with the managed helper, every instance has a helper of its own, so a load balancer can send requests to an instance whose helper works. A central helper (`mode: remote`) is shared: its outage would take every instance out of the load balancer at once, with the API, the UI and the models without the PII filter. VoidLLM therefore stays ready, and only the requests that need detection are refused with `503`. Watch `pii_detector` in `/readyz` or the metric `voidllm_pii_ner_up` to notice the outage. A database error and a shutdown answer `503` in every mode.

@@ -529,13 +529,34 @@ func TestRemoteNER_OutageByMode(t *testing.T) {
 			e := newRemoteNERApp(t, enterprise, nil)
 			e.a.cfg.Settings.PII.NER.Mode = mode
 			e.waitState(t, ner.StateReady)
+			app := fiber.New()
+			app.Get("/readyz", health.Readiness(database, nil, e.a.readinessOptions()...))
+			if mode == config.NERModeRemote {
+				// Down and ready again: the instance stays ready throughout.
+				readyz := func(detector string) {
+					t.Helper()
+					status, _, body := previewRequestGet(t, app, "/readyz")
+					if status != http.StatusOK || !strings.Contains(body, `"pii_detector":"`+detector+`"`) {
+						t.Errorf("readyz = %d %s, want 200 %s", status, body, detector)
+					}
+				}
+				e.fake.SetMode(nertest.ServiceLoading)
+				e.waitFor(t, "loading", func() bool {
+					_, _, why := e.a.nerService.Status()
+					return why == "loading"
+				})
+				readyz("down")
+				e.refused(t, "pii_detector_unavailable")
+				e.fake.SetMode(nertest.ServiceReady)
+				e.waitState(t, ner.StateReady)
+				readyz("ok")
+				e.forwarded(t)
+			}
 			e.fake.Stop()
 			e.waitFor(t, "unreachable", func() bool {
 				_, _, why := e.a.nerService.Status()
 				return why == "unreachable"
 			})
-			app := fiber.New()
-			app.Get("/readyz", health.Readiness(database, nil, e.a.readinessOptions()...))
 			status, _, body := previewRequestGet(t, app, "/readyz")
 			var b map[string]string
 			if err := json.Unmarshal([]byte(body), &b); err != nil {

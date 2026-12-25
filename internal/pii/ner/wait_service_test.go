@@ -265,14 +265,15 @@ func TestService_WaitRaisesNoSuspicionOfManagedHelper(t *testing.T) {
 	stub := startStub(t, h)
 	// After startStub, so that it runs before the server is closed.
 	t.Cleanup(func() { close(release) })
-	sup := &Supervisor{suspectCh: make(chan struct{}, 1)}
-	sup.cur.Store(&instance{client: stub.client, sha: testSHA})
+	sup := &Supervisor{}
+	inst := &instance{client: stub.client, sha: testSHA, suspect: make(chan struct{}, 1)}
+	sup.cur.Store(inst)
 	svc := newService(sup, ServiceOptions{Timeout: 2 * time.Second})
 	if _, err := svc.Detect(context.Background(), "org", []string{"Anna was here"}); !errors.Is(err, errBusy) {
 		t.Errorf("err = %v, want busy", err)
 	}
-	if requests.Load() != 2 || len(sup.suspectCh) != 0 {
-		t.Errorf("requests = %d, suspicions = %d", requests.Load(), len(sup.suspectCh))
+	if requests.Load() != 2 || len(inst.suspect) != 0 {
+		t.Errorf("requests = %d, suspicions = %d", requests.Load(), len(inst.suspect))
 	}
 }
 

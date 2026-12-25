@@ -159,7 +159,7 @@ func parseServeFlags(args []string, lookup func(string) string) (serveOptions, e
 	}
 	set := setFlags(fs)
 	if o.cfg.StuckTimeout <= 0 {
-		return o, errors.New("-stuck-timeout must be positive")
+		return o, errors.New(stuckNotPositive)
 	}
 	if err := model.ValidateDevice(o.cfg.Device, o.cfg.GPUID, set["gpu-id"]); err != nil {
 		return o, err

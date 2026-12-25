@@ -61,7 +61,7 @@ The managed mode makes no network connection of its own. The one connection Void
 
 ## A model run that hangs
 
-A call into the model runtime cannot be interrupted, and a helper whose model hangs still answers `/healthz` and `/readyz`. The helper therefore times every single run of its model, one batch and not a whole request. When one run takes longer than `-stuck-timeout` (`VOIDLLM_NER_STUCK_TIMEOUT`, default `3m`), it logs the code `inference_stuck` with the two durations, no content, and ends itself with exit status 1. Waiting for a free worker, loading the model and the first run on a GPU are not part of a run.
+A call into the model runtime cannot be interrupted, and a helper whose model hangs still answers `/healthz` and `/readyz`. The helper therefore times every single run of its model, one batch and not a whole request. When one run takes longer than `-stuck-timeout` (`VOIDLLM_NER_STUCK_TIMEOUT`, default `3m`), it logs the code `inference_stuck` with the two durations, no content, and ends itself with exit status 1. Waiting for a free worker, loading the model and the first run on a GPU are not part of a run; preparing and decoding the texts of a request count towards its batches.
 
 - **Who restarts it.** In managed mode VoidLLM does, with the backoff described above. As a [service of its own](#as-a-service-of-its-own), sidecar included, Kubernetes or the restart policy of the container does; the [examples](../examples/ner-service/README.md) set one. A helper you start yourself needs a supervisor.
 - **Until then** requests run into their timeout and are refused. Nothing is sent without the detection that was asked for.

@@ -37,7 +37,8 @@ func (h *hangRunner) Extract(_ context.Context, texts, _ []string) ([][]glinerEn
 }
 
 // openHanging opens a model of the given kind over a runner that hangs.
-func openHanging(t *testing.T, kind Kind, h *hangRunner, cfg Config) *Loaded {
+// closeModel, when given, is what closes the model.
+func openHanging(t *testing.T, kind Kind, h *hangRunner, cfg Config, closeModel ...func() error) *Loaded {
 	t.Helper()
 	cfg.Dir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg.Dir, "m.onnx"), []byte("x"), 0o600); err != nil {
@@ -46,6 +47,9 @@ func openHanging(t *testing.T, kind Kind, h *hangRunner, cfg Config) *Loaded {
 	cfg.Kind, cfg.Workers, cfg.Threads, cfg.ChunkTokens, cfg.OverlapTokens = kind, 1, 1, 400, 64
 	l, err := openWith(context.Background(), cfg, func(context.Context, Config, string) (*backend, error) {
 		be := &backend{native: []string{"B-PER"}, close: func() error { return nil }}
+		if len(closeModel) > 0 {
+			be.close = closeModel[0]
+		}
 		if kind == KindTokCls {
 			be.tok = []tokRunner{h}
 		} else {
@@ -239,4 +243,147 @@ func TestNoLimitTimesNothing(t *testing.T) {
 		t.Error("watched without a limit")
 	}
 	d.workers.release(r)
+}
+
+// hookedDog is manualDog with a function that runs once, at the next read of
+// the clock: between what a scan has read and what it decides.
+func hookedDog(r glinerRunner, limit time.Duration) (d *watchdog, be *backend, clock *atomic.Int64, hook *func(), reported *int) {
+	clock, hook, reported = new(atomic.Int64), new(func()), new(int)
+	d = newWatchdog(limit, func(time.Duration, time.Duration) { *reported++ }, func() time.Duration {
+		at := time.Duration(clock.Load())
+		if f := *hook; f != nil {
+			*hook = nil
+			f()
+		}
+		return at
+	})
+	be = &backend{gliner: []glinerRunner{r}}
+	d.wrap(be)
+	return d, be, clock, hook, reported
+}
+
+// What ended between the reads of a scan is not stuck, however old it looked.
+func TestStaleObservationIsNotStuck(t *testing.T) {
+	t.Parallel()
+	for name, meanwhile := range map[string]func(t *testing.T, r *batchRunner, be *backend, finish func()) (cleanup func()){
+		"the run ended": func(_ *testing.T, _ *batchRunner, _ *backend, finish func()) func() {
+			finish()
+			return func() {}
+		},
+		// The new run begins at the same time of the clock as the old one.
+		"another run began": func(t *testing.T, r *batchRunner, be *backend, finish func()) func() {
+			finish()
+			return start(t, be, r.hangRunner)
+		},
+		"the batch ended": func(_ *testing.T, r *batchRunner, _ *backend, finish func()) func() {
+			r.done.Add(1)
+			return finish
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := &batchRunner{hangRunner: newHangRunner()}
+			d, be, clock, hook, reported := hookedDog(r, time.Minute)
+			finish := start(t, be, r.hangRunner)
+			clock.Store(int64(time.Hour))
+			cleanup := func() {}
+			*hook = func() {
+				// Back to the start time of the first run for the second one.
+				clock.Store(0)
+				cleanup = meanwhile(t, r, be, finish)
+				clock.Store(int64(time.Hour))
+			}
+			if d.scan() || *reported != 0 {
+				t.Error("reported what had ended")
+			}
+			cleanup()
+		})
+	}
+}
+
+// A batch that ends before the first scan of its run is credited: the next one
+// is not given its time.
+func TestBatchEndedBeforeTheFirstScan(t *testing.T) {
+	t.Parallel()
+	r := &batchRunner{hangRunner: newHangRunner()}
+	d, be, clock, reported := manualDog(r, time.Minute)
+	finish := start(t, be, r.hangRunner)
+	clock.Store(int64(59 * time.Second))
+	r.done.Add(1)
+	clock.Store(int64(61 * time.Second))
+	if d.scan() {
+		t.Fatalf("the second batch got the time of the first: %v", *reported)
+	}
+	clock.Add(int64(time.Minute))
+	if d.scan() {
+		t.Fatal("reported at the limit")
+	}
+	clock.Add(1)
+	if !d.scan() {
+		t.Fatal("the hanging second batch was not reported")
+	}
+	finish()
+}
+
+// One worker that hangs is found while another one keeps working.
+func TestOneOfTwoWorkersHangs(t *testing.T) {
+	t.Parallel()
+	stuck, busy := newHangRunner(), newHangRunner()
+	clock, reported := new(atomic.Int64), []time.Duration{}
+	d := newWatchdog(time.Minute, func(run, _ time.Duration) { reported = append(reported, run) },
+		func() time.Duration { return time.Duration(clock.Load()) })
+	be := &backend{gliner: []glinerRunner{busy, stuck}}
+	d.wrap(be)
+	finishStuck := start(t, &backend{gliner: be.gliner[1:]}, stuck)
+	for range 3 {
+		finish := start(t, be, busy)
+		clock.Add(int64(20 * time.Second))
+		if d.scan() {
+			t.Fatalf("reported within the limit: %v", reported)
+		}
+		finish()
+	}
+	finish := start(t, be, busy)
+	clock.Add(int64(time.Second))
+	if !d.scan() || len(reported) != 1 || reported[0] != 61*time.Second {
+		t.Errorf("reported %v, want the hanging worker", reported)
+	}
+	finish()
+	finishStuck()
+}
+
+// Closing a model waits for a run that is active. The watching goes on while
+// it does, so a hang is still found. The close begins before the run here, so
+// that nothing can be reported before the close is under way.
+func TestStuckRunWhileClosing(t *testing.T) {
+	t.Parallel()
+	reported := make(chan struct{})
+	h := newHangRunner()
+	closing, ran := make(chan struct{}), make(chan struct{})
+	l := openHanging(t, KindTokCls, h, Config{StuckTimeout: 30 * time.Millisecond,
+		OnStuck: func(time.Duration, time.Duration) { close(reported) }},
+		func() error {
+			close(closing)
+			<-ran
+			return nil
+		})
+	closed := make(chan error, 1)
+	go func() { closed <- l.Detector.Close() }()
+	<-closing
+	go func() {
+		defer close(ran)
+		if _, err := l.Detector.Detect(context.Background(), []string{"Anna"}, []string{"PERSON"}, 0.5); err != nil {
+			t.Errorf("Detect: %v", err)
+		}
+	}()
+	<-h.entered
+	select {
+	case <-reported:
+	case <-time.After(4 * time.Second):
+		t.Error("the run was not reported while closing")
+	}
+	close(h.release)
+	if err := <-closed; err != nil {
+		t.Errorf("Close: %v", err)
+	}
 }
