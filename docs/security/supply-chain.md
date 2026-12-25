@@ -29,6 +29,8 @@ Alpha tags (`vX.Y.Z-alpha.N`) publish container images only: the default image, 
 | NER models | `ghcr.io/voidmind-io/models/<id>` | Yes, cosign keyless signature on the manifest digest. Published by hand by the `models.yml` workflow, not on a release |
 | Helm chart | GitHub release `voidllm-X.Y.Z` and OCI artifact `oci://ghcr.io/voidmind-io/charts/voidllm` (stable releases only) | OCI chart: cosign keyless signature on the pushed digest (releases after 0.0.38). The chart archive on the GitHub release is not signed |
 
+Every image and every binary archive built from this version on holds a `THIRD_PARTY_NOTICES` file with license texts for the Go modules compiled into its programs and, where the web UI is included, its npm packages; the default image also covers its Alpine packages. The build fails when such a module or npm package has no license text or its license is not on the list of allowed ones, or when an Alpine package names a license without a stored text. Texts of code inside those packages that is written in other languages are kept by hand. The distroless base of the `-ner` and NER helper images ships its own texts under `/usr/share/doc` and is not part of this check. See [License texts](../deployment/docker.md#license-texts).
+
 The signed checksums, attestations, standalone SBOMs and the OCI chart apply to releases built after this change, starting with the next version. Older releases keep their previous state: their binaries and the chart on the GitHub release are not signed, and they have no standalone SBOM. For those, use the container image.
 
 ## Verify the image signature

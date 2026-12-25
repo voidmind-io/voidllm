@@ -62,6 +62,15 @@ go test ./internal/pricing/...
 
 The generator downloads the v2 provider files for the supported providers, keeps text token prices only and writes the file with sorted keys. Review the diff and commit it.
 
+## Third-Party License Texts
+
+Every image and archive ships `THIRD_PARTY_NOTICES`, written by `scripts/notices` during the build. CI fails when a Go module or npm package of a build has no license text or a license that is not allowed (`scripts/notices/licenses.go`), and when an Alpine package of the default image names a license without a stored text (`scripts/notices/alpine.go`). The helper module is checked when the `ner` job runs. The distroless base of the `-ner` and helper images ships its own texts under `/usr/share/doc` and is not checked. The texts of the packages inside the prebuilt swagger-ui bundle are committed; after an update of `swagger-ui-dist`, recreate them and commit the result:
+
+```bash
+cd ui && npm ci && cd ..
+go run ./scripts/notices -refresh-swagger -ui ui
+```
+
 ## Code Conventions
 
 ### Go
