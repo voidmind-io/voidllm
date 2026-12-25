@@ -10,7 +10,7 @@ order: 4
 
 Zero configuration. VoidLLM creates a SQLite database at `/data/voidllm.db` on first start. Suitable for single-instance deployments.
 
-No driver installation, no connection pooling, no external service. The database file is the only thing you need to back up.
+No driver installation, no connection pooling, no external service. To back up, save the database and the encryption key, see [Backup](#backup).
 
 ## PostgreSQL
 
@@ -48,22 +48,143 @@ After the copy, set `database.driver` and `database.dsn` to the target.
 
 ## Backup
 
+A backup has two parts:
+
+- The database.
+- The encryption key (`settings.encryption_key` in the YAML, or `VOIDLLM_ENCRYPTION_KEY`). Without it, a restored database is of little use: stored provider keys cannot be decrypted and existing API keys are refused. Keep the key with your backup records, but in another safe place than the database copy, for example a secrets manager. Keep your `voidllm.yaml` too.
+
+The database copy holds password hashes, encrypted secrets and usage data. Protect it.
+
 ### SQLite
 
+Do not copy only `voidllm.db` while VoidLLM runs. SQLite writes new data to `voidllm.db-wal` first. A copy of `voidllm.db` alone misses recent data or is even empty.
+
+Stop VoidLLM, copy all `voidllm.db*` files, start it again. The commands below assume the default path `/data/voidllm.db`.
+
+#### Docker
+
+The VoidLLM image has no `sqlite3`. A small helper container copies the files. `voidllm` is the name of your container. With Compose, use the id from `docker compose ps -a -q voidllm`.
+
 ```bash
-# While VoidLLM is running (SQLite supports concurrent reads)
-cp /data/voidllm.db /backup/voidllm-$(date +%Y%m%d).db
+backup="$PWD/voidllm-backup-$(date +%Y%m%d-%H%M)"
+mkdir "$backup"
+
+docker stop -t 60 voidllm
+docker run --rm --volumes-from voidllm -v "$backup":/backup alpine \
+  sh -c 'cp /data/voidllm.db* /backup/'
+docker start voidllm
+```
+
+With the standalone binary, stop the process and copy the `voidllm.db*` files from its data directory.
+
+#### Kubernetes
+
+The names below are those of a Helm release called `voidllm`. Scale to zero, then read the volume from a temporary pod. If a GitOps tool or an autoscaler manages the Deployment, pause it first.
+
+```bash
+kubectl scale deploy/voidllm --replicas=0
+kubectl wait --for=delete pod -l app.kubernetes.io/instance=voidllm,app.kubernetes.io/name=voidllm --timeout=120s
+
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: voidllm-backup
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: backup
+      image: alpine
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: voidllm-data
+EOF
+kubectl wait --for=condition=Ready pod/voidllm-backup
+
+kubectl exec voidllm-backup -- sh -c 'cd /data && tar cf - voidllm.db*' \
+  > voidllm-backup-$(date +%Y%m%d).tar
+
+kubectl delete pod voidllm-backup
+kubectl scale deploy/voidllm --replicas=1
+```
+
+A volume snapshot taken while the Deployment is scaled to zero works too.
+
+#### Without stopping VoidLLM
+
+SQLite's own backup command gives a consistent copy of a running database. It needs all of this:
+
+- `sqlite3` installed on the host, not in the VoidLLM container.
+- The same host as VoidLLM, with direct access to the database directory on a local disk. Do not use it over a network share. With Docker Desktop, the files of a named volume are not reachable from your computer.
+- Read and write access to the database files, as their owner or as root.
+
+```bash
+# Docker on Linux: find the directory of the volume with
+#   docker volume inspect voidllm_data --format '{{ .Mountpoint }}'
+sudo sqlite3 /var/lib/docker/volumes/voidllm_data/_data/voidllm.db \
+  ".timeout 10000" ".backup '/backup/voidllm-$(date +%Y%m%d).db'"
 ```
 
 ### PostgreSQL
+
+`pg_dump` can run while VoidLLM runs.
 
 ```bash
 pg_dump -U voidllm -h postgres voidllm > backup.sql
 ```
 
+## Restore
+
+Stop VoidLLM first. Start it with the same encryption key as when the backup was made.
+
+For SQLite, remove the old database files, including `-wal` and `-shm`, before you copy the backup into place. A leftover `-wal` file does not belong to the restored database and can damage it.
+
+```bash
+# Docker. "$backup" is the directory of the backup you made above.
+docker stop -t 60 voidllm
+docker run --rm --volumes-from voidllm -v "$backup":/backup alpine \
+  sh -c 'rm -f /data/voidllm.db* && cp /backup/voidllm.db* /data/ && chown 101:102 /data/voidllm.db*'
+docker start voidllm
+```
+
+`101:102` is the user of the current image. For an image of 0.0.33 or older, use `100:101`.
+
+On Kubernetes, scale to zero and start the temporary pod as shown above, then:
+
+```bash
+kubectl exec -i voidllm-backup -- sh -c 'rm -f /data/voidllm.db* && tar xf - -C /data' \
+  < voidllm-backup-YYYYMMDD.tar
+```
+
+Delete the pod and scale the Deployment back to 1.
+
+For a backup made with `.backup`, copy the single file to `voidllm.db` after you removed the old files.
+
+For PostgreSQL, restore into a new, empty database and point `database.dsn` to it:
+
+```bash
+psql -U voidllm -h postgres -d voidllm_restored -f backup.sql
+```
+
 ## Upgrading
 
-Take a backup before you upgrade. Schema migrations run at startup, and some change data for good.
+Take a backup before you upgrade. Schema migrations run at startup, and some change data for good. If you come from a 0.0.x version, follow [Upgrading to 1.0](upgrading.md).
 
 Migration `0038_deletion_cleanup` cleans up what earlier versions left behind after deletions:
 
