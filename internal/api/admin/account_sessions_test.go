@@ -1,0 +1,237 @@
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/gofiber/fiber/v3"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/voidmind-io/voidllm/internal/api/admin"
+	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/pkg/keygen"
+)
+
+// A PATCH that fails part way leaves flag, password and sessions as they were.
+func TestUpdateUserIsAllOrNothing(t *testing.T) {
+	t.Parallel()
+	app, database, _ := setupTestApp(t, "file:TestUpdateUserIsAllOrNothing?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "Org", "all-or-nothing")
+	root := hardeningUser(t, database, "root@n.example", true, org.ID, "member")
+	u := hardeningUser(t, database, "user@n.example", false, org.ID, "member")
+	rootToken, userToken := signIn(t, app, root.Email), signIn(t, app, u.Email)
+	if _, err := database.SQL().Exec("CREATE TRIGGER fail_delete BEFORE DELETE ON api_keys " +
+		"BEGIN SELECT RAISE(ABORT, 'session deletion failed'); END"); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	wantStatus(t, app, http.MethodPatch, "/api/v1/users/"+u.ID, rootToken,
+		map[string]any{"is_system_admin": true, "password": "a-new-password"}, http.StatusInternalServerError)
+	wantStatus(t, app, http.MethodGet, "/api/v1/users", userToken, nil, http.StatusForbidden)
+	got, err := database.GetUser(context.Background(), u.ID)
+	if err != nil || got.IsSystemAdmin {
+		t.Errorf("user after a failed update = %+v, %v; want no system admin", got, err)
+	}
+}
+
+// A sign-in that was checking the old password when the password changed gets
+// no session.
+func TestSignInDuringPasswordChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	app, database, _ := setupTestApp(t, "file:TestSignInDuringPasswordChange?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "Org", "sign-in-race")
+	u := hardeningUser(t, database, "user@race.example", false, org.ID, "member")
+	// A slower hash leaves the change time to happen during the check.
+	slow, err := bcrypt.GenerateFromPassword([]byte(hardeningPassword), bcrypt.DefaultCost+1)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if _, err := database.SQL().Exec("UPDATE users SET password_hash = ?", string(slow)); err != nil {
+		t.Fatalf("store hash: %v", err)
+	}
+
+	// The database has one connection. Holding it stops the sign-in before it
+	// reads the hash; asking for it again right after releasing it gets it back
+	// as soon as the hash is read.
+	held, err := database.SQL().Conn(ctx)
+	if err != nil {
+		t.Fatalf("hold connection: %v", err)
+	}
+	waiting := database.SQL().Stats().WaitCount
+	status := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+			strings.NewReader(`{"email":"`+u.Email+`","password":"`+hardeningPassword+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	for database.SQL().Stats().WaitCount == waiting {
+		if ctx.Err() != nil {
+			t.Fatal("the sign-in never asked for the database")
+		}
+		runtime.Gosched()
+	}
+	if err := held.Close(); err != nil {
+		t.Fatalf("release connection: %v", err)
+	}
+	if _, err := database.SQL().ExecContext(ctx, "UPDATE users SET password_hash = 'changed'"); err != nil {
+		t.Fatalf("change password: %v", err)
+	}
+
+	if got := <-status; got != http.StatusUnauthorized {
+		t.Fatalf("sign-in with the replaced password = %d, want 401", got)
+	}
+	var sessions int
+	if err := database.SQL().QueryRow("SELECT COUNT(*) FROM api_keys").Scan(&sessions); err != nil || sessions != 0 {
+		t.Errorf("sessions = %d (%v), want 0", sessions, err)
+	}
+}
+
+// When the reload after a role change fails, this instance stops accepting the
+// user's keys instead of serving them with the old role.
+func TestRoleChangeWithFailingReload(t *testing.T) {
+	t.Parallel()
+	_, database, keyCache := setupTestApp(t, "file:TestRoleChangeWithFailingReload?mode=memory&cache=private")
+	log := slog.New(slog.DiscardHandler)
+	reloader := auth.NewReloader(database, keyCache, log)
+	t.Cleanup(reloader.Stop)
+	app := fiber.New()
+	admin.RegisterRoutes(app, &admin.Handler{
+		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache, KeyReloader: reloader, Log: log,
+	}, keyCache, testHMACSecret, nil)
+	org := mustCreateOrg(t, database, "Org", "failing-reload")
+	root := hardeningUser(t, database, "root@f.example", true, org.ID, "member")
+	admin := hardeningUser(t, database, "admin@f.example", true, org.ID, "member")
+	orgAdmin := hardeningUser(t, database, "org@f.example", false, org.ID, "org_admin")
+	rootToken := signIn(t, app, root.Email)
+	adminToken, orgAdminToken := signIn(t, app, admin.Email), signIn(t, app, orgAdmin.Email)
+	reloader.SetBeforeCommit(func(context.Context) error { return errors.New("reload failed") })
+
+	wantStatus(t, app, http.MethodPatch, "/api/v1/users/"+admin.ID, rootToken,
+		map[string]any{"is_system_admin": false}, http.StatusOK)
+	wantStatus(t, app, http.MethodGet, "/api/v1/users", adminToken, nil, http.StatusUnauthorized)
+
+	var membershipID string
+	if err := database.SQL().QueryRow("SELECT id FROM org_memberships WHERE user_id = ?", orgAdmin.ID).Scan(&membershipID); err != nil {
+		t.Fatalf("membership: %v", err)
+	}
+	wantStatus(t, app, http.MethodPatch, "/api/v1/orgs/"+org.ID+"/members/"+membershipID, rootToken,
+		map[string]any{"role": "member"}, http.StatusOK)
+	wantStatus(t, app, http.MethodGet, "/api/v1/orgs/"+org.ID+"/members", orgAdminToken, nil, http.StatusUnauthorized)
+	// Other users keep their cached keys.
+	wantStatus(t, app, http.MethodGet, "/api/v1/users", rootToken, nil, http.StatusOK)
+}
+
+// System admins cannot end up without an organization through the API.
+func TestSystemAdminKeepsAnOrg(t *testing.T) {
+	t.Parallel()
+	app, database, _ := setupTestApp(t, "file:TestSystemAdminKeepsAnOrg?mode=memory&cache=private")
+	home := mustCreateOrg(t, database, "Home", "keeps-home")
+	gone := mustCreateOrg(t, database, "Gone", "keeps-gone")
+	root := hardeningUser(t, database, "root@k.example", true, home.ID, "member")
+	loose := hardeningUser(t, database, "loose@k.example", false, "", "")
+	token := signIn(t, app, root.Email)
+	wantStatus(t, app, http.MethodDelete, "/api/v1/orgs/"+gone.ID, token, nil, http.StatusNoContent)
+
+	wantStatus(t, app, http.MethodPost, "/api/v1/users", token, map[string]any{
+		"email": "second@k.example", "password": hardeningPassword, "display_name": "second",
+		"org_id": gone.ID, "is_system_admin": true,
+	}, http.StatusBadRequest)
+	wantStatus(t, app, http.MethodPost, "/api/v1/orgs/"+gone.ID+"/invites", token,
+		map[string]any{"email": "new@k.example"}, http.StatusNotFound)
+	raw := wantStatus(t, app, http.MethodPatch, "/api/v1/users/"+loose.ID, token,
+		map[string]any{"is_system_admin": true}, http.StatusConflict)
+	if !strings.Contains(string(raw), "needs an organization") {
+		t.Errorf("message = %s", raw)
+	}
+
+	var membershipID string
+	if err := database.SQL().QueryRow("SELECT id FROM org_memberships WHERE user_id = ?", root.ID).Scan(&membershipID); err != nil {
+		t.Fatalf("membership: %v", err)
+	}
+	raw = wantStatus(t, app, http.MethodDelete, "/api/v1/orgs/"+home.ID+"/members/"+membershipID, token, nil, http.StatusConflict)
+	if !strings.Contains(string(raw), "belongs only to this organization") {
+		t.Errorf("message = %s", raw)
+	}
+}
+
+// A redemption that fails leaves no account behind and the invite usable.
+func TestFailedRedemptionChangesNothing(t *testing.T) {
+	t.Parallel()
+	app, database, _ := setupTestApp(t, "file:TestFailedRedemption?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "Org", "failed-redemption")
+	root := hardeningUser(t, database, "root@r.example", true, org.ID, "member")
+	raw := wantStatus(t, app, http.MethodPost, "/api/v1/orgs/"+org.ID+"/invites", signIn(t, app, root.Email),
+		map[string]any{"email": "new@r.example"}, http.StatusCreated)
+	var invite struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &invite); err != nil {
+		t.Fatalf("decode invite: %v", err)
+	}
+	token := invite.Token
+	redeem := func(password string, want int) {
+		t.Helper()
+		wantStatus(t, app, http.MethodPost, "/api/v1/invites/redeem", "",
+			map[string]any{"token": token, "password": password, "display_name": "New"}, want)
+	}
+
+	redeem(strings.Repeat("x", 73), http.StatusBadRequest)
+	if _, err := database.SQL().Exec("CREATE TRIGGER refuse BEFORE INSERT ON org_memberships " +
+		"BEGIN SELECT RAISE(ABORT, 'no membership'); END"); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	redeem(hardeningPassword, http.StatusInternalServerError)
+	if _, err := database.SQL().Exec("DROP TRIGGER refuse"); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	redeem(hardeningPassword, http.StatusCreated)
+}
+
+// A refused single sign-on leaves the sessions the user has.
+func TestRefusedSSOSignInKeepsSessions(t *testing.T) {
+	t.Parallel()
+	database, keyCache, callback := newSSOApp(t, "TestRefusedSSOSignIn")
+
+	first := callback()
+	_ = first.Body.Close()
+	var token string
+	for _, cookie := range first.Cookies() {
+		if cookie.Name == "voidllm_oidc_token" {
+			token = cookie.Value
+		}
+	}
+	// A system admin without an organization cannot get a session.
+	for _, stmt := range []string{"UPDATE users SET is_system_admin = 1", "DELETE FROM org_memberships"} {
+		if _, err := database.SQL().Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	second := callback()
+	_ = second.Body.Close()
+	if loc := second.Header.Get("Location"); loc != "/login?error=auth_failed" {
+		t.Errorf("redirect = %q, want the failed login", loc)
+	}
+	if _, ok := keyCache.Get(keygen.Hash(token, testHMACSecret)); !ok {
+		t.Error("the refused sign-in evicted the running session")
+	}
+	var sessions int
+	if err := database.SQL().QueryRow("SELECT COUNT(*) FROM api_keys").Scan(&sessions); err != nil || sessions != 1 {
+		t.Errorf("sessions = %d (%v), want 1", sessions, err)
+	}
+}

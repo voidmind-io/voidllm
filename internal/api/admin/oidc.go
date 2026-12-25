@@ -321,12 +321,11 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 		return c.Redirect().To("/login?error=auth_failed")
 	}
 
-	// Step 10: Revoke existing sessions.
-	if revoked, err := h.DB.RevokeUserSessions(ctx, user.ID); err != nil {
-		h.Log.ErrorContext(ctx, "oidc callback: revoke old sessions", slog.String("error", err.Error()))
-		// Non-fatal: proceed even if cleanup fails.
-	} else {
-		h.evictRevokedSessions(ctx, revoked)
+	// Step 10: A system admin without an organization resolves without one and
+	// cannot have a session.
+	if sessionOrgID == "" {
+		h.Log.WarnContext(ctx, "oidc callback: user has no organization", slog.String("user_id", user.ID))
+		return c.Redirect().To("/login?error=auth_failed")
 	}
 
 	// Step 11: Generate a new session key valid for 24 hours.
@@ -341,7 +340,8 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 	expiresAt := time.Now().UTC().Add(24 * time.Hour)
 	expiresAtStr := db.FormatTimestamp(expiresAt)
 
-	apiKey, err := h.DB.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+	// The new session replaces the previous ones; a refused sign-in leaves them.
+	apiKey, revoked, err := h.DB.CreateSession(ctx, db.CreateAPIKeyParams{
 		KeyHash:   keyHash,
 		KeyHint:   keyHint,
 		KeyType:   keygen.KeyTypeSession,
@@ -350,11 +350,12 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 		UserID:    &user.ID,
 		ExpiresAt: &expiresAtStr,
 		CreatedBy: user.ID,
-	})
+	}, "")
 	if err != nil {
-		h.Log.ErrorContext(ctx, "oidc callback: create api key", slog.String("error", err.Error()))
+		h.Log.ErrorContext(ctx, "oidc callback: create session", slog.String("error", err.Error()))
 		return c.Redirect().To("/login?error=auth_failed")
 	}
+	h.evictRevokedSessions(ctx, revoked)
 
 	// Populate the cache from a fresh read of the session key with its full
 	// org, team, and per-user membership limits resolved via JOIN, so the

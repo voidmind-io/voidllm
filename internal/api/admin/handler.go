@@ -572,7 +572,8 @@ func rejectNegativeLimits(c fiber.Ctx, daily, monthly *int64, perMinute, perDay 
 // is bounded by that timeout. Failures are logged and never fail the request:
 // the database write already succeeded and the periodic reload retries
 // regardless. The local reload stays bounded by ctx.
-func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) {
+// It reports whether the local reload succeeded.
+func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) bool {
 	if h.Redis != nil {
 		go h.publishKeyInvalidations(op, []string{payload})
 	}
@@ -585,6 +586,27 @@ func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) {
 	}
 	if err != nil {
 		h.Log.ErrorContext(ctx, op+": reload key cache", slog.String("error", err.Error()))
+	}
+	return err == nil
+}
+
+// refreshKeyCachesForRole is refreshKeyCaches after the role of userID changed.
+// When the local reload fails, the cached keys of the user still carry the old
+// role, so they are removed: the user's requests are refused on this instance
+// until a reload succeeds.
+func (h *Handler) refreshKeyCachesForRole(ctx context.Context, op, userID string) {
+	if h.refreshKeyCaches(ctx, op, auth.KeyInvalidationReload) {
+		return
+	}
+	var hashes []string
+	h.KeyCache.Range(func(hash string, ki auth.KeyInfo) bool {
+		if ki.UserID == userID {
+			hashes = append(hashes, hash)
+		}
+		return true
+	})
+	for _, hash := range hashes {
+		h.KeyCache.Delete(hash)
 	}
 }
 

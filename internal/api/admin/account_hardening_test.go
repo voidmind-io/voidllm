@@ -33,14 +33,15 @@ const hardeningPassword = "correcthorsebatterystaple"
 func hardeningUser(t *testing.T, database *db.DB, email string, sysAdmin bool, orgID, role string) *db.User {
 	t.Helper()
 	u := mustCreateUserWithPassword(t, database, email, email, hardeningPassword)
-	if sysAdmin {
-		yes := true
-		if _, err := database.UpdateUser(context.Background(), u.ID, db.UpdateUserParams{IsSystemAdmin: &yes}); err != nil {
-			t.Fatalf("make system admin: %v", err)
-		}
-	}
 	if orgID != "" {
 		mustCreateOrgMembership(t, database, orgID, u.ID, role)
+	}
+	if sysAdmin {
+		// Directly, so that a test can also set up a system admin without an
+		// organization, which the API refuses to create.
+		if _, err := database.SQL().Exec("UPDATE users SET is_system_admin = 1 WHERE id = ?", u.ID); err != nil {
+			t.Fatalf("make system admin: %v", err)
+		}
 	}
 	return u
 }
@@ -132,6 +133,12 @@ func TestInviteFollowsItsIssuer(t *testing.T) {
 			change: func(t *testing.T, w world) { setFlag(t, w, false) }},
 		{name: "system admin demoted without membership", sysAdmin: true, inviteRole: "member",
 			change: func(t *testing.T, w world) { setFlag(t, w, false) }},
+		{name: "stored role that can no longer be invited with", sysAdmin: true, inviteRole: "member",
+			change: func(t *testing.T, w world) {
+				if _, err := w.database.SQL().Exec("UPDATE invite_tokens SET role = 'team_admin'"); err != nil {
+					t.Fatalf("set stored role: %v", err)
+				}
+			}},
 		{name: "org admin lowered to member", orgRole: "org_admin", inviteRole: "member",
 			change: func(t *testing.T, w world) {
 				if _, err := w.database.SQL().Exec("UPDATE org_memberships SET role = 'member' WHERE user_id = ?", w.issuer.ID); err != nil {
@@ -159,7 +166,8 @@ func TestInviteFollowsItsIssuer(t *testing.T) {
 			app, database, _ := setupTestApp(t, "file:TestInviteIssuer"+string(rune('a'+i))+"?mode=memory&cache=private")
 			org := mustCreateOrg(t, database, "Org", "issuer-org")
 			// Another system admin, so that the issuer may be demoted or deleted.
-			hardeningUser(t, database, "keeper@inv.example", true, "", "")
+			keeperOrg := mustCreateOrg(t, database, "Keeper", "keeper-home")
+			hardeningUser(t, database, "keeper@inv.example", true, keeperOrg.ID, "member")
 			issuer := hardeningUser(t, database, "issuer@inv.example", tc.sysAdmin, "", "")
 			if tc.orgRole != "" {
 				mustCreateOrgMembership(t, database, org.ID, issuer.ID, tc.orgRole)

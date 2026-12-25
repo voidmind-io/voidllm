@@ -80,19 +80,18 @@ organization membership. Only system admins can change it.
   on the handling instance and, with Redis, on all other instances. Without
   Redis the other instances follow on their periodic key cache refresh
   (`cache.key_ttl`, default 30s).
-- The last system admin that is not deleted cannot be demoted or deleted
-  (`409`).
-- An organization cannot be deleted while it is the only one of a system admin
-  (`409`), because that admin could no longer sign in. Add the admin to another
+- A system admin can sign in only with a membership in an organization that is
+  not deleted. A user without one cannot be made system admin (`409`).
+- The last system admin who can sign in cannot be demoted or deleted (`409`).
+- An organization cannot be deleted, and a membership cannot be removed, while
+  it is the only one of a system admin (`409`). Add the admin to another
   organization first. Deleting an organization ends the sessions that belong to
   it, so sign in again afterwards.
-
-Removing a system admin's last organization membership is not prevented.
 
 ## Passwords and Sessions
 
 - An admin who sets a user's password (`PATCH /api/v1/users/{user_id}`) ends
-  all sessions of that user.
+  all sessions of that user. The request is applied completely or not at all.
 - Users who change their own password keep the current session and end all
   others.
 
@@ -321,7 +320,10 @@ An invite is only good while its organization exists and the person who
 created it still exists and could still create it: a system admin, or an org
 admin of that organization for a `member` invite. Otherwise the link answers
 like an expired one, and the invite has to be sent again, for example after its
-creator left. The invite list still shows such an invite as `pending` until it
-expires.
+creator left. This is checked when the link is used, so a link works again if
+its creator may issue it again before it expires, for example after being added
+back to the organization. The invite list shows such an invite as `pending`
+until it expires. A redemption that fails, for example because the email is
+already registered, leaves the invite unused.
 
 See [SSO documentation](../enterprise/sso.md) for SSO-based onboarding.

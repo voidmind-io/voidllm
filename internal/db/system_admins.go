@@ -37,37 +37,152 @@ func (d *DB) lockSystemAdmins(ctx context.Context, q Querier) ([]string, error) 
 	return ids, nil
 }
 
-// guardLastSystemAdmin returns ErrLastSystemAdmin when userID is the only
-// system admin that is not deleted. It runs in the transaction that demotes or
-// deletes the user, before the change.
-func (d *DB) guardLastSystemAdmin(ctx context.Context, q Querier, userID string) error {
-	ids, err := d.lockSystemAdmins(ctx, q)
+// lockIfSystemAdmin reports whether userID is a system admin that is not
+// deleted, and locks accordingly until the transaction ends: the rows of all
+// system admins if it is one, otherwise the row of the user alone, with
+// rowLock on PostgreSQL, so that the user cannot be promoted meanwhile. It
+// returns errSystemAdminsChanged when the flag changed while it took the locks;
+// the caller runs its transaction again, see retryAdminChange.
+func (d *DB) lockIfSystemAdmin(ctx context.Context, q Querier, userID, rowLock string) (bool, error) {
+	query := "SELECT is_system_admin FROM users WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+	flag := func(query string) (bool, error) {
+		var isAdmin int
+		err := q.QueryRowContext(ctx, query, userID).Scan(&isAdmin)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read system admin flag: %w", translateError(err))
+		}
+		return isAdmin == 1, nil
+	}
+
+	isAdmin, err := flag(query)
 	if err != nil {
+		return false, err
+	}
+	if isAdmin {
+		ids, err := d.lockSystemAdmins(ctx, q)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Contains(ids, userID) {
+			return false, errSystemAdminsChanged
+		}
+		return true, nil
+	}
+
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " " + rowLock
+	}
+	isAdmin, err = flag(query)
+	if err != nil {
+		return false, err
+	}
+	if isAdmin {
+		return false, errSystemAdminsChanged
+	}
+	return false, nil
+}
+
+// adminChangeAttempts bounds how often retryAdminChange runs a change.
+const adminChangeAttempts = 3
+
+// retryAdminChange runs fn in a transaction, and again when lockIfSystemAdmin
+// found a promotion or demotion happening at the same moment.
+func (d *DB) retryAdminChange(ctx context.Context, fn func(q Querier) error) error {
+	var err error
+	for range adminChangeAttempts {
+		err = d.WithTx(ctx, fn)
+		if !errors.Is(err, errSystemAdminsChanged) {
+			break
+		}
+	}
+	return err
+}
+
+// guardLastSystemAdmin returns ErrLastSystemAdmin when userID is the only
+// system admin who can sign in, that is who belongs to an organization that is
+// not deleted. It runs in the transaction that demotes or deletes the user,
+// before the change.
+func (d *DB) guardLastSystemAdmin(ctx context.Context, q Querier, userID string) error {
+	isAdmin, err := d.lockIfSystemAdmin(ctx, q, userID, "FOR UPDATE")
+	if err != nil || !isAdmin {
 		return err
 	}
-	if len(ids) == 1 && slices.Contains(ids, userID) {
+	rows, err := q.QueryContext(ctx, "SELECT DISTINCT u.id FROM users u "+
+		"JOIN org_memberships m ON m.user_id = u.id "+
+		"JOIN organizations o ON o.id = m.org_id AND o.deleted_at IS NULL "+
+		"WHERE u.is_system_admin = 1 AND u.deleted_at IS NULL")
+	if err != nil {
+		return fmt.Errorf("list system admins: %w", translateError(err))
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("scan system admin: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate system admins: %w", err)
+	}
+	if len(ids) == 1 && ids[0] == userID {
 		return ErrLastSystemAdmin
 	}
 	return nil
 }
 
-// guardSystemAdminOrgs returns ErrSoleOrgOfSystemAdmin when a system admin
-// belongs to orgID and to no other organization that is not deleted. It runs in
-// the transaction that deletes the organization, which holds the lock on its
-// row already.
-func (d *DB) guardSystemAdminOrgs(ctx context.Context, q Querier, orgID string) error {
-	// Two deletions of the two organizations of one admin take turns here.
-	if _, err := d.lockSystemAdmins(ctx, q); err != nil {
-		return err
-	}
+// guardPromotion returns ErrNoOrganization when userID is not a system admin
+// yet and belongs to no organization that is not deleted: such an admin could
+// not sign in. It locks the user row first.
+func (d *DB) guardPromotion(ctx context.Context, q Querier, userID string) error {
 	p := d.dialect.Placeholder
+	query := "SELECT is_system_admin FROM users WHERE id = " + p(1) + " AND deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR UPDATE"
+	}
+	var isAdmin int
+	if err := q.QueryRowContext(ctx, query, userID).Scan(&isAdmin); err != nil {
+		return translateError(err)
+	}
+	if isAdmin == 1 {
+		return nil
+	}
+	var one int
+	err := q.QueryRowContext(ctx, "SELECT 1 FROM org_memberships m "+
+		"JOIN organizations o ON o.id = m.org_id AND o.deleted_at IS NULL "+
+		"WHERE m.user_id = "+p(1)+" LIMIT 1", userID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNoOrganization
+	}
+	if err != nil {
+		return fmt.Errorf("check organizations of user: %w", translateError(err))
+	}
+	return nil
+}
+
+// guardSystemAdminOrgs returns ErrSoleOrgOfSystemAdmin when a system admin
+// belongs to orgID and to no other organization that is not deleted. A non-empty
+// userID limits the check to that user. It runs in the transaction that deletes
+// the organization, which holds the lock on its row already, or a membership;
+// the caller holds the locks of the system admins.
+func (d *DB) guardSystemAdminOrgs(ctx context.Context, q Querier, orgID, userID string) error {
+	args := d.newQueryArgs()
 	query := "SELECT 1 FROM users u JOIN org_memberships m ON m.user_id = u.id " +
-		"WHERE m.org_id = " + p(1) + " AND u.is_system_admin = 1 AND u.deleted_at IS NULL " +
+		"JOIN organizations own ON own.id = m.org_id " +
+		"WHERE m.org_id = " + args.bind(orgID) + " AND u.is_system_admin = 1 AND u.deleted_at IS NULL " +
 		"AND NOT EXISTS (SELECT 1 FROM org_memberships other " +
 		"JOIN organizations o ON o.id = other.org_id AND o.deleted_at IS NULL " +
-		"WHERE other.user_id = u.id AND other.org_id <> " + p(2) + ") LIMIT 1"
+		"WHERE other.user_id = u.id AND other.org_id <> " + args.bind(orgID) + ")"
+	if userID != "" {
+		// Removing a membership in a deleted organization takes nothing away.
+		query += " AND u.id = " + args.bind(userID) + " AND own.deleted_at IS NULL"
+	}
 	var one int
-	err := q.QueryRowContext(ctx, query, orgID, orgID).Scan(&one)
+	err := q.QueryRowContext(ctx, query+" LIMIT 1", args.args...).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

@@ -8,8 +8,13 @@ import (
 	"time"
 )
 
+// guardAdmin creates a system admin with a membership in each of orgIDs, or in
+// an organization of their own when none is given.
 func guardAdmin(t *testing.T, d *DB, email string, orgIDs ...string) *User {
 	t.Helper()
+	if len(orgIDs) == 0 {
+		orgIDs = []string{mustCreateOrg(t, d, CreateOrgParams{Name: email, Slug: "home-" + email}).ID}
+	}
 	u := mustCreateUser(t, d, CreateUserParams{Email: email, DisplayName: email, IsSystemAdmin: true})
 	for _, orgID := range orgIDs {
 		mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: orgID, UserID: u.ID, Role: "org_admin"})
@@ -197,6 +202,9 @@ func TestInviteTokenConditions(t *testing.T) {
 			}
 			return tok
 		}
+		invited := func(tok *InviteToken) CreateUserParams {
+			return CreateUserParams{Email: tok.Email, DisplayName: "new"}
+		}
 		redeemed := func(tok *InviteToken) bool {
 			t.Helper()
 			got, err := d.GetInviteTokenByHash(ctx, tok.TokenHash)
@@ -211,7 +219,7 @@ func TestInviteTokenConditions(t *testing.T) {
 			if err := d.CheckInviteToken(ctx, tok.ID, rule); !errors.Is(err, ErrNotFound) {
 				t.Errorf("%s: CheckInviteToken = %v, want ErrNotFound", why, err)
 			}
-			if err := d.RedeemInviteToken(ctx, tok.ID, rule); !errors.Is(err, ErrNotFound) {
+			if _, err := d.RedeemInviteToken(ctx, tok.ID, rule, invited(tok)); !errors.Is(err, ErrNotFound) {
 				t.Errorf("%s: RedeemInviteToken = %v, want ErrNotFound", why, err)
 			}
 			if redeemed(tok) != before {
@@ -228,8 +236,8 @@ func TestInviteTokenConditions(t *testing.T) {
 		refused(byMember, func(string, string) bool { return false }, "rule says no")
 
 		byAdmin := invite("b", keeper.ID)
-		if err := d.RedeemInviteToken(ctx, byAdmin.ID, allow); err != nil || seenIssuer != "system_admin" {
-			t.Errorf("system admin issuer without membership: err = %v, role = %q", err, seenIssuer)
+		if _, err := d.RedeemInviteToken(ctx, byAdmin.ID, allow, invited(byAdmin)); err != nil || seenIssuer != "system_admin" {
+			t.Errorf("system admin issuer without membership in the org: err = %v, role = %q", err, seenIssuer)
 		}
 		refused(byAdmin, allow, "redeemed already")
 
@@ -305,9 +313,180 @@ func TestPostgresIssuerDemotionWaitsForRedemption(t *testing.T) {
 	}
 	isSystemAdmin := func(issuerRole, _ string) bool { return issuerRole == "system_admin" }
 	redeem, demotion := runBlocked(t, ctx, d, "SELECT id FROM invite_tokens WHERE id = '"+tok.ID+"' FOR UPDATE",
-		func() error { return d.RedeemInviteToken(ctx, tok.ID, isSystemAdmin) },
+		func() error {
+			_, err := d.RedeemInviteToken(ctx, tok.ID, isSystemAdmin, CreateUserParams{Email: tok.Email, DisplayName: "new"})
+			return err
+		},
 		func() error { return demote(ctx, d, a.ID) })
 	if redeem != nil || demotion != nil {
 		t.Errorf("redeem = %v, demotion = %v, want both to succeed in turn", redeem, demotion)
+	}
+}
+
+// Only a system admin with an organization that is not deleted can sign in, so
+// only such an admin counts, and nobody else is made one.
+func TestSystemAdminNeedsAnOrg(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		only := guardAdmin(t, d, "only@live.example")
+		gone := mustCreateOrg(t, d, CreateOrgParams{Name: "Gone", Slug: "live-gone"})
+		legacy := mustCreateUser(t, d, CreateUserParams{Email: "legacy@live.example", DisplayName: "legacy", IsSystemAdmin: true})
+		mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: gone.ID, UserID: legacy.ID, Role: "member"})
+		if _, err := d.SQL().ExecContext(ctx, "UPDATE organizations SET deleted_at = CURRENT_TIMESTAMP WHERE slug = 'live-gone'"); err != nil {
+			t.Fatalf("delete org: %v", err)
+		}
+
+		if err := demote(ctx, d, only.ID); !errors.Is(err, ErrLastSystemAdmin) {
+			t.Errorf("demote the only admin with an org = %v, want ErrLastSystemAdmin", err)
+		}
+		if _, _, err := d.DeleteUserAndCleanup(ctx, only.ID); !errors.Is(err, ErrLastSystemAdmin) {
+			t.Errorf("delete the only admin with an org = %v, want ErrLastSystemAdmin", err)
+		}
+
+		plain := mustCreateUser(t, d, CreateUserParams{Email: "plain@live.example", DisplayName: "plain"})
+		promote := UpdateUserParams{IsSystemAdmin: boolPtr(true)}
+		if _, err := d.UpdateUser(ctx, plain.ID, promote); !errors.Is(err, ErrNoOrganization) {
+			t.Errorf("promote without an org = %v, want ErrNoOrganization", err)
+		}
+		if _, err := d.CreateUserWithMembership(ctx, CreateUserParams{Email: "new@live.example", DisplayName: "n"}, gone.ID, "member"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("CreateUserWithMembership in a deleted org = %v, want ErrNotFound", err)
+		}
+		if _, err := d.CreateInviteToken(ctx, CreateInviteTokenParams{
+			TokenHash: "h", TokenHint: "h", OrgID: gone.ID, Email: "i@live.example",
+			Role: "member", ExpiresAt: "2099-01-01T00:00:00Z", CreatedBy: only.ID,
+		}); !errors.Is(err, ErrNotFound) {
+			t.Errorf("CreateInviteToken in a deleted org = %v, want ErrNotFound", err)
+		}
+	})
+}
+
+func TestLastMembershipOfSystemAdminStays(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		home := mustCreateOrg(t, d, CreateOrgParams{Name: "Home", Slug: "member-home"})
+		other := mustCreateOrg(t, d, CreateOrgParams{Name: "Other", Slug: "member-other"})
+		admin := guardAdmin(t, d, "root@member.example", home.ID)
+		first, err := d.ListOrgMemberships(ctx, home.ID, "", 10)
+		if err != nil || len(first) != 1 {
+			t.Fatalf("memberships = %v, %v", first, err)
+		}
+		if _, _, err := d.DeleteOrgMembership(ctx, first[0].ID); !errors.Is(err, ErrSoleOrgOfSystemAdmin) {
+			t.Fatalf("remove the only membership = %v, want ErrSoleOrgOfSystemAdmin", err)
+		}
+		mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: other.ID, UserID: admin.ID, Role: "member"})
+		if _, _, err := d.DeleteOrgMembership(ctx, first[0].ID); err != nil {
+			t.Errorf("remove one of two memberships: %v", err)
+		}
+	})
+}
+
+// A new password and the other fields are written together with the end of the
+// sessions, or not at all.
+func TestUpdateUserWithPasswordIsAtomic(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "atomic"})
+		mustCreateUser(t, d, CreateUserParams{Email: "taken@atomic.example", DisplayName: "t"})
+		u := mustCreateUser(t, d, CreateUserParams{Email: "u@atomic.example", DisplayName: "u", PasswordHash: ptr("old-hash")})
+		if _, _, err := d.CreateSession(ctx, guardSession(org.ID, u.ID, "atomic-session"), "old-hash"); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		state := func() (hash string, sessions int) {
+			t.Helper()
+			if err := d.SQL().QueryRowContext(ctx, "SELECT password_hash, (SELECT COUNT(*) FROM api_keys WHERE key_type = 'session_key') "+
+				"FROM users WHERE email = 'u@atomic.example'").Scan(&hash, &sessions); err != nil {
+				t.Fatalf("state: %v", err)
+			}
+			return hash, sessions
+		}
+
+		params := UpdateUserParams{Email: ptr("taken@atomic.example")}
+		if _, _, err := d.UpdateUserWithPassword(ctx, u.ID, params, PasswordChange{Hash: "new-hash"}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("UpdateUserWithPassword with a taken email = %v, want ErrConflict", err)
+		}
+		if hash, sessions := state(); hash != "old-hash" || sessions != 1 {
+			t.Errorf("after a refused update: hash = %q, sessions = %d", hash, sessions)
+		}
+		_, revoked, err := d.UpdateUserWithPassword(ctx, u.ID, UpdateUserParams{}, PasswordChange{Hash: "new-hash"})
+		if hash, sessions := state(); err != nil || len(revoked) != 1 || hash != "new-hash" || sessions != 0 {
+			t.Errorf("after the change: err = %v, revoked = %d, hash = %q, sessions = %d", err, len(revoked), hash, sessions)
+		}
+	})
+}
+
+func guardSession(orgID, userID, hash string) CreateAPIKeyParams {
+	return CreateAPIKeyParams{
+		KeyHash: hash, KeyHint: "h", KeyType: "session_key", Name: hash,
+		OrgID: orgID, UserID: &userID, CreatedBy: userID,
+	}
+}
+
+// Deleting a user who is no system admin does not wait for the system admins.
+func TestPostgresDeletingAUserLeavesSystemAdminsUnlocked(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	a := guardAdmin(t, d, "a@pg.example")
+	u := mustCreateUser(t, d, CreateUserParams{Email: "u@pg.example", DisplayName: "u"})
+	holder, err := d.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	if _, err := holder.ExecContext(ctx, "SELECT id FROM users WHERE id = $1 FOR UPDATE", a.ID); err != nil {
+		t.Fatalf("lock admin: %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, _, err := d.DeleteUserAndCleanup(short, u.ID); err != nil {
+		t.Errorf("delete a normal user while an admin row is locked: %v", err)
+	}
+}
+
+// A deletion that began before the user was promoted still meets the guard.
+func TestPostgresPromotionDoesNotSlipPastDeletion(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pg-promote"})
+	u := mustCreateUser(t, d, CreateUserParams{Email: "u@pg.example", DisplayName: "u", PasswordHash: ptr("old-hash")})
+	mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: org.ID, UserID: u.ID, Role: "member"})
+	if _, _, err := d.CreateSession(ctx, guardSession(org.ID, u.ID, "pg-promote-session"), "old-hash"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	// The promotion holds the user row and stops at the session.
+	promotion, deletion := runBlocked(t, ctx, d, "SELECT id FROM api_keys WHERE key_hash = 'pg-promote-session' FOR UPDATE",
+		func() error {
+			_, _, err := d.UpdateUserWithPassword(ctx, u.ID, UpdateUserParams{IsSystemAdmin: boolPtr(true)}, PasswordChange{Hash: "new-hash"})
+			return err
+		},
+		func() error { _, _, err := d.DeleteUserAndCleanup(ctx, u.ID); return err })
+	if promotion != nil || !errors.Is(deletion, ErrLastSystemAdmin) {
+		t.Errorf("promotion = %v, deletion = %v, want nil and ErrLastSystemAdmin", promotion, deletion)
+	}
+}
+
+// A sign-in that checked the old password waits for the password change and
+// then stores nothing.
+func TestPostgresSignInWaitsForPasswordChange(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pg-signin"})
+	u := mustCreateUser(t, d, CreateUserParams{Email: "u@pg.example", DisplayName: "u", PasswordHash: ptr("old-hash")})
+	if _, _, err := d.CreateSession(ctx, guardSession(org.ID, u.ID, "pg-old-session"), "old-hash"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	change, signIn := runBlocked(t, ctx, d, "SELECT id FROM api_keys WHERE key_hash = 'pg-old-session' FOR UPDATE",
+		func() error {
+			_, _, err := d.UpdateUserWithPassword(ctx, u.ID, UpdateUserParams{}, PasswordChange{Hash: "new-hash"})
+			return err
+		},
+		func() error {
+			_, _, err := d.CreateSession(ctx, guardSession(org.ID, u.ID, "pg-new-session"), "old-hash")
+			return err
+		})
+	if change != nil || !errors.Is(signIn, ErrNotFound) {
+		t.Errorf("change = %v, sign-in = %v, want nil and ErrNotFound", change, signIn)
 	}
 }

@@ -45,12 +45,20 @@ type CreateUserParams struct {
 
 // UpdateUserParams holds optional fields for updating a user.
 // A nil pointer means the field is not changed.
-// PasswordHash, when non-nil, must already be a bcrypt digest.
+// A password is not among them: see UpdateUserWithPassword.
 type UpdateUserParams struct {
 	Email         *string
 	DisplayName   *string
-	PasswordHash  *string
 	IsSystemAdmin *bool
+}
+
+// PasswordChange is a new password for UpdateUserWithPassword.
+type PasswordChange struct {
+	// Hash is the bcrypt digest of the new password.
+	Hash string
+	// KeepSessionKeyID names the one session of the user that stays. Empty
+	// ends all of them.
+	KeepSessionKeyID string
 }
 
 // CreateUser inserts a new user and returns the persisted record.
@@ -121,9 +129,7 @@ func (d *DB) CreateUser(ctx context.Context, params CreateUserParams) (*User, er
 // (e.g. "member", "team_admin", "org_admin").
 //
 // Returns ErrConflict if the email is already taken.
-// Returns ErrForeignKey if orgID does not reference an existing organization,
-// allowing callers to map this to a 400 "organization not found" response
-// without an additional pre-flight SELECT.
+// Returns ErrNotFound if orgID names no organization that is not deleted.
 // Returns ErrReservedValue if the email contains the reserved soft-delete
 // tombstone marker (see tombstone.go).
 func (d *DB) CreateUserWithMembership(ctx context.Context, userParams CreateUserParams, orgID, role string) (*User, error) {
@@ -131,75 +137,70 @@ func (d *DB) CreateUserWithMembership(ctx context.Context, userParams CreateUser
 		return nil, fmt.Errorf("create user with membership: %w", ErrReservedValue)
 	}
 
+	var user *User
+	err := d.WithTx(ctx, func(q Querier) error {
+		if err := d.lockLiveParent(ctx, q, "organizations", orgID); err != nil {
+			return err
+		}
+		var err error
+		user, err = d.insertUserWithMembership(ctx, q, userParams, orgID, role)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create user with membership: %w", err)
+	}
+	return user, nil
+}
+
+// insertUserWithMembership inserts a user and its membership in orgID using q.
+// The caller has checked that the organization is not deleted.
+func (d *DB) insertUserWithMembership(ctx context.Context, q Querier, userParams CreateUserParams, orgID, role string) (*User, error) {
 	userID, err := uuid.NewV7()
 	if err != nil {
-		return nil, fmt.Errorf("create user with membership: generate user id: %w", err)
+		return nil, fmt.Errorf("generate user id: %w", err)
+	}
+	membershipID, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("generate membership id: %w", err)
 	}
 
 	authProvider := userParams.AuthProvider
 	if authProvider == "" {
 		authProvider = "local"
 	}
+	isSystemAdminInt := 0
+	if userParams.IsSystemAdmin {
+		isSystemAdminInt = 1
+	}
 
 	p := d.dialect.Placeholder
-
 	insertUserQuery := "INSERT INTO users " +
 		"(id, email, display_name, password_hash, auth_provider, external_id, is_system_admin, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " +
 		p(5) + ", " + p(6) + ", " + p(7) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+	if _, err := q.ExecContext(ctx, insertUserQuery,
+		userID.String(),
+		userParams.Email,
+		userParams.DisplayName,
+		userParams.PasswordHash,
+		authProvider,
+		userParams.ExternalID,
+		isSystemAdminInt,
+	); err != nil {
+		return nil, translateError(err)
+	}
+
+	insertMembershipQuery := "INSERT INTO org_memberships (id, org_id, user_id, role, created_at) " +
+		"VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", CURRENT_TIMESTAMP)"
+	if _, err := q.ExecContext(ctx, insertMembershipQuery, membershipID.String(), orgID, userID.String(), role); err != nil {
+		return nil, translateError(err)
+	}
 
 	selectUserQuery := "SELECT " + userSelectColumns +
 		" FROM users WHERE id = " + p(1) + " AND deleted_at IS NULL"
-
-	isSystemAdminInt := 0
-	if userParams.IsSystemAdmin {
-		isSystemAdminInt = 1
-	}
-
-	var user *User
-	err = d.WithTx(ctx, func(q Querier) error {
-		_, execErr := q.ExecContext(ctx, insertUserQuery,
-			userID.String(),
-			userParams.Email,
-			userParams.DisplayName,
-			userParams.PasswordHash,
-			authProvider,
-			userParams.ExternalID,
-			isSystemAdminInt,
-		)
-		if execErr != nil {
-			return translateError(execErr)
-		}
-
-		membershipID, idErr := uuid.NewV7()
-		if idErr != nil {
-			return fmt.Errorf("generate membership id: %w", idErr)
-		}
-
-		insertMembershipQuery := "INSERT INTO org_memberships (id, org_id, user_id, role, created_at) " +
-			"VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", CURRENT_TIMESTAMP)"
-
-		_, execErr = q.ExecContext(ctx, insertMembershipQuery,
-			membershipID.String(),
-			orgID,
-			userID.String(),
-			role,
-		)
-		if execErr != nil {
-			return translateError(execErr)
-		}
-
-		row := q.QueryRowContext(ctx, selectUserQuery, userID.String())
-		var scanErr error
-		user, scanErr = scanUser(row)
-		return scanErr
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create user with membership: %w", err)
-	}
-	return user, nil
+	return scanUser(q.QueryRowContext(ctx, selectUserQuery, userID.String()))
 }
 
 // GetUser retrieves an active user by their ID.
@@ -300,9 +301,25 @@ func (d *DB) ListUsers(ctx context.Context, cursor string, limit int, includeDel
 // ErrReservedValue if the new email contains the reserved soft-delete
 // tombstone marker (see tombstone.go). It returns ErrLastSystemAdmin, changing
 // nothing, when the update would demote the last system admin.
+// It returns ErrNoOrganization when the update would make a user without a
+// live organization system admin.
 func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams) (*User, error) {
+	user, _, err := d.updateUser(ctx, id, params, nil)
+	return user, err
+}
+
+// UpdateUserWithPassword applies params like UpdateUser and, in the same
+// transaction, sets the password and ends the sessions of the user except the
+// one password names. It returns the key hashes of the ended sessions for cache
+// eviction. Nothing is written when any part fails.
+func (d *DB) UpdateUserWithPassword(ctx context.Context, id string, params UpdateUserParams, password PasswordChange) (*User, []string, error) {
+	return d.updateUser(ctx, id, params, &password)
+}
+
+// updateUser is UpdateUser and UpdateUserWithPassword.
+func (d *DB) updateUser(ctx context.Context, id string, params UpdateUserParams, password *PasswordChange) (*User, []string, error) {
 	if params.Email != nil && ContainsTombstoneMarker(*params.Email) {
-		return nil, fmt.Errorf("UpdateUser %s: %w", id, ErrReservedValue)
+		return nil, nil, fmt.Errorf("UpdateUser %s: %w", id, ErrReservedValue)
 	}
 
 	p := d.dialect.Placeholder
@@ -320,9 +337,9 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 		args = append(args, *params.DisplayName)
 		argN++
 	}
-	if params.PasswordHash != nil {
+	if password != nil {
 		setClauses = append(setClauses, "password_hash = "+p(argN))
-		args = append(args, *params.PasswordHash)
+		args = append(args, password.Hash)
 		argN++
 	}
 	if params.IsSystemAdmin != nil {
@@ -336,7 +353,8 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 	}
 
 	if len(setClauses) == 0 {
-		return d.GetUser(ctx, id)
+		user, err := d.GetUser(ctx, id)
+		return user, nil, err
 	}
 
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
@@ -349,9 +367,14 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 		" FROM users WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
 	var user *User
-	err := d.WithTx(ctx, func(q Querier) error {
-		if params.IsSystemAdmin != nil && !*params.IsSystemAdmin {
-			if err := d.guardLastSystemAdmin(ctx, q, id); err != nil {
+	var revoked []string
+	err := d.retryAdminChange(ctx, func(q Querier) error {
+		if params.IsSystemAdmin != nil {
+			guard := d.guardLastSystemAdmin
+			if *params.IsSystemAdmin {
+				guard = d.guardPromotion
+			}
+			if err := guard(ctx, q, id); err != nil {
 				return err
 			}
 		}
@@ -368,15 +391,24 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 			return ErrNotFound
 		}
 
+		if password != nil {
+			var err error
+			revoked, err = d.deleteSessionKeys(ctx, q, "user_id = "+p(1)+" AND key_type = "+p(2)+" AND id != "+p(3),
+				id, "session_key", password.KeepSessionKeyID)
+			if err != nil {
+				return err
+			}
+		}
+
 		row := q.QueryRowContext(ctx, selectQuery, id)
 		var scanErr error
 		user, scanErr = scanUser(row)
 		return scanErr
 	})
 	if err != nil {
-		return nil, fmt.Errorf("UpdateUser %s: %w", id, err)
+		return nil, nil, fmt.Errorf("UpdateUser %s: %w", id, err)
 	}
-	return user, nil
+	return user, revoked, nil
 }
 
 // DeleteUser soft-deletes an active user by setting deleted_at. The email
@@ -386,7 +418,7 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
 // It returns ErrLastSystemAdmin when the user is the last system admin.
 func (d *DB) DeleteUser(ctx context.Context, id string) error {
-	return d.WithTx(ctx, func(q Querier) error {
+	return d.retryAdminChange(ctx, func(q Querier) error {
 		_, err := d.deleteUser(ctx, q, id)
 		return err
 	})
@@ -446,7 +478,8 @@ func (d *DB) DeleteUserAndCleanup(ctx context.Context, id string) ([]string, []M
 	p := d.dialect.Placeholder
 	var hashes []string
 	var servers []MCPServer
-	err := d.WithTx(ctx, func(q Querier) error {
+	err := d.retryAdminChange(ctx, func(q Querier) error {
+		hashes = nil
 		var err error
 		servers, err = d.deleteUser(ctx, q, id)
 		if err != nil {

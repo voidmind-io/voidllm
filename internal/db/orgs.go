@@ -355,7 +355,12 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) ([]MCPServer, error) {
 		if n == 0 {
 			return ErrNotFound
 		}
-		if err := d.guardSystemAdminOrgs(ctx, q, id); err != nil {
+		// Two deletions of the two organizations of one admin take turns on
+		// the locks of the system admins.
+		if _, err := d.lockSystemAdmins(ctx, q); err != nil {
+			return err
+		}
+		if err := d.guardSystemAdminOrgs(ctx, q, id, ""); err != nil {
 			return err
 		}
 		servers, err = d.deleteOrgMCPServers(ctx, q, id)

@@ -122,7 +122,7 @@ Timestamps of stored records in Admin API responses (`created_at`, `updated_at`,
 | `PATCH` | `/api/v1/orgs/:org_id` |
 | `DELETE` | `/api/v1/orgs/:org_id` |
 
-`DELETE` answers `409` while a system admin belongs to no other organization.
+`DELETE` answers `409` while a system admin belongs to no other organization. So does removing the only membership of a system admin.
 
 ### Users
 | Method | Endpoint |
@@ -133,7 +133,7 @@ Timestamps of stored records in Admin API responses (`created_at`, `updated_at`,
 | `PATCH` | `/api/v1/users/:user_id` |
 | `DELETE` | `/api/v1/users/:user_id` |
 
-The last system admin cannot be demoted or deleted (`409`). Changing `is_system_admin` applies at once. Setting a password ends the sessions of that user; a user setting their own keeps the current one. See [RBAC](../security/rbac.md#system-administrators).
+The last system admin who can sign in cannot be demoted or deleted, and a user without an organization cannot be made system admin (`409`). Changing `is_system_admin` applies at once. Setting a password ends the sessions of that user; a user setting their own keeps the current one. See [RBAC](../security/rbac.md#system-administrators).
 
 ### Org memberships
 | Method | Endpoint |

@@ -210,7 +210,7 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "email already in use")
 		}
-		if errors.Is(err, db.ErrForeignKey) {
+		if errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrForeignKey) {
 			return apierror.BadRequest(c, "organization not found")
 		}
 		if errors.Is(err, db.ErrReservedValue) {
@@ -375,7 +375,7 @@ func (h *Handler) ListUsers(c fiber.Ctx) error {
 // Only system admins may change is_system_admin.
 //
 // @Summary      Update a user
-// @Description  Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, and the last system admin cannot be demoted (409). Setting a password ends all sessions of the user; a user who sets their own keeps the current one.
+// @Description  Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). Setting a password ends all sessions of the user; a user who sets their own keeps the current one.
 // @Tags         users
 // @Accept       json
 // @Produce      json
@@ -480,7 +480,19 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 		newPasswordHash = string(hash)
 	}
 
-	user, err := h.DB.UpdateUser(c.Context(), id, params)
+	var user *db.User
+	var revoked []string
+	if newPasswordHash == "" {
+		user, err = h.DB.UpdateUser(c.Context(), id, params)
+	} else {
+		// A new password ends the sessions of the user, except the one of a
+		// user who changes their own.
+		change := db.PasswordChange{Hash: newPasswordHash}
+		if keyInfo.UserID == id {
+			change.KeepSessionKeyID = keyInfo.ID
+		}
+		user, revoked, err = h.DB.UpdateUserWithPassword(c.Context(), id, params, change)
+	}
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "user not found")
@@ -494,32 +506,18 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrLastSystemAdmin) {
 			return apierror.Conflict(c, "cannot demote the last system admin; make another user system admin first")
 		}
+		if errors.Is(err, db.ErrNoOrganization) {
+			return apierror.Conflict(c, "a system admin needs an organization; add the user to one first")
+		}
 		h.Log.ErrorContext(c.Context(), "update user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update user")
 	}
 
+	h.evictRevokedSessions(c.Context(), revoked)
 	// The role is part of every cached key of the user: reload here and on
 	// other instances so it applies at once.
 	if req.IsSystemAdmin != nil {
-		h.refreshKeyCaches(c.Context(), "update user", auth.KeyInvalidationReload)
-	}
-
-	// A new password ends the sessions of the user, except the one of a user
-	// who changes their own.
-	if newPasswordHash != "" {
-		var keepSession string
-		if keyInfo.UserID == id {
-			keepSession = keyInfo.ID
-		}
-		revoked, err := h.DB.ChangePasswordAndRevokeOtherSessions(c.Context(), id, newPasswordHash, keepSession)
-		if err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				return apierror.NotFound(c, "user not found")
-			}
-			h.Log.ErrorContext(c.Context(), "update user: set password", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to update password")
-		}
-		h.evictRevokedSessions(c.Context(), revoked)
+		h.refreshKeyCachesForRole(c.Context(), "update user", id)
 	}
 	return c.JSON(userToResponse(user))
 }

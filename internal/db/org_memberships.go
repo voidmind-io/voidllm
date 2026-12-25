@@ -271,13 +271,15 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 // transaction is rolled back and the removal starts over, up to
 // orgMembershipRemovalAttempts times, after which it returns
 // ErrMembershipChanged.
+// It returns ErrSoleOrgOfSystemAdmin when the membership is the only one of a
+// system admin in an organization that is not deleted.
 func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MCPServer, error) {
 	var revoked []string
 	var servers []MCPServer
 	var err error
 	for range orgMembershipRemovalAttempts {
 		revoked, servers, err = d.deleteOrgMembership(ctx, id)
-		if !errors.Is(err, ErrMembershipChanged) {
+		if !errors.Is(err, ErrMembershipChanged) && !errors.Is(err, errSystemAdminsChanged) {
 			break
 		}
 	}
@@ -313,13 +315,14 @@ func (d *DB) deleteOrgMembership(ctx context.Context, id string) ([]string, []MC
 				return err
 			}
 		}
-		lockUser := "SELECT 1 FROM users WHERE id = " + p(1)
-		if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
-			lockUser += " FOR SHARE"
+		isAdmin, err := d.lockIfSystemAdmin(ctx, q, userID, "FOR SHARE")
+		if err != nil {
+			return err
 		}
-		var one int
-		if err := q.QueryRowContext(ctx, lockUser, userID).Scan(&one); err != nil {
-			return translateError(err)
+		if isAdmin {
+			if err := d.guardSystemAdminOrgs(ctx, q, orgID, userID); err != nil {
+				return err
+			}
 		}
 
 		result, err := q.ExecContext(ctx, "DELETE FROM org_memberships WHERE id = "+p(1), id)

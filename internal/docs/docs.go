@@ -3835,6 +3835,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -5179,7 +5185,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes a user from the organization by deleting their membership record. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
+                "description": "Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
                 "produces": [
                     "application/json"
                 ],
@@ -9370,7 +9376,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, and the last system admin cannot be demoted (409). Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
+                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
                 "consumes": [
                     "application/json"
                 ],
