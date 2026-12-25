@@ -45,10 +45,13 @@ org admin can still make that change.
 `GET /api/v1/me` returns `teams`, the teams of the caller's organization with
 the caller's role in each, which is how clients learn the per-team rights.
 
-Machine credentials are unchanged. Team keys and team-bound service accounts
-keep their narrow rights (rotating team keys and managing the MCP servers of
-their own team) and do not manage teams, members or policies through the admin
-API. An org-level service account acts as an org admin.
+Team keys and team-bound service accounts do not manage teams, members or
+policies through the admin API. They keep narrow rights: rotating team keys and
+limited management of the MCP servers of their own team. They cannot delete,
+activate or deactivate those servers, change their address, alias or sign-in, or
+unblock tools (see
+[Team keys and team service accounts](../mcp/servers.md#team-keys-and-team-service-accounts)).
+An org-level service account acts as an org admin.
 
 ### Upgrading
 

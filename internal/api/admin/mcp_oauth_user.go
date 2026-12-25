@@ -401,7 +401,7 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 // users that were connected.
 //
 // @Summary      Discover the OAuth configuration of an MCP server
-// @Description  Re-runs discovery for a server with auth type oauth_user and stores issuer, endpoints, resource, scopes and client mode. Requires permission to modify the server.
+// @Description  Re-runs discovery for a server with auth type oauth_user and stores issuer, endpoints, resource, scopes and client mode. Requires permission to modify the server. Team keys and team service accounts are refused with 403.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string                    true   "MCP server ID"
@@ -432,6 +432,9 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := h.checkMCPServerScopePermission(c, server, ki); permErr != nil {
 		return handled(permErr)
+	}
+	if teamMachineKey(ki) {
+		return apierror.Forbidden(c, teamMachineKeyDiscoveryDenial)
 	}
 	if server.AuthType != mcp.AuthTypeOAuthUser {
 		return apierror.BadRequest(c, "server does not use auth_type oauth_user")

@@ -150,7 +150,18 @@ func TestUpdateAPIKey_NonAdminCannotExtendExpiry(t *testing.T) {
 	if _, err := w.database.UpdateAPIKey(ctx, key.ID, db.UpdateAPIKeyParams{ExpiresAt: &expStr}); err != nil {
 		t.Fatalf("set expiry: %v", err)
 	}
+	// An update reloads the key cache from the DB, which drops the test-only
+	// caller keys, so each request registers its caller again.
+	callers := map[string]auth.KeyInfo{}
+	for _, caller := range []string{w.memberKey, w.adminKey} {
+		info, ok := w.keyCache.Get(keygen.Hash(caller, testHMACSecret))
+		if !ok {
+			t.Fatal("caller key not cached")
+		}
+		callers[caller] = info
+	}
 	patch := func(caller string, at time.Time) int {
+		w.keyCache.Set(keygen.Hash(caller, testHMACSecret), callers[caller])
 		status, _ := w.do(t, "PATCH", keyItemURL(w.org.ID, key.ID), caller, map[string]any{"expires_at": at.Format(time.RFC3339)})
 		return status
 	}

@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
@@ -18,6 +20,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/license"
+	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -507,5 +510,397 @@ func TestDeleteOrg_RemovesOrgKeysFromCache(t *testing.T) {
 				t.Error("key of another org was dropped by the org deletion")
 			}
 		})
+	}
+}
+
+// storedKey creates a key in the database and returns its plaintext.
+func storedKey(t *testing.T, database *db.DB, p db.CreateAPIKeyParams) string {
+	t.Helper()
+	plaintext, err := keygen.Generate(p.KeyType)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	p.KeyHash, p.KeyHint = keygen.Hash(plaintext, testHMACSecret), keygen.Hint(plaintext)
+	if _, err := database.CreateAPIKey(context.Background(), p); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	return plaintext
+}
+
+// deletedOrgWorld is an organization with one stored key of every type, a
+// second organization with a key, and a system admin of that second one.
+type deletedOrgWorld struct {
+	database          *db.DB
+	doomed            *db.Org
+	doomedKeys        map[string]string // type -> plaintext
+	homeKey, adminKey string
+}
+
+func newDeletedOrgWorld(t *testing.T, database *db.DB, keyCache *cache.Cache[string, auth.KeyInfo]) deletedOrgWorld {
+	t.Helper()
+	home := mustCreateOrg(t, database, "Home", "home")
+	w := deletedOrgWorld{database: database, doomed: mustCreateOrg(t, database, "Doomed", "doomed")}
+	team := mustCreateTeam(t, database, w.doomed.ID, "T", "doomed-t")
+	user := mustCreateUser(t, database, "doomed@example.com", "U")
+	mustCreateOrgMembership(t, database, w.doomed.ID, user.ID, auth.RoleMember)
+	sa, err := database.CreateServiceAccount(context.Background(), db.CreateServiceAccountParams{
+		Name: "sa", OrgID: w.doomed.ID, CreatedBy: user.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateServiceAccount: %v", err)
+	}
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	w.doomedKeys = map[string]string{}
+	for _, p := range []db.CreateAPIKeyParams{
+		{KeyType: keygen.KeyTypeUser, UserID: &user.ID},
+		{KeyType: keygen.KeyTypeTeam, TeamID: &team.ID},
+		{KeyType: keygen.KeyTypeSA, ServiceAccountID: &sa.ID},
+		{KeyType: keygen.KeyTypeSession, UserID: &user.ID, ExpiresAt: &expires},
+	} {
+		p.Name, p.OrgID, p.CreatedBy = p.KeyType, w.doomed.ID, user.ID
+		w.doomedKeys[p.KeyType] = storedKey(t, database, p)
+	}
+	mustCreateOrgMembership(t, database, home.ID, user.ID, auth.RoleMember)
+	w.homeKey = storedKey(t, database, db.CreateAPIKeyParams{
+		KeyType: keygen.KeyTypeUser, Name: "home", OrgID: home.ID, UserID: &user.ID, CreatedBy: user.ID,
+	})
+	w.adminKey = mustCreateSystemAdminCallerKey(t, database, keyCache, home.ID)
+	return w
+}
+
+// failingReloader returns a reloader whose loads fail after they have read the
+// keys, and runs during before each failure.
+func failingReloader(t *testing.T, database *db.DB, keyCache *cache.Cache[string, auth.KeyInfo], during func()) *auth.Reloader {
+	t.Helper()
+	r := auth.NewReloader(database, keyCache, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.SetBeforeCommit(func(context.Context) error {
+		during()
+		return errors.New("reload refused by the test")
+	})
+	t.Cleanup(r.Stop)
+	return r
+}
+
+// appWithHandler returns an app on a fresh database whose handler configure
+// can change before the routes are registered.
+func appWithHandler(t *testing.T, dsn string, configure func(*admin.Handler)) (*fiber.App, *db.DB, *cache.Cache[string, auth.KeyInfo]) {
+	t.Helper()
+	_, database, _ := setupTestApp(t, dsn)
+	keyCache := cache.New[string, auth.KeyInfo]()
+	handler := &admin.Handler{
+		Resolver: noLookupResolver{}, DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache,
+		License: license.NewHolder(license.Verify("", true)), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	configure(handler)
+	app := fiber.New()
+	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
+	return app, database, keyCache
+}
+
+func TestDeleteOrg_KeysRejectedWhenReloadFails(t *testing.T) {
+	t.Parallel()
+
+	var handler *admin.Handler
+	app, database, keyCache := appWithHandler(t, "file:DeleteOrgReloadFails?mode=memory&cache=private",
+		func(h *admin.Handler) { handler = h })
+	w := newDeletedOrgWorld(t, database, keyCache)
+
+	// A cached key of the organization that the database lookup does not
+	// return, as a load that started before the deletion would leave it.
+	unlisted := addTestKey(t, keyCache, auth.RoleMember, w.doomed.ID)
+	var cachedDuringReload []string
+	handler.KeyReloader = failingReloader(t, database, keyCache, func() {
+		for keyType, key := range w.doomedKeys {
+			if _, ok := keyCache.Get(keygen.Hash(key, testHMACSecret)); ok {
+				cachedDuringReload = append(cachedDuringReload, keyType)
+			}
+		}
+	})
+	for keyType, key := range w.doomedKeys {
+		if status := doJSON(t, app, "GET", "/api/v1/me", key, nil); status == fiber.StatusUnauthorized {
+			t.Fatalf("precondition: %s key refused", keyType)
+		}
+	}
+
+	if status := doJSON(t, app, "DELETE", "/api/v1/orgs/"+w.doomed.ID, w.adminKey, nil); status != fiber.StatusNoContent {
+		t.Fatalf("DELETE status = %d, want 204", status)
+	}
+
+	// The stored keys are gone before the reload, which may take a while.
+	if len(cachedDuringReload) != 0 {
+		t.Errorf("still cached while the keys were reloading: %v", cachedDuringReload)
+	}
+	rejected := map[string]string{"unlisted": unlisted}
+	for keyType, key := range w.doomedKeys {
+		rejected[keyType] = key
+	}
+	for name, key := range rejected {
+		if status := doJSON(t, app, "GET", "/api/v1/me", key, nil); status != fiber.StatusUnauthorized {
+			t.Errorf("%s key: status = %d, want 401", name, status)
+		}
+	}
+	if status := doJSON(t, app, "GET", "/api/v1/me", w.homeKey, nil); status != fiber.StatusOK {
+		t.Errorf("key of another organization: status = %d, want 200", status)
+	}
+}
+
+func TestDeleteOrg_PublishesKeyHashes(t *testing.T) {
+	t.Parallel()
+
+	mr := miniredis.RunT(t)
+	client, err := voidredis.New("redis://"+mr.Addr(), "test:")
+	if err != nil {
+		t.Fatalf("redis: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	app, database, keyCache := appWithHandler(t, "file:DeleteOrgPublishes?mode=memory&cache=private",
+		func(h *admin.Handler) { h.Redis = client })
+	w := newDeletedOrgWorld(t, database, keyCache)
+
+	want := map[string]bool{auth.KeyInvalidationOrgPrefix + w.doomed.ID: true}
+	for _, key := range w.doomedKeys {
+		want[keygen.Hash(key, testHMACSecret)] = true
+	}
+	sub := mr.NewSubscriber()
+	t.Cleanup(sub.Close)
+	sub.Subscribe("test:" + voidredis.ChannelKeys)
+	// A publish blocks until its message is taken.
+	published := make(chan string)
+	go func() {
+		for m := range sub.Messages() {
+			published <- m.Message
+		}
+	}()
+
+	if status := doJSON(t, app, "DELETE", "/api/v1/orgs/"+w.doomed.ID, w.adminKey, nil); status != fiber.StatusNoContent {
+		t.Fatalf("DELETE status = %d, want 204", status)
+	}
+
+	for len(want) > 0 {
+		payload := <-published
+		if !want[payload] {
+			t.Errorf("unexpected payload %q", payload)
+		}
+		delete(want, payload)
+	}
+}
+
+// An update writes no cache entry of its own. When the reload that brings the
+// new state fails, the updated key is removed, and after a change of a budget
+// limit every key of its lineage; the other cached keys stay.
+func TestUpdateKey_NoStaleEntryWhenReloadFails(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		patch map[string]any
+		// target is the key the request updates.
+		target string
+		// unreadable makes the read of the updated key fail.
+		unreadable bool
+		// evictedEarly is true when the key is gone before the reload runs.
+		evictedEarly bool
+		removed      []string
+		kept         []string
+	}{
+		{name: "name", patch: map[string]any{"name": "renamed"}, target: "root",
+			removed: []string{"root"}, kept: []string{"rotated", "other", "admin"}},
+		{name: "limit of a rotated key", patch: map[string]any{"daily_token_limit": 100}, target: "root",
+			removed: []string{"root", "rotated"}, kept: []string{"other", "admin"}},
+		{name: "limit of the new key", patch: map[string]any{"monthly_token_limit": 100}, target: "rotated",
+			removed: []string{"root", "rotated"}, kept: []string{"other", "admin"}},
+		{name: "expiry in the past", patch: map[string]any{"expires_at": "2020-01-01T00:00:00Z"}, target: "root",
+			evictedEarly: true, removed: []string{"root"}, kept: []string{"rotated", "other", "admin"}},
+		{name: "unreadable key", patch: map[string]any{"name": "renamed"}, target: "root", unreadable: true,
+			removed: []string{"root"}, kept: []string{"rotated", "other", "admin"}},
+		{name: "limit of an unreadable key", patch: map[string]any{"daily_token_limit": 100}, target: "root", unreadable: true,
+			removed: []string{"root", "rotated"}, kept: []string{"other", "admin"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var handler *admin.Handler
+			var logs strings.Builder
+			app, database, keyCache := appWithHandler(t,
+				"file:UpdateKeyReloadFails"+strings.ReplaceAll(tc.name, " ", "")+"?mode=memory&cache=private",
+				func(h *admin.Handler) {
+					h.Log = slog.New(slog.NewTextHandler(&logs, nil))
+					handler = h
+				})
+			org := mustCreateOrg(t, database, "O", "o")
+			user := mustCreateUser(t, database, "u@example.com", "U")
+			mustCreateOrgMembership(t, database, org.ID, user.ID, auth.RoleMember)
+			params := db.CreateAPIKeyParams{KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, UserID: &user.ID, CreatedBy: user.ID}
+			keys := map[string]string{"root": storedKey(t, database, params), "other": storedKey(t, database, params)}
+			keys["admin"] = mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
+			cached := func(name string) (auth.KeyInfo, bool) {
+				return keyCache.Get(keygen.Hash(keys[name], testHMACSecret))
+			}
+			root, ok := cached("root")
+			if !ok {
+				t.Fatal("key not cached")
+			}
+
+			status, body := doJSONBody(t, app, "POST", keyItemURL(org.ID, root.ID)+"/rotate", keys["admin"], map[string]any{})
+			var rotated struct {
+				NewKey struct {
+					Key string `json:"key"`
+				} `json:"new_key"`
+			}
+			if err := json.Unmarshal(body, &rotated); err != nil || rotated.NewKey.Key == "" {
+				t.Fatalf("rotate: status %d, %v: %s", status, err, body)
+			}
+			keys["rotated"] = rotated.NewKey.Key
+			target, ok := cached(tc.target)
+			if !ok {
+				t.Fatal("target key not cached")
+			}
+
+			var before, during auth.KeyInfo
+			var cachedDuring, reloadRan bool
+			before = target
+			handler.KeyReloader = failingReloader(t, database, keyCache, func() {
+				reloadRan = true
+				during, cachedDuring = cached(tc.target)
+			})
+			if tc.unreadable {
+				// Only the read that joins the organization scans this column.
+				if _, err := database.SQL().ExecContext(context.Background(),
+					"UPDATE organizations SET daily_token_limit = 'x' WHERE id = ?", org.ID); err != nil {
+					t.Fatalf("corrupt organization: %v", err)
+				}
+			}
+
+			if status, body := doJSONBody(t, app, "PATCH", keyItemURL(org.ID, target.ID), keys["admin"], tc.patch); status != fiber.StatusOK {
+				t.Fatalf("PATCH status = %d, want 200: %s", status, body)
+			}
+
+			if got := strings.Contains(logs.String(), "update api key: load for cache"); got != tc.unreadable {
+				t.Errorf("read of the key failed = %v, want %v", got, tc.unreadable)
+			}
+			if !reloadRan {
+				t.Fatal("the reload did not run")
+			}
+			if cachedDuring == tc.evictedEarly {
+				t.Errorf("cached during the reload = %v, want %v", cachedDuring, !tc.evictedEarly)
+			}
+			if cachedDuring && during != before {
+				t.Errorf("entry written by the request: %+v", during)
+			}
+			for _, name := range tc.removed {
+				if _, ok := cached(name); ok {
+					t.Errorf("%s key is still cached", name)
+				}
+			}
+			for _, name := range tc.kept {
+				if _, ok := cached(name); !ok {
+					t.Errorf("%s key was removed", name)
+				}
+			}
+		})
+	}
+}
+
+// A key that an update leaves unusable, by an expiry in the past or because its
+// owner lost the membership, is published by its hash, so the other instances
+// drop it without a reload.
+func TestUpdateKey_PublishesHashOfInactiveKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		patch map[string]any
+		// noMembership removes the owner's membership before the request.
+		noMembership bool
+	}{
+		{name: "expiry in the past", patch: map[string]any{"expires_at": "2020-01-01T00:00:00Z"}},
+		{name: "owner without membership", patch: map[string]any{"name": "renamed"}, noMembership: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mr := miniredis.RunT(t)
+			client, err := voidredis.New("redis://"+mr.Addr(), "test:")
+			if err != nil {
+				t.Fatalf("redis: %v", err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			app, database, keyCache := appWithHandler(t, "file:UpdateKeyPublishes"+strings.ReplaceAll(tc.name, " ", "")+"?mode=memory&cache=private",
+				func(h *admin.Handler) { h.Redis = client })
+			org := mustCreateOrg(t, database, "O", "o")
+			user := mustCreateUser(t, database, "u@example.com", "U")
+			mustCreateOrgMembership(t, database, org.ID, user.ID, auth.RoleMember)
+			params := db.CreateAPIKeyParams{KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, UserID: &user.ID, CreatedBy: user.ID}
+			expired := keygen.Hash(storedKey(t, database, params), testHMACSecret)
+			caller := mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
+			ki, ok := keyCache.Get(expired)
+			if !ok {
+				t.Fatal("key not cached")
+			}
+			if tc.noMembership {
+				if _, err := database.SQL().ExecContext(context.Background(),
+					"DELETE FROM org_memberships WHERE user_id = ?", user.ID); err != nil {
+					t.Fatalf("delete membership: %v", err)
+				}
+			}
+			sub := mr.NewSubscriber()
+			t.Cleanup(sub.Close)
+			sub.Subscribe("test:" + voidredis.ChannelKeys)
+			// A publish blocks until its message is taken.
+			published := make(chan string, 8)
+			go func() {
+				for m := range sub.Messages() {
+					published <- m.Message
+				}
+			}()
+
+			if status := doJSON(t, app, "PATCH", keyItemURL(org.ID, ki.ID), caller, tc.patch); status != fiber.StatusOK {
+				t.Fatalf("PATCH status = %d, want 200", status)
+			}
+			want := map[string]bool{expired: true, auth.KeyInvalidationReload: true}
+			for len(want) > 0 {
+				payload := <-published
+				if !want[payload] {
+					t.Errorf("unexpected payload %q", payload)
+				}
+				delete(want, payload)
+			}
+		})
+	}
+}
+
+// After an update the whole cache is reloaded, so it holds the current roles.
+func TestUpdateKey_ReloadsKeyCache(t *testing.T) {
+	t.Parallel()
+	app, database, keyCache := appWithHandler(t, "file:UpdateKeyReloads?mode=memory&cache=private", func(*admin.Handler) {})
+	org := mustCreateOrg(t, database, "O", "o")
+	user := mustCreateUser(t, database, "u@example.com", "U")
+	membership, err := database.CreateOrgMembership(context.Background(), db.CreateOrgMembershipParams{
+		OrgID: org.ID, UserID: user.ID, Role: auth.RoleOrgAdmin,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrgMembership: %v", err)
+	}
+	params := db.CreateAPIKeyParams{KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, UserID: &user.ID, CreatedBy: user.ID}
+	updated, other := storedKey(t, database, params), storedKey(t, database, params)
+	caller := mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
+	ki, ok := keyCache.Get(keygen.Hash(updated, testHMACSecret))
+	if !ok {
+		t.Fatal("key not cached")
+	}
+	// The role changes without any reload.
+	role := auth.RoleMember
+	if _, err := database.UpdateOrgMembership(context.Background(), membership.ID, db.UpdateOrgMembershipParams{Role: &role}); err != nil {
+		t.Fatalf("UpdateOrgMembership: %v", err)
+	}
+
+	if status := doJSON(t, app, "PATCH", keyItemURL(org.ID, ki.ID), caller, map[string]any{"name": "renamed"}); status != fiber.StatusOK {
+		t.Fatalf("PATCH status = %d, want 200", status)
+	}
+	if got, _ := keyCache.Get(keygen.Hash(other, testHMACSecret)); got.Role != auth.RoleMember {
+		t.Errorf("cached role = %q, want member", got.Role)
 	}
 }
