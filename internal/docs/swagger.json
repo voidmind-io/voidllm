@@ -5178,7 +5178,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
+                "description": "Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin, or when system admins change at the same time (send it again). Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
                 "produces": [
                     "application/json"
                 ],
@@ -9310,7 +9310,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409).",
+                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409). 409 is also the answer to a deletion that meets a concurrent change of system admins; send it again.",
                 "produces": [
                     "application/json"
                 ],
@@ -9369,7 +9369,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
+                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). 409 is also the answer to a change that meets a concurrent one; send it again. Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
                 "consumes": [
                     "application/json"
                 ],

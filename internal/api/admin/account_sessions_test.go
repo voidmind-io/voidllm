@@ -235,3 +235,72 @@ func TestRefusedSSOSignInKeepsSessions(t *testing.T) {
 		t.Errorf("sessions = %d (%v), want 1", sessions, err)
 	}
 }
+
+// After a failed reload only the keys whose role really changed are removed: all
+// keys of the user for the system admin flag, those of the organization for an
+// organization role, none when the value stays.
+func TestFailedReloadRemovesOnlyChangedKeys(t *testing.T) {
+	t.Parallel()
+	_, database, keyCache := setupTestApp(t, "file:TestFailedReloadChangedKeys?mode=memory&cache=private")
+	log := slog.New(slog.DiscardHandler)
+	reloader := auth.NewReloader(database, keyCache, log)
+	t.Cleanup(reloader.Stop)
+	app := fiber.New()
+	admin.RegisterRoutes(app, &admin.Handler{
+		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache, KeyReloader: reloader, Log: log,
+	}, keyCache, testHMACSecret, nil)
+	orgA := mustCreateOrg(t, database, "A", "changed-a")
+	orgB := mustCreateOrg(t, database, "B", "changed-b")
+	root := hardeningUser(t, database, "root@c.example", true, orgA.ID, "member")
+	u := hardeningUser(t, database, "user@c.example", false, orgA.ID, "member")
+	mustCreateOrgMembership(t, database, orgB.ID, u.ID, "member")
+	rootToken := signIn(t, app, root.Email)
+	inA := addSessionKey(t, database, keyCache, u.ID, orgA.ID)
+	inB := addSessionKey(t, database, keyCache, u.ID, orgB.ID)
+	reloader.SetBeforeCommit(func(context.Context) error { return errors.New("reload failed") })
+	var membershipID string
+	if err := database.SQL().QueryRow("SELECT id FROM org_memberships WHERE user_id = ? AND org_id = ?",
+		u.ID, orgA.ID).Scan(&membershipID); err != nil {
+		t.Fatalf("membership: %v", err)
+	}
+	member := "/api/v1/orgs/" + orgA.ID + "/members/" + membershipID
+	works := func(token string, want int) {
+		t.Helper()
+		wantStatus(t, app, http.MethodGet, "/api/v1/me", token, nil, want)
+	}
+
+	wantStatus(t, app, http.MethodPatch, "/api/v1/users/"+u.ID, rootToken,
+		map[string]any{"is_system_admin": false}, http.StatusOK)
+	wantStatus(t, app, http.MethodPatch, member, rootToken, map[string]any{"role": "member"}, http.StatusOK)
+	works(inA, http.StatusOK)
+	works(inB, http.StatusOK)
+
+	wantStatus(t, app, http.MethodPatch, member, rootToken, map[string]any{"role": "org_admin"}, http.StatusOK)
+	works(inA, http.StatusUnauthorized)
+	works(inB, http.StatusOK)
+
+	wantStatus(t, app, http.MethodPatch, "/api/v1/users/"+u.ID, rootToken,
+		map[string]any{"is_system_admin": true}, http.StatusOK)
+	works(inB, http.StatusUnauthorized)
+}
+
+// A first single sign-on creates the account together with its membership, or
+// nothing.
+func TestSSOProvisioningIsAllOrNothing(t *testing.T) {
+	t.Parallel()
+	database, _, callback := newSSOApp(t, "TestSSOProvisioningAtomic")
+	if _, err := database.SQL().Exec("CREATE TRIGGER refuse BEFORE INSERT ON org_memberships " +
+		"BEGIN SELECT RAISE(ABORT, 'no membership'); END"); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	resp := callback()
+	_ = resp.Body.Close()
+	if loc := resp.Header.Get("Location"); loc != "/login?error=provision_failed" {
+		t.Errorf("redirect = %q, want the failed provisioning", loc)
+	}
+	var rows int
+	if err := database.SQL().QueryRow("SELECT COUNT(*) FROM users").Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("user rows = %d (%v), want none, not even a deleted one", rows, err)
+	}
+}

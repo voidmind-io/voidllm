@@ -133,7 +133,7 @@ Timestamps of stored records in Admin API responses (`created_at`, `updated_at`,
 | `PATCH` | `/api/v1/users/:user_id` |
 | `DELETE` | `/api/v1/users/:user_id` |
 
-The last system admin who can sign in cannot be demoted or deleted, and a user without an organization cannot be made system admin (`409`). Changing `is_system_admin` applies at once. Setting a password ends the sessions of that user; a user setting their own keeps the current one. See [RBAC](../security/rbac.md#system-administrators).
+The last system admin who can sign in cannot be demoted or deleted, and a user without an organization cannot be made system admin (`409`). A change that meets a concurrent change of system admins or memberships also answers `409`; send it again. Changing `is_system_admin` applies at once. Setting a password ends the sessions of that user; a user setting their own keeps the current one. See [RBAC](../security/rbac.md#system-administrators).
 
 ### Org memberships
 | Method | Endpoint |
@@ -440,7 +440,7 @@ All errors follow a consistent format, except VoidLLM errors on `/v1/messages` a
 | 401 | `unauthorized` | Missing or invalid API key |
 | 403 | `forbidden` | Insufficient permissions |
 | 404 | `not_found` | Resource not found |
-| 409 | `conflict` | Resource already exists |
+| 409 | `conflict` | Resource already exists, or the change is not allowed in the current state |
 | 403 | `model_access_denied` | The key may not use this model |
 | 404 | `model_not_found` | The requested model does not exist (proxy API) |
 | 413 | `request_too_large` | Request body exceeds the size limit (proxy API) |

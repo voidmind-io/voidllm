@@ -590,17 +590,22 @@ func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) bool
 	return err == nil
 }
 
-// refreshKeyCachesForRole is refreshKeyCaches after the role of userID changed.
-// When the local reload fails, the cached keys of the user still carry the old
-// role, so they are removed: the user's requests are refused on this instance
-// until a reload succeeds.
-func (h *Handler) refreshKeyCachesForRole(ctx context.Context, op, userID string) {
+// adminsChangedMsg answers a request that kept meeting a concurrent change of
+// the system admins, see db.ErrSystemAdminsChanged.
+const adminsChangedMsg = "system admins or memberships changed at the same time; try again"
+
+// refreshKeyCachesForRole is refreshKeyCaches after a role of userID changed: a
+// role in orgID, or the system admin flag when orgID is empty. When the local
+// reload fails, the cached keys concerned still carry the old role, so they are
+// removed: requests with them are refused on this instance until a reload
+// succeeds.
+func (h *Handler) refreshKeyCachesForRole(ctx context.Context, op, userID, orgID string) {
 	if h.refreshKeyCaches(ctx, op, auth.KeyInvalidationReload) {
 		return
 	}
 	var hashes []string
 	h.KeyCache.Range(func(hash string, ki auth.KeyInfo) bool {
-		if ki.UserID == userID {
+		if ki.UserID == userID && (orgID == "" || ki.OrgID == orgID) {
 			hashes = append(hashes, hash)
 		}
 		return true

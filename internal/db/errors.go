@@ -44,9 +44,11 @@ var ErrSoleOrgOfSystemAdmin = errors.New("only organization of a system admin")
 // belongs to no organization that is not deleted. Nothing is written.
 var ErrNoOrganization = errors.New("no organization")
 
-// errSystemAdminsChanged ends a transaction in which the system admin flag of
-// the user changed between the first look and the lock. It is run again.
-var errSystemAdminsChanged = errors.New("system admins changed")
+// ErrSystemAdminsChanged ends a transaction in which the system admin flag or
+// the organizations of the user changed between the first look and the lock. The
+// transaction is run again, and the error is returned when that keeps happening.
+// Nothing is written.
+var ErrSystemAdminsChanged = errors.New("system admins changed")
 
 // ErrNoPassword is returned when a user has no password hash (SSO-only account).
 var ErrNoPassword = errors.New("no password")

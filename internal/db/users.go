@@ -45,14 +45,14 @@ type CreateUserParams struct {
 
 // UpdateUserParams holds optional fields for updating a user.
 // A nil pointer means the field is not changed.
-// A password is not among them: see UpdateUserWithPassword.
+// A password is not among them: see ApplyUserUpdate.
 type UpdateUserParams struct {
 	Email         *string
 	DisplayName   *string
 	IsSystemAdmin *bool
 }
 
-// PasswordChange is a new password for UpdateUserWithPassword.
+// PasswordChange is a new password for ApplyUserUpdate.
 type PasswordChange struct {
 	// Hash is the bcrypt digest of the new password.
 	Hash string
@@ -304,22 +304,28 @@ func (d *DB) ListUsers(ctx context.Context, cursor string, limit int, includeDel
 // It returns ErrNoOrganization when the update would make a user without a
 // live organization system admin.
 func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams) (*User, error) {
-	user, _, err := d.updateUser(ctx, id, params, nil)
-	return user, err
+	update, err := d.ApplyUserUpdate(ctx, id, params, nil)
+	return update.User, err
 }
 
-// UpdateUserWithPassword applies params like UpdateUser and, in the same
-// transaction, sets the password and ends the sessions of the user except the
-// one password names. It returns the key hashes of the ended sessions for cache
-// eviction. Nothing is written when any part fails.
-func (d *DB) UpdateUserWithPassword(ctx context.Context, id string, params UpdateUserParams, password PasswordChange) (*User, []string, error) {
-	return d.updateUser(ctx, id, params, &password)
+// UserUpdate is the outcome of ApplyUserUpdate.
+type UserUpdate struct {
+	// User is the user as stored after the update.
+	User *User
+	// SystemAdminChanged reports whether the system admin flag has another value
+	// than before.
+	SystemAdminChanged bool
+	// RevokedSessions holds the key hashes of the sessions a new password
+	// ended, for cache eviction.
+	RevokedSessions []string
 }
 
-// updateUser is UpdateUser and UpdateUserWithPassword.
-func (d *DB) updateUser(ctx context.Context, id string, params UpdateUserParams, password *PasswordChange) (*User, []string, error) {
+// ApplyUserUpdate applies params like UpdateUser. With a password it also sets
+// it and ends the sessions of the user except the one password names, in the
+// same transaction: nothing is written when any part fails.
+func (d *DB) ApplyUserUpdate(ctx context.Context, id string, params UpdateUserParams, password *PasswordChange) (UserUpdate, error) {
 	if params.Email != nil && ContainsTombstoneMarker(*params.Email) {
-		return nil, nil, fmt.Errorf("UpdateUser %s: %w", id, ErrReservedValue)
+		return UserUpdate{}, fmt.Errorf("UpdateUser %s: %w", id, ErrReservedValue)
 	}
 
 	p := d.dialect.Placeholder
@@ -354,7 +360,7 @@ func (d *DB) updateUser(ctx context.Context, id string, params UpdateUserParams,
 
 	if len(setClauses) == 0 {
 		user, err := d.GetUser(ctx, id)
-		return user, nil, err
+		return UserUpdate{User: user}, err
 	}
 
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
@@ -366,9 +372,9 @@ func (d *DB) updateUser(ctx context.Context, id string, params UpdateUserParams,
 	selectQuery := "SELECT " + userSelectColumns +
 		" FROM users WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
-	var user *User
-	var revoked []string
+	var update UserUpdate
 	err := d.retryAdminChange(ctx, func(q Querier) error {
+		update = UserUpdate{}
 		if params.IsSystemAdmin != nil {
 			guard := d.guardLastSystemAdmin
 			if *params.IsSystemAdmin {
@@ -377,6 +383,14 @@ func (d *DB) updateUser(ctx context.Context, id string, params UpdateUserParams,
 			if err := guard(ctx, q, id); err != nil {
 				return err
 			}
+			// The guard holds the user row, so this is the value the update
+			// replaces.
+			var before int
+			if err := q.QueryRowContext(ctx,
+				"SELECT is_system_admin FROM users WHERE id = "+p(1)+" AND deleted_at IS NULL", id).Scan(&before); err != nil {
+				return translateError(err)
+			}
+			update.SystemAdminChanged = (before == 1) != *params.IsSystemAdmin
 		}
 		result, execErr := q.ExecContext(ctx, updateQuery, args...)
 		if execErr != nil {
@@ -393,7 +407,7 @@ func (d *DB) updateUser(ctx context.Context, id string, params UpdateUserParams,
 
 		if password != nil {
 			var err error
-			revoked, err = d.deleteSessionKeys(ctx, q, "user_id = "+p(1)+" AND key_type = "+p(2)+" AND id != "+p(3),
+			update.RevokedSessions, err = d.deleteSessionKeys(ctx, q, "user_id = "+p(1)+" AND key_type = "+p(2)+" AND id != "+p(3),
 				id, "session_key", password.KeepSessionKeyID)
 			if err != nil {
 				return err
@@ -402,13 +416,13 @@ func (d *DB) updateUser(ctx context.Context, id string, params UpdateUserParams,
 
 		row := q.QueryRowContext(ctx, selectQuery, id)
 		var scanErr error
-		user, scanErr = scanUser(row)
+		update.User, scanErr = scanUser(row)
 		return scanErr
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("UpdateUser %s: %w", id, err)
+		return UserUpdate{}, fmt.Errorf("UpdateUser %s: %w", id, err)
 	}
-	return user, revoked, nil
+	return update, nil
 }
 
 // DeleteUser soft-deletes an active user by setting deleted_at. The email
@@ -660,7 +674,8 @@ func userScopeConditions(includeDeleted bool) []string {
 type UsersSummary struct {
 	// Total is the number of users in scope.
 	Total int
-	// SystemAdmins is the number of users flagged as system admin.
+	// SystemAdmins is the number of system admins who can sign in: not deleted
+	// and member of an organization that is not deleted.
 	SystemAdmins int
 	// SSO is the number of users authenticated through OIDC.
 	SSO int
@@ -670,7 +685,7 @@ type UsersSummary struct {
 // includeDeleted value across all pages.
 func (d *DB) SummarizeUsers(ctx context.Context, includeDeleted bool) (*UsersSummary, error) {
 	query := "SELECT COUNT(*), " +
-		"COALESCE(SUM(CASE WHEN is_system_admin <> 0 THEN 1 ELSE 0 END), 0), " +
+		"COALESCE(SUM(CASE WHEN " + usableSystemAdmin + " THEN 1 ELSE 0 END), 0), " +
 		"COALESCE(SUM(CASE WHEN auth_provider = 'oidc' THEN 1 ELSE 0 END), 0) FROM users"
 	if conditions := userScopeConditions(includeDeleted); len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -384,7 +385,7 @@ func TestLastMembershipOfSystemAdminStays(t *testing.T) {
 
 // A new password and the other fields are written together with the end of the
 // sessions, or not at all.
-func TestUpdateUserWithPasswordIsAtomic(t *testing.T) {
+func TestApplyUserUpdateIsAtomic(t *testing.T) {
 	t.Parallel()
 	forEachDialect(t, func(t *testing.T, d *DB) {
 		ctx := context.Background()
@@ -404,13 +405,14 @@ func TestUpdateUserWithPasswordIsAtomic(t *testing.T) {
 		}
 
 		params := UpdateUserParams{Email: ptr("taken@atomic.example")}
-		if _, _, err := d.UpdateUserWithPassword(ctx, u.ID, params, PasswordChange{Hash: "new-hash"}); !errors.Is(err, ErrConflict) {
-			t.Fatalf("UpdateUserWithPassword with a taken email = %v, want ErrConflict", err)
+		if _, err := d.ApplyUserUpdate(ctx, u.ID, params, &PasswordChange{Hash: "new-hash"}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("ApplyUserUpdate with a taken email = %v, want ErrConflict", err)
 		}
 		if hash, sessions := state(); hash != "old-hash" || sessions != 1 {
 			t.Errorf("after a refused update: hash = %q, sessions = %d", hash, sessions)
 		}
-		_, revoked, err := d.UpdateUserWithPassword(ctx, u.ID, UpdateUserParams{}, PasswordChange{Hash: "new-hash"})
+		update, err := d.ApplyUserUpdate(ctx, u.ID, UpdateUserParams{}, &PasswordChange{Hash: "new-hash"})
+		revoked := update.RevokedSessions
 		if hash, sessions := state(); err != nil || len(revoked) != 1 || hash != "new-hash" || sessions != 0 {
 			t.Errorf("after the change: err = %v, revoked = %d, hash = %q, sessions = %d", err, len(revoked), hash, sessions)
 		}
@@ -458,7 +460,7 @@ func TestPostgresPromotionDoesNotSlipPastDeletion(t *testing.T) {
 	// The promotion holds the user row and stops at the session.
 	promotion, deletion := runBlocked(t, ctx, d, "SELECT id FROM api_keys WHERE key_hash = 'pg-promote-session' FOR UPDATE",
 		func() error {
-			_, _, err := d.UpdateUserWithPassword(ctx, u.ID, UpdateUserParams{IsSystemAdmin: boolPtr(true)}, PasswordChange{Hash: "new-hash"})
+			_, err := d.ApplyUserUpdate(ctx, u.ID, UpdateUserParams{IsSystemAdmin: boolPtr(true)}, &PasswordChange{Hash: "new-hash"})
 			return err
 		},
 		func() error { _, _, err := d.DeleteUserAndCleanup(ctx, u.ID); return err })
@@ -479,7 +481,7 @@ func TestPostgresSignInWaitsForPasswordChange(t *testing.T) {
 	}
 	change, signIn := runBlocked(t, ctx, d, "SELECT id FROM api_keys WHERE key_hash = 'pg-old-session' FOR UPDATE",
 		func() error {
-			_, _, err := d.UpdateUserWithPassword(ctx, u.ID, UpdateUserParams{}, PasswordChange{Hash: "new-hash"})
+			_, err := d.ApplyUserUpdate(ctx, u.ID, UpdateUserParams{}, &PasswordChange{Hash: "new-hash"})
 			return err
 		},
 		func() error {
@@ -488,5 +490,121 @@ func TestPostgresSignInWaitsForPasswordChange(t *testing.T) {
 		})
 	if change != nil || !errors.Is(signIn, ErrNotFound) {
 		t.Errorf("change = %v, sign-in = %v, want nil and ErrNotFound", change, signIn)
+	}
+}
+
+// promotionWorld is a member of one organization with a session, whose promotion
+// with a new password stops at that session while it is held.
+func promotionWorld(t *testing.T, ctx context.Context, d *DB) (org *Org, u *User, membershipID, hold string, promote func() error) {
+	t.Helper()
+	org = mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pg-promotion"})
+	u = mustCreateUser(t, d, CreateUserParams{Email: "u@pg.example", DisplayName: "u", PasswordHash: ptr("old-hash")})
+	membershipID = mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: org.ID, UserID: u.ID, Role: "member"}).ID
+	if _, _, err := d.CreateSession(ctx, guardSession(org.ID, u.ID, "promotion-session"), "old-hash"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	hold = "SELECT id FROM api_keys WHERE key_hash = 'promotion-session' FOR UPDATE"
+	promote = func() error {
+		_, err := d.ApplyUserUpdate(ctx, u.ID, UpdateUserParams{IsSystemAdmin: boolPtr(true)}, &PasswordChange{Hash: "new-hash"})
+		return err
+	}
+	return org, u, membershipID, hold, promote
+}
+
+// The deletion of the only organization of a user who is being promoted waits
+// for the promotion and then meets the guard.
+func TestPostgresOrgDeletionWaitsForPromotion(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	org, _, _, hold, promote := promotionWorld(t, ctx, d)
+	promotion, deletion := runBlocked(t, ctx, d, hold, promote,
+		func() error { _, err := d.DeleteOrg(ctx, org.ID); return err })
+	if promotion != nil || !errors.Is(deletion, ErrSoleOrgOfSystemAdmin) {
+		t.Errorf("promotion = %v, deletion = %v, want nil and ErrSoleOrgOfSystemAdmin", promotion, deletion)
+	}
+}
+
+// A promotion waits for the deletion of the only organization and is refused.
+func TestPostgresPromotionWaitsForOrgDeletion(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	org, _, _, _, promote := promotionWorld(t, ctx, d)
+	mustExec(t, d, "INSERT INTO org_sso_config (id, org_id) VALUES ('sso', ?)", org.ID)
+	deletion, promotion := runBlocked(t, ctx, d, "SELECT id FROM org_sso_config FOR UPDATE",
+		func() error { _, err := d.DeleteOrg(ctx, org.ID); return err }, promote)
+	if deletion != nil || !errors.Is(promotion, ErrNoOrganization) {
+		t.Errorf("deletion = %v, promotion = %v, want nil and ErrNoOrganization", deletion, promotion)
+	}
+}
+
+// The removal of the only membership waits for a promotion and is then refused.
+func TestPostgresMembershipRemovalWaitsForPromotion(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	_, _, membershipID, hold, promote := promotionWorld(t, ctx, d)
+	promotion, removal := runBlocked(t, ctx, d, hold, promote,
+		func() error { _, _, err := d.DeleteOrgMembership(ctx, membershipID); return err })
+	if promotion != nil || !errors.Is(removal, ErrSoleOrgOfSystemAdmin) {
+		t.Errorf("promotion = %v, removal = %v, want nil and ErrSoleOrgOfSystemAdmin", promotion, removal)
+	}
+}
+
+// Two promotions of the same user take turns.
+func TestPostgresSecondPromotionWaits(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	_, u, _, hold, promote := promotionWorld(t, ctx, d)
+	first, second := runBlocked(t, ctx, d, hold, promote, func() error {
+		_, err := d.UpdateUser(ctx, u.ID, UpdateUserParams{IsSystemAdmin: boolPtr(true)})
+		return err
+	})
+	if first != nil || second != nil {
+		t.Errorf("first = %v, second = %v, want both nil", first, second)
+	}
+}
+
+// Promotions, deletions of organizations and removals of memberships of one user
+// running at once do not deadlock and leave a system admin an organization.
+func TestPostgresPromotionAgainstRemovals(t *testing.T) {
+	t.Parallel()
+	d, ctx := guardPostgresDB(t)
+	guardAdmin(t, d, "root@mix.example")
+	u := mustCreateUser(t, d, CreateUserParams{Email: "u@mix.example", DisplayName: "u"})
+	for round := range 8 {
+		var orgs []*Org
+		var memberships []string
+		for i := range 2 {
+			org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: fmt.Sprintf("mix-%d-%d", round, i)})
+			m := mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: org.ID, UserID: u.ID, Role: "member"})
+			orgs, memberships = append(orgs, org), append(memberships, m.ID)
+		}
+		promote := func() error {
+			_, err := d.UpdateUser(ctx, u.ID, UpdateUserParams{IsSystemAdmin: boolPtr(true)})
+			return err
+		}
+		var wg sync.WaitGroup
+		for _, op := range []func() error{
+			promote,
+			promote,
+			func() error { _, err := d.DeleteOrg(ctx, orgs[0].ID); return err },
+			func() error { _, _, err := d.DeleteOrgMembership(ctx, memberships[1]); return err },
+		} {
+			wg.Go(func() {
+				if err := op(); err != nil && !errors.Is(err, ErrNoOrganization) && !errors.Is(err, ErrSoleOrgOfSystemAdmin) {
+					t.Errorf("round %d: %v", round, err)
+				}
+			})
+		}
+		wg.Wait()
+		var stranded int
+		if err := d.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE is_system_admin = 1 "+
+			"AND deleted_at IS NULL AND NOT ("+usableSystemAdmin+")").Scan(&stranded); err != nil || stranded != 0 {
+			t.Fatalf("round %d: system admins without an organization = %d, %v", round, stranded, err)
+		}
+		// Back to a user without any organization for the next round.
+		if err := demote(ctx, d, u.ID); err != nil {
+			t.Fatalf("round %d: demote: %v", round, err)
+		}
+		mustExec(t, d, "DELETE FROM org_memberships WHERE user_id = ?", u.ID)
 	}
 }

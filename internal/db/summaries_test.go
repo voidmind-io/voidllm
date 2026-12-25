@@ -323,7 +323,22 @@ func TestSummarizeUsers(t *testing.T) {
 			}
 			mustCreateUser(t, d, p)
 		}
-		gone := mustCreateUser(t, d, CreateUserParams{Email: "gone@sum.example", DisplayName: "G"})
+		// Only a system admin with an organization that is not deleted counts:
+		// usr0 has one, usr1 only a deleted one, the deleted admin does not count.
+		live := mustCreateOrg(t, d, CreateOrgParams{Name: "Live", Slug: "sum-live"})
+		dead := mustCreateOrg(t, d, CreateOrgParams{Name: "Dead", Slug: "sum-dead"})
+		join := func(email, orgID string) {
+			u, err := d.GetUserByEmail(ctx, email)
+			if err != nil {
+				t.Fatalf("GetUserByEmail(%s): %v", email, err)
+			}
+			mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: orgID, UserID: u.ID, Role: "member"})
+		}
+		join("usr0@sum.example", live.ID)
+		join("usr1@sum.example", dead.ID)
+		mustExec(t, d, "UPDATE organizations SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", dead.ID)
+		gone := mustCreateUser(t, d, CreateUserParams{Email: "gone@sum.example", DisplayName: "G", IsSystemAdmin: true})
+		join("gone@sum.example", live.ID)
 		if err := d.DeleteUser(ctx, gone.ID); err != nil {
 			t.Fatalf("DeleteUser: %v", err)
 		}
@@ -333,8 +348,8 @@ func TestSummarizeUsers(t *testing.T) {
 			includeDeleted bool
 			want           UsersSummary
 		}{
-			{"active only", false, UsersSummary{Total: 7, SystemAdmins: 2, SSO: 3}},
-			{"include deleted", true, UsersSummary{Total: 8, SystemAdmins: 2, SSO: 3}},
+			{"active only", false, UsersSummary{Total: 7, SystemAdmins: 1, SSO: 3}},
+			{"include deleted", true, UsersSummary{Total: 8, SystemAdmins: 1, SSO: 3}},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {

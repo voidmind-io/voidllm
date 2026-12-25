@@ -207,13 +207,20 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 			orgID = orgs[0].ID
 		}
 
+		role := h.SSOConfig.DefaultRole
+		if role == "" {
+			role = "member"
+		}
+
+		// Account and membership in one transaction, which refuses an
+		// organization deleted meanwhile.
 		externalID := claims.Subject
-		newUser, createErr := h.DB.CreateUser(ctx, db.CreateUserParams{
+		newUser, createErr := h.DB.CreateUserWithMembership(ctx, db.CreateUserParams{
 			Email:        claims.Email,
 			DisplayName:  claims.Name,
 			AuthProvider: "oidc",
 			ExternalID:   &externalID,
-		})
+		}, orgID, role)
 		if createErr != nil {
 			if errors.Is(createErr, db.ErrReservedValue) {
 				// The IdP-supplied email contains the reserved soft-delete
@@ -225,30 +232,6 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 				return c.Redirect().To("/login?error=invalid_email")
 			}
 			h.Log.ErrorContext(ctx, "oidc callback: create user", slog.String("error", createErr.Error()))
-			return c.Redirect().To("/login?error=provision_failed")
-		}
-
-		role := h.SSOConfig.DefaultRole
-		if role == "" {
-			role = "member"
-		}
-
-		_, memberErr := h.DB.CreateOrgMembership(ctx, db.CreateOrgMembershipParams{
-			OrgID:  orgID,
-			UserID: newUser.ID,
-			Role:   role,
-		})
-		if memberErr != nil {
-			// Compensate: delete the orphan user so the DB stays consistent.
-			if _, _, delErr := h.DB.DeleteUserAndCleanup(ctx, newUser.ID); delErr != nil {
-				h.Log.ErrorContext(ctx, "oidc callback: delete orphan user after membership failure",
-					slog.String("user_id", newUser.ID),
-					slog.String("error", delErr.Error()),
-				)
-			}
-			h.Log.ErrorContext(ctx, "oidc callback: create org membership, rolled back user creation",
-				slog.String("error", memberErr.Error()),
-			)
 			return c.Redirect().To("/login?error=provision_failed")
 		}
 
