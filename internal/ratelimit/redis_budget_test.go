@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/alicebob/miniredis/v2/server"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
+	"github.com/voidmind-io/voidllm/internal/redistest"
 )
 
 // The Redis budget tests do not run in parallel: they assert on deltas of the
@@ -45,7 +45,7 @@ func (l *lockedLog) count(sub string) int {
 // redisBudgetEnv is one miniredis with a fixed clock shared by every counter
 // created from it, standing in for several VoidLLM instances on one Redis.
 type redisBudgetEnv struct {
-	mr    *miniredis.Miniredis
+	mr    *redistest.Server
 	clock *fakeClock
 }
 
@@ -60,7 +60,7 @@ const (
 
 func newRedisBudgetEnv(t *testing.T) *redisBudgetEnv {
 	t.Helper()
-	mr := miniredis.RunT(t)
+	mr := redistest.RunT(t)
 	mr.SetTime(redisTestNow)
 	return &redisBudgetEnv{mr: mr, clock: newFakeClock(redisTestNow)}
 }
@@ -97,7 +97,7 @@ const redisTestUsageFlush = 5 * time.Second
 // flush and refreshPersisted themselves.
 func (e *redisBudgetEnv) newCounter(t *testing.T, seeder UsageSeeder) (*RedisBudgetCounter, *lockedLog) {
 	t.Helper()
-	client, err := voidredis.New("redis://"+e.mr.Addr(), "t")
+	client, err := voidredis.New(e.mr.URL(), "t")
 	if err != nil {
 		t.Fatalf("voidredis.New: %v", err)
 	}
@@ -1101,10 +1101,9 @@ func TestRedisBudgetCounter_RefreshHealsRedisDataLoss(t *testing.T) {
 // soon as Redis answers, without a restart.
 func TestRedisBudgetCounter_StartsDegradedWhenRedisIsDown(t *testing.T) {
 	env := newRedisBudgetEnv(t)
-	addr := env.mr.Addr()
 	env.mr.Close()
 
-	client, err := voidredis.NewUnverified("redis://"+addr, "t")
+	client, err := voidredis.NewUnverified(env.mr.URL(), "t")
 	if err != nil {
 		t.Fatalf("voidredis.NewUnverified: %v", err)
 	}

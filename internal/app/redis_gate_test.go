@@ -13,6 +13,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/redistest"
 )
 
 // featureLicense is a License that grants a fixed set of features.
@@ -109,10 +110,9 @@ func TestConnectRedis_LicensedButUnusable(t *testing.T) {
 	ent := featureLicense{edition: license.EditionEnterprise, features: map[string]bool{license.FeatureMultiInstance: true}}
 	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 
-	mr := miniredis.RunT(t)
-	addr := mr.Addr()
+	mr := redistest.RunT(t)
 	mr.Close()
-	conn, client, status := connectRedis(context.Background(), config.RedisConfig{Enabled: true, URL: "redis://" + addr + "/0"}, ent, log)
+	conn, client, status := connectRedis(context.Background(), config.RedisConfig{Enabled: true, URL: mr.URL()}, ent, log)
 	if c := conn; c != nil {
 		t.Cleanup(func() { c.Close() }) //nolint:errcheck // test cleanup
 	}
