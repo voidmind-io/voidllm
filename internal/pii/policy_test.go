@@ -650,7 +650,7 @@ func TestFoldEquivalentPoliciesShareCompiledEntry(t *testing.T) {
 	if ca != cb {
 		t.Error("fold-equivalent terms must share a compiled entry")
 	}
-	if policyMatchSemantics != "ci-whole-word-v2" {
+	if policyMatchSemantics != "ci-whole-word-v3" {
 		t.Errorf("cache tag = %q", policyMatchSemantics)
 	}
 	text := "οδυσσεας, οδυσσεασ und ΟΔΥΣΣΕΑΣ"

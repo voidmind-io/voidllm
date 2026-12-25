@@ -127,8 +127,8 @@ func TestPIIPolicies_Resolution(t *testing.T) {
 			entries: []piipolicy.Entry{entry("o1", "", enabled, 1)},
 		},
 		{
-			name: "org policy ignored without the feature", global: false, lic: license.NewHolder(license.Verify("", false)), org: "o1",
-			entries: []piipolicy.Entry{entry("o1", "", enabled, 1)},
+			name: "org policy stays in force without the feature", global: false, lic: license.NewHolder(license.Verify("", false)), org: "o1",
+			entries: []piipolicy.Entry{entry("o1", "", enabled, 1)}, wantMasked: true,
 		},
 		{
 			name: "team enables for its own members", global: false, lic: proLicense(), org: "o1", team: "t1",
@@ -214,21 +214,18 @@ func TestPIIPolicyCacheResolve(t *testing.T) {
 	if c.Len() != 2 {
 		t.Errorf("Len = %d, want 2", c.Len())
 	}
-	team := c.Resolve("o1", "t1", true)
+	team := c.Resolve("o1", "t1")
 	if !team.Enabled || !team.Rules.IPAddresses || team.OrgVersion != 4 || team.TeamVersion != 2 || team.Scope != piipolicy.ScopeTeam {
 		t.Errorf("team effective = %+v", team)
 	}
-	org := c.Resolve("o1", "t2", true)
+	org := c.Resolve("o1", "t2")
 	if !org.Enabled || org.Rules.IPAddresses || org.Scope != piipolicy.ScopeOrg {
 		t.Errorf("org effective = %+v", org)
 	}
-	if c.Resolve("o2", "", true).Enabled {
+	if c.Resolve("o2", "").Enabled {
 		t.Error("an org without a policy resolves to the global policy")
 	}
-	if c.Resolve("o1", "t1", false).Enabled {
-		t.Error("without the license the stored policies are ignored")
-	}
-	if c.Resolve("other-org", "t1", true).Scope != piipolicy.ScopeGlobal {
+	if c.Resolve("other-org", "t1").Scope != piipolicy.ScopeGlobal {
 		t.Error("a team policy applies only inside its own org")
 	}
 	if fmt.Sprint(c.Global()) != fmt.Sprint(g) {
@@ -238,7 +235,7 @@ func TestPIIPolicyCacheResolve(t *testing.T) {
 
 // TestPIIPreview_UsesEffectivePolicy checks that the preview shows what the
 // caller's effective policy does: nothing without a policy, the always_mask
-// term with one, and nothing again when the license lapses.
+// term with one, and the same when the license lapses.
 func TestPIIPreview_UsesEffectivePolicy(t *testing.T) {
 	upstream, _, calls := captureUpstream(t, http.StatusOK, `{}`, nil)
 	h := piiHandler(t, piiRegistryExternal(t, upstream.URL))
@@ -264,8 +261,8 @@ func TestPIIPreview_UsesEffectivePolicy(t *testing.T) {
 
 	h.License = license.NewHolder(license.Verify("", false))
 	status, _, raw = env.post(t, previewPath, body)
-	if got := decodePreview(t, status, raw); got.Applies {
-		t.Fatalf("without the license the stored policy must be ignored: %s", raw)
+	if got := decodePreview(t, status, raw); !got.Applies || strings.Contains(got.Messages[0].Text, "Projekt Falke") {
+		t.Fatalf("without the license the stored policy must stay in force: %s", raw)
 	}
 	if atomic.LoadInt32(calls) != 0 {
 		t.Error("the preview reached the upstream")

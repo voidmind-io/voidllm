@@ -374,88 +374,110 @@ func TestPIIPolicy_TeamTightenOnly(t *testing.T) {
 	}
 }
 
+// TestPIIPolicy_Unlicensed checks what works without pii_governance: stored
+// policies are enforced, read and removed, but not created or changed.
 func TestPIIPolicy_Unlicensed(t *testing.T) {
 	t.Parallel()
 	f := newPIIFixture(t, "pii-unlicensed", false, false)
+	ctx := context.Background()
 
 	for _, c := range []struct{ method, path, token string }{
 		{"PUT", f.orgPath(""), f.orgAdmin},
-		{"DELETE", f.orgPath(""), f.orgAdmin},
 		{"PUT", f.teamPath(f.team, ""), f.teamAdmin},
-		{"DELETE", f.teamPath(f.team, ""), f.teamAdmin},
+		{"PUT", f.teamPath(f.team, ""), f.orgAdmin},
 	} {
 		status, out, raw := f.call(t, c.method, c.path, c.token, map[string]any{"enabled": true})
 		if status != 403 || piiErrorCode(out) != "feature_unavailable" || !strings.Contains(raw, "requires a Pro license") {
 			t.Errorf("%s %s: status = %d body %s, want 403 feature_unavailable", c.method, c.path, status, raw)
 		}
 	}
-	if n, err := f.database.LoadPIIPolicySnapshot(context.Background(), piiTestKey); err != nil || len(n.Entries) != 0 {
+	if n, err := f.database.LoadPIIPolicySnapshot(ctx, piiTestKey); err != nil || len(n.Entries) != 0 {
 		t.Errorf("an unlicensed write stored %d policies (err %v)", len(n.Entries), err)
 	}
 
-	// A policy stored earlier (before the license lapsed) stays readable and
-	// inactive, and the proxy cache ignores it.
-	ctx := context.Background()
-	if _, err := f.database.PutPIIPolicy(ctx, piiTestKey, db.PutPIIPolicyParams{
-		Scope: db.PIIScopeOrg, OrgID: f.org.ID,
-		Policy: piipolicy.Policy{Enabled: boolPtr(true), AlwaysMask: []piipolicy.Term{{Term: "Projekt Falke", Type: piipolicy.TypeCustom}}},
+	// Policies stored while the license was there.
+	for _, params := range []db.PutPIIPolicyParams{
+		{Scope: db.PIIScopeOrg, OrgID: f.org.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true), AlwaysMask: []piipolicy.Term{{Term: "Projekt Falke", Type: piipolicy.TypeCustom}}}},
+		{Scope: db.PIIScopeTeam, OrgID: f.org.ID, TeamID: f.team.ID, Policy: piipolicy.Policy{Rules: &piipolicy.RulesPolicy{IPAddresses: boolPtr(true)}}},
+	} {
+		if _, err := f.database.PutPIIPolicy(ctx, piiTestKey, params); err != nil {
+			t.Fatalf("seed policy: %v", err)
+		}
+	}
+	if err := f.cache.Reload(ctx, func(ctx context.Context) (piipolicy.Snapshot, error) {
+		return f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
 	}); err != nil {
-		t.Fatalf("seed policy: %v", err)
+		t.Fatalf("reload: %v", err)
 	}
-	entries, err := f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
-	if err != nil {
-		t.Fatalf("load entries: %v", err)
-	}
-	f.cache.Load(entries.Entries)
-	if f.cache.Resolve(f.org.ID, "", false).Enabled {
-		t.Error("the proxy must ignore stored policies without the license")
+	if eff := f.cache.Resolve(f.org.ID, f.team.ID); !eff.Enabled || !eff.Rules.IPAddresses {
+		t.Errorf("stored policies must stay in force: %+v", eff)
 	}
 
 	status, out, raw := f.call(t, "GET", f.orgPath(""), f.orgAdmin, nil)
-	if status != 200 || out["active"] != false || out["configured"] != true {
-		t.Fatalf("GET = %d %s, want 200 with active=false configured=true", status, raw)
+	if status != 200 || out["active"] != true || out["configured"] != true {
+		t.Fatalf("GET = %d %s, want 200 with active=true configured=true", status, raw)
 	}
 	eff, _ := out["effective"].(map[string]any)
-	if eff["enabled"] != false {
-		t.Errorf("effective must be the global policy while inactive: %v", eff)
-	}
-	pol, _ := out["policy"].(map[string]any)
-	if pol["enabled"] != true {
-		t.Errorf("the stored policy must be shown read-only: %v", pol)
+	if eff["enabled"] != true {
+		t.Errorf("effective must include the stored policy: %v", eff)
 	}
 	status, out, raw = f.call(t, "GET", f.orgPath("/effective"), f.member, nil)
-	if status != 200 || out["active"] != false {
+	if eff, _ := out["effective"].(map[string]any); status != 200 || out["active"] != true || eff["enabled"] != true {
 		t.Errorf("effective GET = %d %s", status, raw)
+	}
+
+	// Removing stays possible, for organization admins as before.
+	if status, _, raw := f.call(t, "DELETE", f.teamPath(f.team, ""), f.teamAdmin, nil); status != 403 {
+		t.Errorf("team admin delete = %d %s, want 403", status, raw)
+	}
+	for _, path := range []string{f.teamPath(f.team, ""), f.orgPath("")} {
+		if status, _, raw := f.call(t, "DELETE", path, f.orgAdmin, nil); status != 204 {
+			t.Errorf("delete %s = %d %s, want 204", path, status, raw)
+		}
+	}
+	if f.cache.Resolve(f.org.ID, f.team.ID).Enabled {
+		t.Error("the removal must reach the cache")
 	}
 }
 
 func boolPtr(b bool) *bool { return &b }
 
+// breakPolicyReload makes every reload of the policy cache that follows a
+// write fail: the snapshot query needs the teams table.
+func (f *piiFixture) breakPolicyReload(t *testing.T) {
+	t.Helper()
+	f.handler.OnPIIPolicyRefresh = func() {
+		if _, err := f.database.SQL().Exec("ALTER TABLE teams RENAME TO teams_gone"); err != nil {
+			t.Errorf("rename teams: %v", err)
+		}
+	}
+}
+
 func TestPIIPolicy_WriteRefreshesCache(t *testing.T) {
 	t.Parallel()
 	f := newPIIFixture(t, "pii-cache", true, false)
-	if f.cache.Resolve(f.org.ID, f.team.ID, true).Enabled {
+	if f.cache.Resolve(f.org.ID, f.team.ID).Enabled {
 		t.Fatal("nothing stored yet")
 	}
 	if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true}); status != 200 {
 		t.Fatalf("put: %d %s", status, raw)
 	}
-	if !f.cache.Resolve(f.org.ID, f.team.ID, true).Enabled {
+	if !f.cache.Resolve(f.org.ID, f.team.ID).Enabled {
 		t.Error("the org policy must reach the cache with the write")
 	}
-	if f.cache.Resolve(f.other.ID, "", true).Enabled {
+	if f.cache.Resolve(f.other.ID, "").Enabled {
 		t.Error("another org must stay unaffected")
 	}
 	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), f.teamAdminElse, map[string]any{"rules": map[string]any{"ip_addresses": true}}); status != 200 {
 		t.Fatalf("team put: %d %s", status, raw)
 	}
-	if !f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
+	if !f.cache.Resolve(f.org.ID, f.team2.ID).Rules.IPAddresses {
 		t.Error("the team policy must reach the cache")
 	}
 	if status, _, _ := f.call(t, "DELETE", f.orgPath(""), f.orgAdmin, nil); status != 204 {
 		t.Fatalf("delete: %d", status)
 	}
-	if f.cache.Resolve(f.org.ID, f.team.ID, true).Enabled {
+	if f.cache.Resolve(f.org.ID, f.team.ID).Enabled {
 		t.Error("deleting the policy must reach the cache")
 	}
 	if status, _, _ := f.call(t, "DELETE", f.orgPath(""), f.orgAdmin, nil); status != 404 {
@@ -691,7 +713,7 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), f.orgAdmin, map[string]any{"rules": map[string]any{"ip_addresses": true}}); status != 200 {
 		t.Fatalf("team put: %d %s", status, raw)
 	}
-	if !f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
+	if !f.cache.Resolve(f.org.ID, f.team2.ID).Rules.IPAddresses {
 		t.Fatal("team policy must be cached")
 	}
 	load := func(ctx context.Context) (piipolicy.Snapshot, error) {
@@ -712,7 +734,7 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if status != 204 {
 		t.Fatalf("delete team: %d %s", status, raw)
 	}
-	if f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
+	if f.cache.Resolve(f.org.ID, f.team2.ID).Rules.IPAddresses {
 		t.Errorf("deleting a team must drop its policy from the cache: %s", f.logs.String())
 	}
 	// A later write for another team must reach the peer.
@@ -726,7 +748,7 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if err := teamPeer.Reload(context.Background(), load); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if !teamPeer.Resolve(f.org.ID, f.team.ID, true).Rules.IPAddresses || teamPeer.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
+	if !teamPeer.Resolve(f.org.ID, f.team.ID).Rules.IPAddresses || teamPeer.Resolve(f.org.ID, f.team2.ID).Rules.IPAddresses {
 		t.Error("an instance that loaded before the team deletion must accept the newer state")
 	}
 	// The org's versions are well ahead of what one later write adds.
@@ -743,7 +765,7 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if status, _, raw := f.call(t, "DELETE", "/api/v1/orgs/"+f.org.ID, f.sysAdmin, nil); status != 204 {
 		t.Fatalf("delete org: %d %s", status, raw)
 	}
-	if f.cache.Resolve(f.org.ID, "", true).Enabled {
+	if f.cache.Resolve(f.org.ID, "").Enabled {
 		t.Error("deleting an org must drop its policy from the cache")
 	}
 	var withContent int
@@ -761,13 +783,13 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if status, _, raw := f.call(t, "PUT", path, admin, map[string]any{"enabled": true}); status != 200 {
 		t.Fatalf("put for another org: %d %s", status, raw)
 	}
-	if !f.cache.Resolve(other.ID, "", true).Enabled {
+	if !f.cache.Resolve(other.ID, "").Enabled {
 		t.Errorf("a policy written after an org deletion must reach the cache: %s", f.logs.String())
 	}
 	if err := peer.Reload(context.Background(), load); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if !peer.Resolve(other.ID, "", true).Enabled || peer.Resolve(f.org.ID, "", true).Enabled {
+	if !peer.Resolve(other.ID, "").Enabled || peer.Resolve(f.org.ID, "").Enabled {
 		t.Error("an instance that loaded before the deletion must accept the newer state")
 	}
 }
@@ -846,18 +868,15 @@ func TestPIIPolicy_FailedLocalReloadStillPublishes(t *testing.T) {
 	})
 
 	f := newPIIFixtureWith(t, "pii-publish", true, piiGlobalConfig(false), pub)
-	// A row that cannot be decrypted makes every reload fail.
-	if _, err := f.database.SQL().ExecContext(ctx,
-		"INSERT INTO pii_policies (id, scope, org_id, policy, terms_encrypted, version) VALUES ('bad', 'org', '"+f.other.ID+"', '{}', 'not-ciphertext', 1)"); err != nil {
-		t.Fatalf("seed bad row: %v", err)
-	}
+	f.breakPolicyReload(t)
 	deadline := time.Now().Add(5 * time.Second)
 	ch := "t:" + voidredis.ChannelPII
 	for mr.PubSubNumSub(ch)[ch] == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true}); status != 200 {
-		t.Fatalf("put: %d %s", status, raw)
+	status, out, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true})
+	if status != 202 || out["active"] != false || out["configured"] != true {
+		t.Fatalf("put: %d %s, want 202 with active=false", status, raw)
 	}
 	if !strings.Contains(f.logs.String(), "refresh pii policy cache") {
 		t.Error("the local reload failure must be logged")

@@ -307,9 +307,11 @@ func (h *Handler) featureState(id string, entitled, pending []string, systemAdmi
 		switch {
 		case h.PIIEnabled:
 			return adminOnly(featureActive)
-		// With PII rules a stored policy can switch masking on for one
-		// organization or team, which this does not look up.
-		case slices.Contains(entitled, license.FeaturePIIGovernance):
+		// A stored PII policy can switch masking on for one organization or
+		// team, with and without a license, and which ones do is not looked
+		// up. With PII rules in the license one can also be stored any time.
+		case slices.Contains(entitled, license.FeaturePIIGovernance),
+			h.PIIPolicies != nil && h.PIIPolicies.Len() > 0:
 			return "", true
 		}
 		return adminOnly(featureNotConfigured)

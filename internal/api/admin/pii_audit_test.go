@@ -231,6 +231,25 @@ func TestPIIAudit_UnreadablePolicyCanStillBeDeleted(t *testing.T) {
 	}
 }
 
+func TestPIIAudit_UnreadablePolicyReplaced(t *testing.T) {
+	t.Parallel()
+	f := newAuditedPIIFixture(t, "TestPIIAudit_UnreadablePolicyReplaced")
+	orgPath := "/api/v1/orgs/" + f.org.ID + "/pii-policy"
+	f.write(t, "PUT", orgPath, f.orgAdmin, map[string]any{"enabled": true}, 200)
+	if _, err := f.database.SQL().ExecContext(t.Context(), "UPDATE pii_policies SET terms_encrypted = 'broken'"); err != nil {
+		t.Fatalf("break policy: %v", err)
+	}
+	f.write(t, "PUT", orgPath, f.orgAdmin, map[string]any{"enabled": true}, 200)
+
+	events := f.events(t)
+	if len(events) != 2 {
+		t.Fatalf("events = %+v", events)
+	}
+	if c := change(t, events[1]); c.Direction != "unknown" || c.RevisionBefore != "unreadable" || !strings.HasSuffix(c.RevisionAfter, ".2") {
+		t.Errorf("change = %s", events[1].Description)
+	}
+}
+
 // Without the audit logger, which only a license with audit_logs starts, a
 // policy write leaves no entry.
 func TestPIIAudit_NoEntryWithoutAuditLogging(t *testing.T) {

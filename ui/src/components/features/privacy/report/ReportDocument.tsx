@@ -70,11 +70,13 @@ function Summary({ report }: { report: PIIReport }) {
   const t = useReportTexts()
   const { policy, models, detections, teams, counting } = report
   const s = t.summary
-  const protection = policy.enabled.value
-    ? s.on
-    : teams.enabling_pii === 0
-      ? s.off
-      : s.offWithTeams(teams.enabling_pii)
+  const protection = policy.unreadable
+    ? t.unreadable.protection
+    : policy.enabled.value
+      ? s.on
+      : teams.enabling_pii === 0
+        ? s.off
+        : s.offWithTeams(teams.enabling_pii)
   const lines = [protection]
   if (models.total === 0) lines.push(s.noModels)
   else {
@@ -149,7 +151,11 @@ function Settings({ report }: { report: PIIReport }) {
         keyExtractor={(r) => r.setting}
       />
       <Note>
-        {policy.configured ? s.version(policy.version, policy.updated_at) : s.noPolicy}
+        {policy.unreadable
+          ? t.unreadable.settings
+          : policy.configured
+            ? s.version(policy.version, policy.updated_at)
+            : s.noPolicy}
         {!name_recognition.configured && ` ${s.noModel}`}
         {idleExemptions && ` ${s.neverMaskNote}`}
       </Note>
@@ -301,16 +307,37 @@ function additions(t: ReportMessages, team: PIIReportTeam): string[] {
 
 function Teams({ report }: { report: PIIReport }) {
   const t = useReportTexts()
-  const { teams } = report
+  const { teams, detections, policy } = report
   const s = t.teams
+  const unreadable = teams.unreadable_team_ids ?? []
+  // The total counts them; the table lists readable policies only.
+  const readable = teams.total - unreadable.length
+  // The server sends ids only; a team with replacements in the period has its name there.
+  const named = (id: string) => {
+    const name = detections.by_team.find((row) => row.team_id === id)?.name
+    return name ? `${name} (${id})` : id
+  }
   return (
     <Part title={s.title}>
-      {teams.total === 0 ? (
+      {unreadable.length > 0 && (
+        <>
+          <Attention>
+            {t.unreadable.teamList}
+            {teams.truncated && ` ${t.unreadable.incomplete}`}
+          </Attention>
+          <Bullets items={unreadable.map(named)} />
+        </>
+      )}
+      {policy.unreadable ? (
+        <Note>{t.unreadable.teamsHidden}</Note>
+      ) : teams.total === 0 ? (
         <Note>{s.none}</Note>
-      ) : (
+      ) : readable <= 0 ? null : (
         <>
           <Note>{s.note}</Note>
-          {teams.truncated && <Attention>{s.truncated(teams.items.length, teams.total)}</Attention>}
+          {teams.truncated && teams.items.length < readable && (
+            <Attention>{s.truncated(teams.items.length, teams.total)}</Attention>
+          )}
           <Table<PIIReportTeam>
             compact
             columns={[
@@ -463,6 +490,13 @@ export function ReportDocument({ report }: { report: PIIReport }) {
     <article lang={t.lang} className="print-report space-y-8 rounded-xl border border-border bg-bg-secondary p-6 print:border-0 print:p-0">
       {!report.stored_policies_match && (
         <Attention label={t.mismatch.title}>{t.mismatch.text}</Attention>
+      )}
+      {(report.policy.unreadable || (report.teams.unreadable_team_ids?.length ?? 0) > 0) && (
+        <Attention label={t.unreadable.title}>
+          {report.policy.unreadable
+            ? t.unreadable.org
+            : t.unreadable.teams(report.teams.unreadable_team_ids?.length ?? 0)}
+        </Attention>
       )}
       <header className="space-y-3">
         <h2 className="text-xl font-bold text-text-primary">{h.title}</h2>

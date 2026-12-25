@@ -141,8 +141,9 @@ func TestPIIPolicyStoredWithoutTerms(t *testing.T) {
 		if _, err := d.GetOrgPIIPolicy(ctx, []byte("ffffffffffffffffffffffffffffffff"), org.ID); err == nil {
 			t.Error("reading with the wrong key must fail")
 		}
-		if _, err := d.LoadPIIPolicySnapshot(ctx, []byte("ffffffffffffffffffffffffffffffff")); err == nil {
-			t.Error("LoadAll with the wrong key must fail")
+		snap, err := d.LoadPIIPolicySnapshot(ctx, []byte("ffffffffffffffffffffffffffffffff"))
+		if err != nil || len(snap.Entries) != 1 || !snap.Entries[0].Unreadable || len(snap.Entries[0].Policy.AlwaysMask) != 0 {
+			t.Errorf("load with the wrong key: entries %d, err %v, want one unreadable entry without terms", len(snap.Entries), err)
 		}
 	})
 }

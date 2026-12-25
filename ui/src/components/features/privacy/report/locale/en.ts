@@ -183,6 +183,18 @@ export const en = {
     text: 'The policies stored in the database differ from the ones this server instance is enforcing, or they could not be read. This report shows what is enforced. Check the server log, then generate the report again.',
   },
 
+  unreadable: {
+    title: 'Warning: a stored policy cannot be read.',
+    org: 'The organization policy cannot be read. Requests of the organization and its teams that need the filter are refused until the policy is replaced or removed. The statements about settings and models in this report describe the server configuration only.',
+    teams: (n: number) =>
+      `${count(n, 'team has a policy that cannot be read', 'teams have a policy that cannot be read')}. Requests of ${n === 1 ? 'that team' : 'those teams'} that need the filter are refused until the policy is replaced or removed.`,
+    protection: 'The organization policy cannot be read, so requests that need the filter are refused.',
+    settings: 'A policy is stored but cannot be read.',
+    teamList: 'Teams with a policy that cannot be read:',
+    teamsHidden: 'Team policies cannot be shown while the organization policy cannot be read.',
+    incomplete: 'This list may be incomplete.',
+  },
+
   head: {
     title: 'Data protection report',
     intro:

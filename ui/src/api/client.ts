@@ -114,6 +114,10 @@ const apiClient = <T>(endpoint: string, options?: ApiClientOptions): Promise<T> 
     return (await res.json()) as T
   })
 
+/** For answers without a body whose status says something, such as 202 instead of 204. */
+export const apiStatus = (endpoint: string, options?: ApiClientOptions): Promise<number> =>
+  request(endpoint, options, (res) => Promise.resolve(res.status))
+
 /** A file sent by the server, with the name it chose. */
 export interface Download {
   blob: Blob

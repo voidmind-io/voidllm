@@ -12,6 +12,7 @@ import type { Column } from '../../ui/Table'
 import { cn, formatNumber, shortenId } from '../../../lib/utils'
 import { Section } from './Section'
 import { LoadError } from './LoadError'
+import { Upgrade } from './Upgrade'
 import { TYPE_LABELS } from './typeLabels'
 
 const TIME_RANGES = ['24h', '7d', '30d', '90d'] as const
@@ -56,7 +57,7 @@ const pill = (selected: boolean) =>
 export interface PIIStatsSectionProps {
   scope: PIIScope
   id: string
-  /** Called when the server reports that the license no longer covers statistics. */
+  /** Called when the server reports that the license does not cover statistics. */
   onUnavailable: () => void
 }
 
@@ -137,6 +138,8 @@ export function PIIStatsSection({ scope, id, onUnavailable }: PIIStatsSectionPro
       </>
     )
   }
+
+  if (unavailable) return <Upgrade />
 
   return (
     <Section

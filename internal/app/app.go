@@ -586,6 +586,12 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// PII policies: a failed load stops startup, because running without a
 	// stored policy would silently drop the protection an org turned on.
 	piiPolicies := proxy.NewPIIPolicyCache(globalPIIPolicy(cfg.Settings.PII))
+	piiPolicies.Log = log
+	// Deleted policies of earlier versions still hold their term lists. A
+	// failure leaves them for the next start.
+	if err := database.EmptyDeletedPIIPolicies(ctx); err != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "remove content of deleted pii policies", slog.String("error", err.Error()))
+	}
 	if err := piiPolicies.Reload(ctx, func(ctx context.Context) (piipolicy.Snapshot, error) {
 		return database.LoadPIIPolicySnapshot(ctx, encKey)
 	}); err != nil {
@@ -1081,16 +1087,14 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// Create Code Mode service — wires the three Code Mode VoidLLMDeps functions
 	// and the OnToolsListHook as methods on a single struct so they share state
 	// without ad-hoc closure captures.
-	//
-	// SchemaTTL is only assigned a default when Code Mode is explicitly enabled,
-	// so it can still be nil here when Code Mode is disabled. Dereferencing it
-	// unconditionally would panic at startup; fall back to a zero TTL in that
-	// case (the service's Code Mode entrypoints are not reachable anyway).
+	// The lifetime is unset when Code Mode is off and the key is absent; 0 means
+	// stored output schemas do not expire by age.
 	var schemaTTL time.Duration
-	if cfg.Settings.MCP.CodeMode.SchemaTTL != nil {
-		schemaTTL = *cfg.Settings.MCP.CodeMode.SchemaTTL
+	if ttl := cfg.Settings.MCP.CodeMode.SchemaTTL; ttl != nil {
+		schemaTTL = *ttl
 	}
 	cmService := &codeModeService{
+		schemaTTL:    schemaTTL,
 		executor:     adminHandler.CodeExecutor,
 		toolCache:    adminHandler.ToolCache,
 		callMCPTool:  adminHandler.CallMCPTool,
@@ -1099,7 +1103,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		db:           database,
 		log:          log,
 		maxToolCalls: cfg.Settings.MCP.CodeMode.MaxToolCalls,
-		schemaTTL:    schemaTTL,
 		serverCache:  mcpServerCache,
 		codePool:     adminHandler.CodePool,
 	}

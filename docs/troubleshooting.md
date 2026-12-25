@@ -60,19 +60,10 @@ If you missed them, delete the database and restart to re-bootstrap.
 - Only org admins and system admins can set org-, team-, and user-level limits; key-level limits can also only be set by org admins and system admins (a `team_admin` can never set or raise limits on any key, even one scoped to their own team) — an org-level service account key may set limits on other keys but never on its own key or another key of the same service account
 
 ### Streaming responses cut off
-- Check the logs for `stream timeout exceeded, aborting upstream connection`. This log
-  identifies the effective stream-duration cap as the cause: the model's `timeout` when one is
-  configured, otherwise `server.proxy.max_stream_duration` (default 5m, maximum 1h). Note that
-  a per-model `timeout` replaces the global cap rather than combining with it, so a low
-  per-model value overrides a high global one.
-- `write_timeout` is a separate absolute write deadline, and it can truncate an active stream
-  on its own. Raising it does not lift the duration cap, and raising that cap does not help
-  while `write_timeout` is shorter, so a long stream needs both to be large enough.
+- Look in the VoidLLM log for the warning `stream timeout exceeded, aborting upstream connection`. If it is there, the stream duration limit cut the stream. The limit in effect was the model's `timeout` if one is set, otherwise `server.proxy.max_stream_duration` (default 5m, at most 1h). A small model timeout applies even if the global value is large. The additional limit of Playground requests logs the same warning.
+- `server.proxy.write_timeout` can cut a running stream without that warning. Both limits must be long enough, raising one does not raise the other, and with the defaults the write deadline is the shorter one.
+- Do not rely on the upstream's logs: when the stream duration limit is reached, VoidLLM cancels the request, so the provider may record only a cancelled client or nothing, and it looks as if the model had failed. See [Time limits of streaming responses](configuration.md#time-limits-of-streaming-responses).
 - Reverse proxy may be buffering responses - set `proxy_buffering off` in Nginx
-
-When a stream is cut this way the upstream request is cancelled, so depending on the provider
-its logs may show only a client cancellation or no error at all, which can make the cutoff
-look like a model failure.
 
 ## MCP Issues
 
