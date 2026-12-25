@@ -146,6 +146,46 @@ func TestReuseRules_SameFindings(t *testing.T) {
 	}
 }
 
+// TestReuseRules_SearchesEveryTextOnce counts the searches of a request with
+// the model on. The precedence step and the second pass both ask the rules.
+func TestReuseRules_SearchesEveryTextOnce(t *testing.T) {
+	t.Parallel()
+	searches := 0
+	// The guard of this recognizer runs once for every search of a text that
+	// holds the marker.
+	rules, err := newRulesDetectorFromSpecs([]recSpec{{typ: "CUSTOM", patterns: []specPattern{{
+		expr: `MARK`, score: 1, scan: scanWhole,
+		guard: func(string, int, int) bool { searches++; return true },
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(testSecret, []Detector{rules}).WithModel(&fakeModel{}, ModelOptions{})
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"MARK one"},{"role":"user","content":"MARK two"}]}`)
+	if _, err := engine.NewFilter("org").AnonymizeJSONContext(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	if searches != 2 {
+		t.Fatalf("%d searches for 2 texts", searches)
+	}
+
+	searches = 0
+	reusing := reuseRules([]Detector{rules})[0]
+	for range 3 {
+		if _, err := reusing.(allFinder).FindAll("MARK"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reusing.Find("MARK"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One for FindAll and one for Find, which in this detector calls the
+	// FindAll of the rules and not the reusing one.
+	if searches != 2 {
+		t.Fatalf("%d searches, want one for Find and one for FindAll", searches)
+	}
+}
+
 // TestReuseRules_LivesWithOneRequest checks that a filter does not keep what
 // the rules found, and that its own detectors stay as they are.
 func TestReuseRules_LivesWithOneRequest(t *testing.T) {

@@ -1074,7 +1074,7 @@ type PIINERCacheConfig struct {
 	// Enabled switches the cache on. Default true.
 	Enabled *bool `yaml:"enabled"`
 	// TTL is how long an entry is kept after its last use, at most six times
-	// this after the text was checked. Default 10m.
+	// this counted from when it was stored. Default 10m.
 	TTL time.Duration `yaml:"ttl"`
 	// MaxEntries caps the number of entries. Default 100000.
 	MaxEntries int `yaml:"max_entries"`

@@ -121,7 +121,10 @@ Limits:
 
 - **Scripts written without spaces** (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar) end an address, so that `请联系anna@example.com谢谢` masks exactly the address. An address that uses these scripts itself (`田中@example.com`, `anna@例え.jp`, `.中国`) is not found, or only in the part that follows them.
 - **Text of another alphabet written directly against an address** counts as part of it: a word before the `@` part without a space, or, after a last part without `a-z` (`.рф`, `.한국`), a word ending. The same holds for a full stop directly followed by such a word. The address is still masked, but the pseudonym covers the attached text as well and differs from the one of the address alone.
-- A last part that **mixes `a-z` with other letters** (`.vermögensberatung`) is found only up to the `a-z` letters before the first other one (`a@firma.verm`); the rest of that part stays in the text.
+- A last part that **mixes `a-z` with other letters** (`.vermögensberatung`) is found only up to the `a-z` letters before the first other one; the rest of that part stays in the text. The two Unicode forms end at different places: the composed `ö` gives `a@firma.verm`, the decomposed one `a@firma.vermö`.
+- In serialized text, a **full stop between an escaped character and an address** (`\n.anna@example.com`) is taken into the address, so its pseudonym differs from the one of the address alone.
+
+Where an address overlaps another finding, for example a card or phone number written directly against it, both are replaced together by one pseudonym, so that no part of either is left in the text.
 
 With `rules.german_ids` (default on) these German identifiers are added. They are ported from Presidio's German recognizers (MIT, see the `NOTICE` file):
 
@@ -295,7 +298,7 @@ A conversation sends its whole history with every request. The cache remembers, 
 
 - **What is stored:** for each text, the offsets, types and scores of its spans, nothing else. Never the text.
 - **Key:** an HMAC-SHA256 fingerprint over the organization, the model hash (which covers the ONNX file, the tokenizer and config files and the decoding settings, see [NER detection helper](../pii-ner.md)), the label set (each label length prefixed), the minimum score and the text, with a key derived from the installation key by HKDF under its own purpose string. Organizations never share entries, and a model change or helper restart with another model misses implicitly because the model hash is part of the key.
-- **Where:** memory only, never written to disk, with a lifetime (`cache.ttl`, default 10 minutes) that every use extends, up to six times `cache.ttl` after the text was checked (1 hour by default), and an entry cap (`cache.max_entries`, default 100,000, least recently used first). A running conversation is therefore checked again once an hour, not every `cache.ttl`. Expired entries are removed from memory on time, without waiting for another request (within a hundredth of `cache.ttl`, at most a second).
+- **Where:** memory only, never written to disk, with a lifetime (`cache.ttl`, default 10 minutes) that every use extends, up to six times `cache.ttl` counted from when the entry was stored (1 hour by default), and an entry cap (`cache.max_entries`, default 100,000, least recently used first). A running conversation is therefore checked again once an hour, not every `cache.ttl`. Expired entries are removed from the cache about when they expire, without waiting for another request.
 - **Privacy reasoning:** this is a deliberate exception to the rule that VoidLLM keeps no data about content between requests. A fingerprint cannot be reversed into text without the secret, and the spans alone reveal only where an entity sits in a text of unknown content. The cache is lost on restart. Turn it off with `cache.enabled: false` if you do not accept even that; every request then checks all of its texts. Note that pseudonyms are deterministic per organization, so an unchanged history yields identical output on every request and provider prompt caches stay valid either way.
 
 ### Fail closed

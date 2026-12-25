@@ -5,21 +5,25 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func newTestCache(ttl time.Duration, max int) (*Cache, *time.Time) {
+// newTestCache returns a cache on a fixed clock, which the test moves, and
+// closes it at the end of the test.
+func newTestCache(t *testing.T, ttl time.Duration, max int) (*Cache, *time.Time) {
 	c := NewCache([]byte("0123456789abcdef0123456789abcdef"), CacheOptions{TTL: ttl, MaxEntries: max})
 	now := time.Unix(1_700_000_000, 0)
 	c.now = func() time.Time { return now }
+	t.Cleanup(c.Close)
 	return c, &now
 }
 
 var testLabels = []string{"PERSON", "ORG"}
 
 func TestCache_HitMissAndCopy(t *testing.T) {
-	c, _ := newTestCache(time.Minute, 10)
+	c, _ := newTestCache(t, time.Minute, 10)
 	key := c.Key("org-1", "sha", testLabels, 0.5, "Anna Berger")
 	if _, ok := c.Get(key); ok {
 		t.Fatal("hit on an empty cache")
@@ -43,7 +47,7 @@ func TestCache_HitMissAndCopy(t *testing.T) {
 }
 
 func TestCache_EmptyResultIsCached(t *testing.T) {
-	c, _ := newTestCache(time.Minute, 10)
+	c, _ := newTestCache(t, time.Minute, 10)
 	key := c.Key("org", "sha", testLabels, 0.5, "kein Name hier")
 	c.Put(key, nil)
 	if _, ok := c.Get(key); !ok {
@@ -52,7 +56,7 @@ func TestCache_EmptyResultIsCached(t *testing.T) {
 }
 
 func TestCache_TTL(t *testing.T) {
-	c, now := newTestCache(time.Minute, 10)
+	c, now := newTestCache(t, time.Minute, 10)
 	key := c.Key("org", "sha", testLabels, 0.5, "text")
 	c.Put(key, nil)
 	*now = now.Add(59 * time.Second)
@@ -89,8 +93,8 @@ func (f *fakeTimer) run(now *time.Time) {
 	fire()
 }
 
-func newTimedCache(ttl time.Duration, max int) (*Cache, *time.Time, *fakeTimer) {
-	c, now := newTestCache(ttl, max)
+func newTimedCache(t *testing.T, ttl time.Duration, max int) (*Cache, *time.Time, *fakeTimer) {
+	c, now := newTestCache(t, ttl, max)
 	timer := &fakeTimer{}
 	c.after = timer.after
 	return c, now, timer
@@ -101,8 +105,7 @@ func testKey(c *Cache, i int) [32]byte {
 }
 
 func TestCache_HitExtendsLifetimeUpToTheLimit(t *testing.T) {
-	c, now, _ := newTimedCache(10*time.Minute, 10)
-	defer c.Close()
+	c, now, _ := newTimedCache(t, 10*time.Minute, 10)
 	key := testKey(c, 0)
 	stored := *now
 	c.Put(key, nil)
@@ -130,8 +133,7 @@ func TestCache_HitExtendsLifetimeUpToTheLimit(t *testing.T) {
 }
 
 func TestCache_ExpiredEntriesAreRemovedWithoutALookup(t *testing.T) {
-	c, now, timer := newTimedCache(10*time.Minute, 10)
-	defer c.Close()
+	c, now, timer := newTimedCache(t, 10*time.Minute, 10)
 	c.Put(testKey(c, 0), nil)
 	if timer.delay != 10*time.Minute+time.Second {
 		t.Fatalf("timer set to %v", timer.delay)
@@ -155,8 +157,7 @@ func TestCache_ExpiredEntriesAreRemovedWithoutALookup(t *testing.T) {
 }
 
 func TestCache_SweepFollowsAHit(t *testing.T) {
-	c, now, timer := newTimedCache(10*time.Minute, 10)
-	defer c.Close()
+	c, now, timer := newTimedCache(t, 10*time.Minute, 10)
 	c.Put(testKey(c, 0), nil)
 	*now = now.Add(5 * time.Minute)
 	if _, ok := c.Get(testKey(c, 0)); !ok {
@@ -176,8 +177,7 @@ func TestCache_SweepFollowsAHit(t *testing.T) {
 
 func TestCache_SweepRemovesInBatches(t *testing.T) {
 	const n = 2*sweepBatch + 3
-	c, now, timer := newTimedCache(time.Minute, n)
-	defer c.Close()
+	c, now, timer := newTimedCache(t, time.Minute, n)
 	for i := range n {
 		c.Put(testKey(c, i), nil)
 	}
@@ -195,8 +195,7 @@ func TestCache_SweepRemovesInBatches(t *testing.T) {
 // The queue of expiries holds exactly the entries of the cache, whatever
 // removes them.
 func TestCache_QueueFollowsEvictionAndReplacement(t *testing.T) {
-	c, now, timer := newTimedCache(time.Minute, 20)
-	defer c.Close()
+	c, now, timer := newTimedCache(t, time.Minute, 20)
 	for i := range 3000 {
 		switch i % 3 {
 		case 0, 1:
@@ -227,7 +226,7 @@ func TestCache_QueueFollowsEvictionAndReplacement(t *testing.T) {
 }
 
 func TestCache_CloseStopsTheTimer(t *testing.T) {
-	c, now, timer := newTimedCache(time.Minute, 10)
+	c, now, timer := newTimedCache(t, time.Minute, 10)
 	c.Put(testKey(c, 0), nil)
 	pending := timer.fire
 	c.Close()
@@ -244,28 +243,36 @@ func TestCache_CloseStopsTheTimer(t *testing.T) {
 	}
 }
 
-// The real timer removes an entry that nobody looks up.
+// The real timer removes an entry that nobody looks up. The clock of the cache
+// stands still until the timer fires, and then shows the time it was set for.
 func TestCache_RealTimerRemoves(t *testing.T) {
 	c := NewCache([]byte("0123456789abcdef0123456789abcdef"), CacheOptions{TTL: time.Millisecond, MaxEntries: 10})
 	defer c.Close()
-	ran := make(chan struct{}, 16)
+	var passed atomic.Int64
+	start := time.Unix(1_700_000_000, 0)
+	c.now = func() time.Time { return start.Add(time.Duration(passed.Load())) }
+	ran := make(chan struct{}, 1)
 	after := c.after
 	c.after = func(d time.Duration, f func()) func() bool {
-		return after(d, func() { f(); ran <- struct{}{} })
+		return after(d, func() {
+			passed.Add(int64(d))
+			f()
+			ran <- struct{}{}
+		})
 	}
 	c.Put(testKey(c, 0), nil)
-	timeout := time.After(4 * time.Second)
-	for c.Len() != 0 {
-		select {
-		case <-ran:
-		case <-timeout:
-			t.Fatal("the entry was not removed")
-		}
+	select {
+	case <-ran:
+	case <-time.After(4 * time.Second):
+		t.Fatal("the timer did not run")
+	}
+	if c.Len() != 0 {
+		t.Fatalf("Len = %d", c.Len())
 	}
 }
 
 func TestCache_LRUEviction(t *testing.T) {
-	c, _ := newTestCache(time.Minute, 3)
+	c, _ := newTestCache(t, time.Minute, 3)
 	keys := make([][32]byte, 5)
 	for i := range keys {
 		keys[i] = c.Key("org", "sha", testLabels, 0.5, fmt.Sprint("text", i))
@@ -292,7 +299,7 @@ func TestCache_LRUEviction(t *testing.T) {
 }
 
 func TestCache_KeyIsolation(t *testing.T) {
-	c, _ := newTestCache(time.Minute, 10)
+	c, _ := newTestCache(t, time.Minute, 10)
 	base := c.Key("org-1", "sha", testLabels, 0.5, "text")
 	variants := map[string][32]byte{
 		"org":       c.Key("org-2", "sha", testLabels, 0.5, "text"),
@@ -314,13 +321,14 @@ func TestCache_KeyIsolation(t *testing.T) {
 		t.Error("the key is not deterministic")
 	}
 	other := NewCache([]byte("another-secret-another-secret-00"), CacheOptions{TTL: time.Minute, MaxEntries: 1})
+	defer other.Close()
 	if other.Key("org-1", "sha", testLabels, 0.5, "text") == base {
 		t.Error("the key does not depend on the secret")
 	}
 }
 
 func TestCache_NeverHoldsText(t *testing.T) {
-	c, _ := newTestCache(time.Minute, 10)
+	c, _ := newTestCache(t, time.Minute, 10)
 	secret := "Anna Berger wohnt in der Beispielstrasse"
 	key := c.Key("org", "sha", testLabels, 0.5, secret)
 	c.Put(key, []Span{{Start: 0, End: 11, Type: "NAME", Score: 0.9}})
@@ -340,7 +348,7 @@ func TestCache_NeverHoldsText(t *testing.T) {
 }
 
 func TestCache_CloseZeroesSecret(t *testing.T) {
-	c, _ := newTestCache(time.Minute, 10)
+	c, _ := newTestCache(t, time.Minute, 10)
 	c.Put(c.Key("o", "s", testLabels, 0.5, "t"), nil)
 	secret := c.secret
 	c.Close()
@@ -356,6 +364,8 @@ func TestCache_CloseZeroesSecret(t *testing.T) {
 
 func TestCache_Concurrent(t *testing.T) {
 	c := NewCache([]byte("0123456789abcdef0123456789abcdef"), CacheOptions{TTL: time.Minute, MaxEntries: 50})
+	defer c.Close()
+	c.now = func() time.Time { return time.Unix(1_700_000_000, 0) }
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -375,7 +385,7 @@ func TestCache_Concurrent(t *testing.T) {
 }
 
 func TestCache_LabelsAreLengthPrefixed(t *testing.T) {
-	c, _ := newTestCache(time.Minute, 10)
+	c, _ := newTestCache(t, time.Minute, 10)
 	a := c.Key("org", "sha", []string{"PERSON,ORG"}, 0.5, "t")
 	b := c.Key("org", "sha", []string{"PERSON", "ORG"}, 0.5, "t")
 	if a == b {

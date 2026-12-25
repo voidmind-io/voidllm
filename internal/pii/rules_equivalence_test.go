@@ -156,7 +156,7 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 	if len(cands) == 0 {
 		return nil
 	}
-	return resolveCandidates(cands, len(text))
+	return resolveCandidates(joinAddresses(cands), len(text))
 }
 
 // TestRulesDetector_ScanEquivalence checks the optimized scans against a naive

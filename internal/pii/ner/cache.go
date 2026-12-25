@@ -13,10 +13,10 @@ import (
 )
 
 // maxLifetimeFactor limits how long hits can keep an entry, as a multiple of
-// the TTL, counted from when its text was last checked by the model. With the
-// default TTL of ten minutes a running conversation is checked again once an
-// hour instead of every ten minutes, and no fingerprint is kept longer than
-// that hour.
+// the TTL, counted from when the entry was stored. With the default TTL of ten
+// minutes a running conversation is checked again once an hour instead of every
+// ten minutes, and a fingerprint is removed about when that hour is over, by the
+// next run of the sweep.
 const maxLifetimeFactor = 6
 
 // sweepBatch is the number of expired entries removed under one hold of the
@@ -26,7 +26,7 @@ const sweepBatch = 512
 // CacheOptions configures a Cache.
 type CacheOptions struct {
 	// TTL is how long an entry is served after it was stored or last used, up
-	// to six times the TTL after it was stored.
+	// to six times the TTL counted from when it was stored.
 	TTL time.Duration
 	// MaxEntries caps the number of entries; the least recently used entry is
 	// evicted first.

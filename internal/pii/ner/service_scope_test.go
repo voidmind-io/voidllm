@@ -12,7 +12,7 @@ import (
 func TestService_DetectWithScopeIsolatesCache(t *testing.T) {
 	h := &helperStub{handler: personFinder}
 	b := startStub(t, h)
-	cache, _ := newTestCache(time.Minute, 100)
+	cache, _ := newTestCache(t, time.Minute, 100)
 	svc := newTestService(b, cache)
 	ctx := context.Background()
 	texts := []string{"Hallo Anna"}

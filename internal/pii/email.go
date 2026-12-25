@@ -12,6 +12,7 @@ package pii
 // word ending attached to the address is not taken for a part of it.
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -84,6 +85,35 @@ func findEmails(text string) []window {
 			out = append(out, window{first, end})
 		}
 		prevEnd = end
+	}
+	return out
+}
+
+// asciiEmailRe matches an address of ASCII characters only. findEmails finds
+// every address it matches, mostly as a part of a longer one. The name rules
+// and the search for names the model found also read an address this way: what
+// is outside of these matches is read as text too, and the words of these
+// matches teach names as well as those of the whole address.
+var asciiEmailRe = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
+
+// plainAddress reports whether s, an address findEmails found, is one that
+// asciiEmailRe matches as a whole.
+func plainAddress(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return strings.Count(s, "@") == 1
+}
+
+// asciiAddresses appends the matches of asciiEmailRe in text[start:end] to out.
+func asciiAddresses(out []window, text string, start, end int) []window {
+	if plainAddress(text[start:end]) {
+		return append(out, window{start, end})
+	}
+	for _, loc := range asciiEmailRe.FindAllStringIndex(text[start:end], -1) {
+		out = append(out, window{start + loc[0], start + loc[1]})
 	}
 	return out
 }
@@ -169,31 +199,53 @@ func domainEnd(text string, from int) (int, bool) {
 	return end, found
 }
 
+// markAt reports whether a combining mark that can be part of an address
+// starts at byte i.
+func markAt(text string, i int) bool {
+	if i >= len(text) || text[i] < utf8.RuneSelf {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(text[i:])
+	return unicode.IsMark(r) && !unspacedRune(r)
+}
+
+// skipMarks returns the first byte at or after i that markAt does not report.
+func skipMarks(text string, i int) int {
+	for markAt(text, i) {
+		_, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+	}
+	return i
+}
+
 // lastPartEnd reports whether a last part of a domain starts at byte from, and
 // where it ends. It is either at least two of the letters a to z that no digit
 // or underscore follows, or at least two letters and marks of other scripts
-// that no ASCII letter, digit or underscore follows.
+// that no ASCII letter, digit or underscore follows. A letter a to z with a
+// combining mark is a letter of the second kind, as its composed form is.
 func lastPartEnd(text string, from int) (int, bool) {
 	i := from
 	for i < len(text) && asciiLetter(text[i]) {
 		i++
 	}
-	if i > from {
+	// A single letter with a mark opens the second kind.
+	if i > from && (i-from != 1 || !markAt(text, i)) {
 		if i-from < 2 || (i < len(text) && asciiWordByte(text[i])) {
 			return 0, false
 		}
 		// A mark after the last letter is part of that character.
-		for i < len(text) && text[i] >= utf8.RuneSelf {
-			r, size := utf8.DecodeRuneInString(text[i:])
-			if !unicode.IsMark(r) || unspacedRune(r) {
-				break
-			}
-			i += size
-		}
-		return i, true
+		return skipMarks(text, i), true
 	}
 	runes := 0
-	for i < len(text) && text[i] >= utf8.RuneSelf {
+	for i = from; i < len(text); {
+		if asciiLetter(text[i]) && markAt(text, i+1) {
+			runes++
+			i = skipMarks(text, i+1)
+			continue
+		}
+		if text[i] < utf8.RuneSelf {
+			break
+		}
 		r, size := utf8.DecodeRuneInString(text[i:])
 		if !addressRune(r) || unicode.IsDigit(r) || (runes == 0 && !unicode.IsLetter(r)) {
 			break

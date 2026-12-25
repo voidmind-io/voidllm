@@ -246,6 +246,9 @@ type nameState struct {
 	// mapped to whether they may collide with ordinary words.
 	seeds map[string]bool
 	// emails are the byte ranges of email addresses, which are never scanned.
+	// They are the ASCII addresses only, see asciiEmailRe: the rest of a longer
+	// address is covered by its own finding, and reading it as text as well
+	// keeps the names that begin there or lead into it.
 	emails []window
 }
 
@@ -385,13 +388,34 @@ func (d *NameDetector) findChunk(text string, learned map[string]bool) []Span {
 }
 
 // scanEmails records email address ranges and seeds name words from local
-// parts like "jens.schwarzkopf@".
+// parts like "jens.schwarzkopf@", both of each address as a whole and of the
+// ASCII addresses in it.
 func (st *nameState) scanEmails() {
-	st.emails = findEmails(st.text)
-	for _, w := range st.emails {
-		local, _, _ := strings.Cut(st.text[w.start:w.end], "@")
-		st.seedEmailLocal(local)
+	all := findEmails(st.text)
+	for i := 0; i < len(all); {
+		// Addresses that touch are read as one stretch, as a single search
+		// over the text would.
+		first, start, end := all[i], all[i].start, all[i].end
+		st.seedAddress(first)
+		for i++; i < len(all) && all[i].start == end; i++ {
+			end = all[i].end
+			st.seedAddress(all[i])
+		}
+		from := len(st.emails)
+		st.emails = asciiAddresses(st.emails, st.text, start, end)
+		for _, w := range st.emails[from:] {
+			// The same range as the address itself teaches nothing new.
+			if w != first {
+				st.seedAddress(w)
+			}
+		}
 	}
+}
+
+// seedAddress seeds name words from the local part of the address at w.
+func (st *nameState) seedAddress(w window) {
+	local, _, _ := strings.Cut(st.text[w.start:w.end], "@")
+	st.seedEmailLocal(local)
 }
 
 // seedEmailLocal splits a local part into words and, when one of them is a

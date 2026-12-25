@@ -3,6 +3,7 @@ package pii
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,12 +177,21 @@ type candidate struct {
 
 // Find returns the non-overlapping spans of all recognizers. When matches
 // overlap, the higher confidence wins, then a cue word hit, then the longer
-// match, then the earlier recognizer. The matches of several family selections
+// match, then the earlier recognizer; matches linked to an email address are
+// joined instead, see joinAddresses. The matches of several family selections
 // are merged into their union. It never returns an error.
 func (d *RulesDetector) Find(text string) ([]Span, error) {
 	spans, err := d.FindAll(text)
-	if err != nil || d.layers == 1 {
-		return spans, err
+	if err != nil {
+		return nil, err
+	}
+	return d.mergeLayers(spans), nil
+}
+
+// mergeLayers merges the spans of several family selections into their union.
+func (d *RulesDetector) mergeLayers(spans []Span) []Span {
+	if d.layers == 1 {
+		return spans
 	}
 	sort.Slice(spans, func(i, j int) bool {
 		if spans[i].Start != spans[j].Start {
@@ -192,7 +202,7 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 		}
 		return spans[i].Type < spans[j].Type
 	})
-	return deOverlap(spans), nil
+	return deOverlap(spans)
 }
 
 // FindAll returns the matches of every family selection, resolved within each
@@ -200,6 +210,116 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 // overlap. What a selection matches here keeps its type. It never returns an
 // error.
 func (d *RulesDetector) FindAll(text string) ([]Span, error) {
+	return d.resolve(d.candidates(text), len(text), resolveJoined), nil
+}
+
+// resolveJoined removes the overlaps of the candidates of one family
+// selection, keeping every byte of those linked to an email address.
+func resolveJoined(cands []candidate, textLen int) []Span {
+	return resolveCandidates(joinAddresses(absorbOverlaps(cands)), textLen)
+}
+
+// resolveApart is resolveJoined without the joining: one candidate wins and the
+// others are dropped.
+func resolveApart(cands []candidate, textLen int) []Span {
+	return resolveCandidates(absorbOverlaps(cands), textLen)
+}
+
+// separately returns two other readings of the findings of text, in which
+// addresses take nothing with them. asBefore is what the rules report when
+// addresses are searched as ASCII only and overlapping matches are not joined.
+// besideAddresses is what the other recognizers find on their own; it is nil
+// unless one of them is joined to an address. Both say where else a name may
+// stand in a span that FindAll reports, and which escape sequences of an
+// escaped text a finding has to take in, see findEscaped.
+func (d *RulesDetector) separately(text string) (asBefore, besideAddresses []Span) {
+	cands := d.candidates(text)
+	if overlapsAddress(cands, cands) {
+		var others []candidate
+		for _, c := range cands {
+			if c.typ != "EMAIL" {
+				others = append(others, c)
+			}
+		}
+		besideAddresses = d.mergeLayers(d.resolve(others, len(text), resolveApart))
+	}
+	return d.mergeLayers(d.resolve(asciiReading(text, cands), len(text), resolveApart)), besideAddresses
+}
+
+// readings returns what Find reports for text and, from the same matches, the
+// asBefore result of separately. differ is false where the two are certainly
+// the same, and before is then nil.
+func (d *RulesDetector) readings(text string) (now, before []Span, differ bool) {
+	cands := d.candidates(text)
+	differ = !addressesStandApart(text, cands)
+	if differ {
+		before = d.mergeLayers(d.resolve(asciiReading(text, cands), len(text), resolveApart))
+	}
+	// Resolving reorders the candidates, so it comes last.
+	return d.mergeLayers(d.resolve(cands, len(text), resolveJoined)), before, differ
+}
+
+// addressesStandApart reports whether every address among cands is one of ASCII
+// characters with one '@' that no other candidate overlaps. Searching addresses
+// as ASCII only and not joining overlaps then changes nothing.
+func addressesStandApart(text string, cands []candidate) bool {
+	end, found := 0, false
+	for _, c := range cands {
+		if c.typ != "EMAIL" {
+			continue
+		}
+		// The addresses come in order of their start.
+		if c.start < end || !plainAddress(text[c.start:c.end]) {
+			return false
+		}
+		end, found = c.end, true
+	}
+	if !found {
+		return true
+	}
+	return !overlapsAddress(cands, cands)
+}
+
+// overlapsAddress reports whether a candidate of others, not itself an address,
+// overlaps an address among cands, which come in order of their start and do
+// not overlap each other, as findEmails returns them.
+func overlapsAddress(others, cands []candidate) bool {
+	var addresses []window
+	for _, c := range cands {
+		if c.typ == "EMAIL" {
+			addresses = append(addresses, window{c.start, c.end})
+		}
+	}
+	return slices.ContainsFunc(others, func(c candidate) bool {
+		if c.typ == "EMAIL" {
+			return false
+		}
+		i := sort.Search(len(addresses), func(i int) bool { return addresses[i].end > c.start })
+		return i < len(addresses) && addresses[i].start < c.end
+	})
+}
+
+// asciiReading returns a copy of cands with every address replaced by the
+// ASCII addresses in it.
+func asciiReading(text string, cands []candidate) []candidate {
+	out := make([]candidate, 0, len(cands))
+	var parts []window
+	for _, c := range cands {
+		if c.typ != "EMAIL" {
+			out = append(out, c)
+			continue
+		}
+		parts = asciiAddresses(parts[:0], text, c.start, c.end)
+		for _, p := range parts {
+			c.start, c.end = p.start, p.end
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// candidates returns the scored matches of all recognizers.
+func (d *RulesDetector) candidates(text string) []candidate {
 	var cands []candidate
 	sc := newScanState(text)
 	for _, g := range d.groups {
@@ -227,18 +347,18 @@ func (d *RulesDetector) FindAll(text string) ([]Span, error) {
 	if d.ipLayers != 0 {
 		cands = appendIPCandidates(cands, text, len(d.recs), sc)
 	}
-	if len(cands) == 0 {
-		return nil, nil
-	}
-	if d.layers == 1 {
-		return resolveCandidates(absorbOverlaps(cands), len(text)), nil
-	}
-	return d.resolveLayers(cands, len(text)), nil
+	return cands
 }
 
-// resolveLayers resolves the candidates of every family selection on their own
-// and returns the results one after the other.
-func (d *RulesDetector) resolveLayers(cands []candidate, textLen int) []Span {
+// resolve resolves the candidates of every family selection on their own and
+// returns the results one after the other.
+func (d *RulesDetector) resolve(cands []candidate, textLen int, pick func([]candidate, int) []Span) []Span {
+	if len(cands) == 0 {
+		return nil
+	}
+	if d.layers == 1 {
+		return pick(cands, textLen)
+	}
 	var spans []Span
 	own := make([]candidate, 0, len(cands))
 	for layer := range d.layers {
@@ -252,7 +372,7 @@ func (d *RulesDetector) resolveLayers(cands []candidate, textLen int) []Span {
 				own = append(own, c)
 			}
 		}
-		spans = append(spans, resolveCandidates(absorbOverlaps(own), textLen)...)
+		spans = append(spans, pick(own, textLen)...)
 	}
 	return spans
 }
@@ -303,6 +423,60 @@ func absorbOverlaps(cands []candidate) []candidate {
 		}
 	}
 	return cands
+}
+
+// joinAddresses replaces every group of overlapping candidates that holds an
+// email address by one candidate over all of them, with the type and rank of
+// the best one. Choosing one candidate of such a group would leave the bytes of
+// the others, a part of an address or of a number written against it, in the
+// text. Candidates that no address is linked to are returned as they are.
+func joinAddresses(cands []candidate) []candidate {
+	isAddress := func(c candidate) bool { return c.typ == "EMAIL" }
+	if !slices.ContainsFunc(cands, isAddress) {
+		return cands
+	}
+	slices.SortFunc(cands, func(a, b candidate) int { return a.start - b.start })
+	// A group is never larger than what it was read from, so out can share the
+	// array of cands.
+	out := cands[:0]
+	for i := 0; i < len(cands); {
+		best, end, address := cands[i], cands[i].end, isAddress(cands[i])
+		j := i + 1
+		for ; j < len(cands) && cands[j].start < end; j++ {
+			end = max(end, cands[j].end)
+			address = address || isAddress(cands[j])
+			if ranksBefore(cands[j], best) {
+				best = cands[j]
+			}
+		}
+		if address {
+			best.start, best.end = cands[i].start, end
+			out = append(out, best)
+		} else {
+			out = append(out, cands[i:j]...)
+		}
+		i = j
+	}
+	return out
+}
+
+// ranksBefore reports whether a wins over b where both match the same bytes:
+// the higher confidence, then a cue word hit, then the longer match, then the
+// earlier recognizer.
+func ranksBefore(a, b candidate) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	if a.ctx != b.ctx {
+		return a.ctx
+	}
+	if la, lb := a.end-a.start, b.end-b.start; la != lb {
+		return la > lb
+	}
+	if a.order != b.order {
+		return a.order < b.order
+	}
+	return a.start < b.start
 }
 
 // score evaluates one match and returns the candidate when its final
@@ -401,22 +575,7 @@ func (c coverage) visit(start, end int, f func(w *uint64, mask uint64) bool) boo
 // remaining spans sorted by start offset. textLen is the length of the text
 // the candidates refer to.
 func resolveCandidates(cands []candidate, textLen int) []Span {
-	sort.Slice(cands, func(i, j int) bool {
-		a, b := cands[i], cands[j]
-		if a.score != b.score {
-			return a.score > b.score
-		}
-		if a.ctx != b.ctx {
-			return a.ctx
-		}
-		if la, lb := a.end-a.start, b.end-b.start; la != lb {
-			return la > lb
-		}
-		if a.order != b.order {
-			return a.order < b.order
-		}
-		return a.start < b.start
-	})
+	sort.Slice(cands, func(i, j int) bool { return ranksBefore(cands[i], cands[j]) })
 	kept := make([]candidate, 0, len(cands))
 	taken := newCoverage(textLen)
 	for _, c := range cands {

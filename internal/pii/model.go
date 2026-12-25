@@ -294,22 +294,35 @@ func (f *Filter) anonymize(ctx context.Context, walk walker) ([]byte, error) {
 }
 
 // reusedRules is the rules detector of one request. It searches every text once
-// and returns the same findings when asked again. It holds texts of the request
-// and must be dropped with it; it is not safe for concurrent use.
+// for Find and once for FindAll, whose results differ, and returns the same
+// findings when asked again. It holds texts of the request and must be dropped
+// with it; it is not safe for concurrent use.
 type reusedRules struct {
 	*RulesDetector
-	found map[string][]Span
+	found, foundAll map[string][]Span
 }
 
 // Find returns the spans of the rules detector for text.
 func (r reusedRules) Find(text string) ([]Span, error) {
-	spans, ok := r.found[text]
+	return reused(r.found, text, r.RulesDetector.Find)
+}
+
+// FindAll returns the spans of every family selection of the rules detector for
+// text.
+func (r reusedRules) FindAll(text string) ([]Span, error) {
+	return reused(r.foundAll, text, r.RulesDetector.FindAll)
+}
+
+// reused returns a copy of what find reported for text, asking it only the
+// first time.
+func reused(found map[string][]Span, text string, find func(string) ([]Span, error)) ([]Span, error) {
+	spans, ok := found[text]
 	if !ok {
 		var err error
-		if spans, err = r.RulesDetector.Find(text); err != nil {
+		if spans, err = find(text); err != nil {
 			return nil, err
 		}
-		r.found[text] = spans
+		found[text] = spans
 	}
 	return slices.Clone(spans), nil
 }
@@ -320,7 +333,7 @@ func reuseRules(detectors []Detector) []Detector {
 	out := slices.Clone(detectors)
 	for i, d := range out {
 		if rules, ok := d.(*RulesDetector); ok {
-			out[i] = reusedRules{RulesDetector: rules, found: make(map[string][]Span)}
+			out[i] = reusedRules{RulesDetector: rules, found: make(map[string][]Span), foundAll: make(map[string][]Span)}
 		}
 	}
 	return out
@@ -381,6 +394,22 @@ func (f *Filter) modelSpans(ctx context.Context, detectors []Detector, texts []s
 	}
 	var names []string
 	seenName := make(map[string]struct{})
+	// spread collects the names of spans of t to look for in every text.
+	spread := func(t string, spans []Span) {
+		for _, s := range spans {
+			if s.Type != "NAME" {
+				continue
+			}
+			v := strings.TrimSpace(t[s.Start:s.End])
+			if utf8.RuneCountInString(v) < minPropagatedRunes || !worthChecking(v) {
+				continue
+			}
+			if _, dup := seenName[v]; !dup {
+				seenName[v] = struct{}{}
+				names = append(names, v)
+			}
+		}
+	}
 	for i, t := range send {
 		keptStrict, err := f.filterModel(detectors, t, res[i], true)
 		if err != nil {
@@ -398,18 +427,19 @@ func (f *Filter) modelSpans(ctx context.Context, detectors []Detector, texts []s
 			return nil, err
 		}
 		byText[t] = pieces
-		for _, s := range pieces {
-			if s.Type != "NAME" {
-				continue
-			}
-			v := strings.TrimSpace(t[s.Start:s.End])
-			if utf8.RuneCountInString(v) < minPropagatedRunes || !worthChecking(v) {
-				continue
-			}
-			if _, dup := seenName[v]; !dup {
-				seenName[v] = struct{}{}
-				names = append(names, v)
-			}
+		spread(t, pieces)
+		// A name that only the width of an address covers here is looked for
+		// in the other texts all the same.
+		if !underAddress(t, kept, structured[t]) {
+			continue
+		}
+		asBefore, beside, err := separateCuts(detectors, t)
+		if err != nil {
+			return nil, err
+		}
+		spread(t, applyPrecedence(t, kept, asBefore))
+		if beside != nil {
+			spread(t, applyPrecedence(t, kept, beside))
 		}
 	}
 	found, err := propagatedNames(texts, names)
@@ -434,6 +464,54 @@ func (f *Filter) modelSpans(ctx context.Context, detectors []Detector, texts []s
 		}
 	}
 	return &modelDetector{byText: byText, strict: strict, propagated: propagated}, nil
+}
+
+// underAddress reports whether a name of spans overlaps a span of cut that
+// holds an address.
+func underAddress(text string, spans, cut []Span) bool {
+	for _, c := range cut {
+		if strings.IndexByte(text[c.Start:c.End], '@') < 0 {
+			continue
+		}
+		for _, s := range spans {
+			if s.Type == "NAME" && s.Start < c.End && c.Start < s.End {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// separateCuts returns what structuredSpansExact returns for text with the
+// rules read the two ways of separatingDetector. beside is nil when the second
+// reading does not differ.
+func separateCuts(detectors []Detector, text string) (asBefore, beside []Span, err error) {
+	var other []Span
+	separated := false
+	for _, d := range detectors {
+		if IsNameBased(d) {
+			continue
+		}
+		if sep, ok := d.(separatingDetector); ok {
+			before, without := sep.separately(text)
+			asBefore = append(asBefore, before...)
+			if without != nil {
+				beside = append(beside, without...)
+				separated = true
+			}
+			continue
+		}
+		found, err := d.Find(text)
+		if err != nil {
+			return nil, nil, err
+		}
+		other = append(other, found...)
+	}
+	asBefore = append(asBefore, other...)
+	if !separated {
+		return asBefore, nil, nil
+	}
+	return asBefore, append(append([]Span{}, beside...), other...), nil
 }
 
 // detect runs the model on texts, with the per-request options of a policy

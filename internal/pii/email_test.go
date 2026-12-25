@@ -63,6 +63,14 @@ func TestFindEmails(t *testing.T) {
 		{"\u2709\ufe0fanna@example.com", []string{"anna@example.com"}},
 		{"\u00fc.anna@example.com", []string{"\u00fc.anna@example.com"}},
 		{strings.Repeat("\u00e4", 200) + "@" + strings.Repeat("ab.", 120) + "de", []string{strings.Repeat("\u00e4", 200) + "@" + strings.Repeat("ab.", 120) + "de"}},
+		{"\u0e15\u0e34\u0e14\u0e15\u0e48\u0e2danna@example.com\u0e04\u0e23\u0e31\u0e1a", []string{"anna@example.com"}},
+		{"\u0e95\u0eb4\u0e94anna@example.com\u0ec1\u0ea5", []string{"anna@example.com"}},
+		{"\u1791\u17c6\u1793\u17b6\u1780\u17cbanna@example.com\u1793\u17c5", []string{"anna@example.com"}},
+		{"\u1006\u1000\u103aanna@example.com\u1015\u102b", []string{"anna@example.com"}},
+		{"a@b.\u00e9\u00e9 x", []string{"a@b.\u00e9\u00e9"}},
+		{"a@b.e\u0301e\u0301 x", []string{"a@b.e\u0301e\u0301"}},
+		{"a@b.de.e\u0301e\u0301", []string{"a@b.de.e\u0301e\u0301"}},
+		{"a@b.e\u0301 a@b.\u00e9", nil},
 		// Documented limits.
 		{"anna@\u4f8b\u3048.jp", nil},
 		{"\u7530\u4e2d@example.com", nil},
@@ -260,6 +268,12 @@ func TestAnonymize_EmailsWithLettersOfOtherScripts(t *testing.T) {
 		if got != c.before+plain+c.after {
 			t.Errorf("between %+q and %+q: %+q, want %s in between", c.before, c.after, got, plain)
 		}
+	}
+	// An escaped line break in front of a full stop and an address stays. The
+	// full stop is taken into the address, unlike in plain text.
+	dotted := anonymize(t, `x\n.anna@example.com`, `x\n.anna@example.com`)
+	if want := `x\n` + pseudonymEmailRe.FindString(dotted); dotted != want {
+		t.Errorf("went out as %+q, want %+q", dotted, want)
 	}
 	// The escaped spelling of an address has the pseudonym of the plain one.
 	a := pseudonymEmailRe.FindString(anonymize(t, "j\u00f6rg@example.com", "j\u00f6rg@example.com"))
