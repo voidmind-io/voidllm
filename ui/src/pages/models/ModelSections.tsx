@@ -194,7 +194,15 @@ export function ModelSections({
                 autoComplete="new-password"
                 value={values.apiKey}
                 onChange={(e) => set('apiKey', e.target.value)}
-                placeholder={keyState?.remove ? '' : keyState?.stored ? 'Leave empty to keep current key' : 'sk-...'}
+                placeholder={
+                  keyState?.remove
+                    ? ''
+                    : keyState?.missing
+                      ? 'Enter the API key'
+                      : keyState?.stored
+                        ? 'Leave empty to keep current key'
+                        : 'sk-...'
+                }
                 description={
                   keyState?.remove
                     ? 'The stored key is removed when you save.'
