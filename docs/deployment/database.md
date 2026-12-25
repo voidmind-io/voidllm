@@ -79,7 +79,7 @@ With the standalone binary, stop the process and copy the `voidllm.db*` files fr
 
 #### Kubernetes
 
-The names below are those of a Helm release called `voidllm`. Scale to zero, then read the volume from a temporary pod. If a GitOps tool or an autoscaler manages the Deployment, pause it first.
+The names below are those of a Helm release called `voidllm`. For another release, find its Deployment, Secret and volume claim with `kubectl get deploy,secret,pvc -l app.kubernetes.io/instance=<release>`, and use its release name in the label selector. Scale to zero, then read the volume from a temporary pod. If a GitOps tool or an autoscaler manages the Deployment, pause it first.
 
 ```bash
 kubectl scale deploy/voidllm --replicas=0
@@ -102,7 +102,7 @@ spec:
   containers:
     - name: backup
       image: alpine
-      command: ["sleep", "3600"]
+      command: ["sleep", "86400"]
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
@@ -115,11 +115,18 @@ spec:
       persistentVolumeClaim:
         claimName: voidllm-data
 EOF
-kubectl wait --for=condition=Ready pod/voidllm-backup
+kubectl wait --for=condition=Ready pod/voidllm-backup --timeout=120s
 
-kubectl exec voidllm-backup -- sh -c 'cd /data && tar cf - voidllm.db*' \
-  > voidllm-backup-$(date +%Y%m%d).tar
+archive=voidllm-backup-$(date +%Y%m%d).tar
+kubectl exec voidllm-backup -- sh -c 'cd /data && tar cf - voidllm.db*' > "$archive"
 
+# Check the archive: it lists voidllm.db and ends without an error.
+tar tf "$archive"
+```
+
+Only when the check is good, remove the pod and start VoidLLM again:
+
+```bash
 kubectl delete pod voidllm-backup
 kubectl scale deploy/voidllm --replicas=1
 ```
@@ -153,28 +160,28 @@ pg_dump -U voidllm -h postgres voidllm > backup.sql
 
 Stop VoidLLM first. Start it with the same encryption key as when the backup was made.
 
-For SQLite, remove the old database files, including `-wal` and `-shm`, before you copy the backup into place. A leftover `-wal` file does not belong to the restored database and can damage it.
+For SQLite, the commands below first copy the backup into a side directory of the same volume. A broken or missing backup then stops the command and leaves the database as it was. The volume needs free space for a second copy. Only then are the old files removed, including `-wal` and `-shm`: a leftover `-wal` file does not belong to the restored database and can damage it.
 
 ```bash
 # Docker. "$backup" is the directory of the backup you made above.
 docker stop -t 60 voidllm
 docker run --rm --volumes-from voidllm -v "$backup":/backup alpine \
-  sh -c 'rm -f /data/voidllm.db* && cp /backup/voidllm.db* /data/ && chown 101:102 /data/voidllm.db*'
+  sh -c 'rm -rf /data/restore && mkdir /data/restore && cp /backup/voidllm.db* /data/restore/ && rm -f /data/voidllm.db* && mv /data/restore/voidllm.db* /data/ && rmdir /data/restore && chown 101:102 /data/voidllm.db*'
 docker start voidllm
 ```
 
-`101:102` is the user of the current image. For an image of 0.0.33 or older, use `100:101`.
+`101:102` is the user of the current image. For an image of 0.0.33 or older, end the command with `chown -R 100:101 /data` instead.
 
 On Kubernetes, scale to zero and start the temporary pod as shown above, then:
 
 ```bash
-kubectl exec -i voidllm-backup -- sh -c 'rm -f /data/voidllm.db* && tar xf - -C /data' \
+kubectl exec -i voidllm-backup -- sh -c 'rm -rf /data/restore && mkdir /data/restore && tar xf - -C /data/restore && rm -f /data/voidllm.db* && mv /data/restore/voidllm.db* /data/ && rmdir /data/restore' \
   < voidllm-backup-YYYYMMDD.tar
 ```
 
 Delete the pod and scale the Deployment back to 1.
 
-For a backup made with `.backup`, copy the single file to `voidllm.db` after you removed the old files.
+A backup made with `.backup` is a single file. Copy it into the side directory as `voidllm.db`, in place of the `cp /backup/voidllm.db* /data/restore/` step.
 
 For PostgreSQL, restore into a new, empty database and point `database.dsn` to it:
 

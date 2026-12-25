@@ -15,7 +15,7 @@ This page is for every installation that runs a 0.0.x version, or a 1.0 alpha.
    docker inspect voidllm --format '{{range .Config.Env}}{{println .}}{{end}}'
    ```
 2. **Stop VoidLLM.**
-3. **Back up** the database and the key, see [Backup](database.md#backup). Do not use a plain `cp` of `voidllm.db` on a running instance.
+3. **Back up** the database and the key, see [Backup](database.md#backup). Do not use a plain `cp` of `voidllm.db` on a running instance. The backup steps end with starting VoidLLM again (`docker start`, or scaling to 1). For the upgrade, leave that last step out.
 
 The new version needs the **same encryption key**. With another key, VoidLLM still starts, but:
 
@@ -27,7 +27,7 @@ If you see this, stop VoidLLM, set the old key and start again.
 
 ## Upgrade
 
-You can go from any 0.0.x version straight to 1.0. No version in between is needed. Database migrations run at start.
+You can go from any 0.0.x version straight to 1.0. No version in between is needed. Database migrations run at start. Before you start the new version, check the sections on [old Docker volumes](#docker-volumes-from-0033-or-older) and [databases created by 0.0.6](#databases-created-by-006).
 
 With Docker, pull the new image, remove the old container and start a new one with the same volume, config file and environment variables. If you started the old container without `-v ...:/data`, the data is in an anonymous volume that a new container does not use. Copy it into a named volume first.
 
@@ -72,9 +72,9 @@ docker run --rm --volumes-from voidllm alpine sh -c 'apk add --no-cache sqlite &
   "ALTER TABLE mcp_tool_calls ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0;"'
 ```
 
-Then start the new version.
-
 If you removed the old container already, use `-v voidllm_data:/data` instead of `--volumes-from voidllm`. On Kubernetes, copy the database files out as in [Backup](database.md#kubernetes), run the statements with `sqlite3` on your computer and copy the files back as in [Restore](database.md#restore). With PostgreSQL, if the log names a missing `code_mode_enabled` column, run the same statements with `psql`.
+
+Then start the new version.
 
 ## What Behaves Differently
 
@@ -91,10 +91,13 @@ Changes from versions you may skip:
 - Behind a reverse proxy, set `server.trusted_proxies` so logins are throttled per client ([0.0.37](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0037---2026-12-09)).
 - Redis needs an Enterprise or trial license, without one limits and budgets apply per instance ([0.0.38](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0038---2026-12-13)).
 - Users who sign in through SSO can no longer sign in with a local password ([0.0.38](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0038---2026-12-13)).
+- If you use the PII filter: more kinds of values are replaced, for example by the new name rules, which are on by default ([0.0.39](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0039---2026-12-20)).
 
 ## Helm and GitOps
 
-**Set your own encryption key** before you upgrade. If the chart generated the key and you render with `helm template` (many GitOps tools do), every render creates a new one. Read the key in use:
+**Set your own encryption key** before you upgrade. If the chart generated the key and you render with `helm template` (many GitOps tools do), every render creates a new one.
+
+In the commands here, `voidllm` is the release name. For another release, find its Secret and Deployment with `kubectl get secret,deploy -l app.kubernetes.io/instance=<release>`. Read the key in use:
 
 ```bash
 kubectl get secret voidllm -o jsonpath='{.data.VOIDLLM_ENCRYPTION_KEY}' | base64 -d
@@ -109,10 +112,10 @@ helm repo update
 helm upgrade voidllm voidllm/voidllm -f my-values.yaml
 ```
 
-Check that the pod is running. If you scaled to zero for the backup and no pod starts, scale the Deployment back to 1. The chart does not render with more than one replica without Redis, unless you set `allowPerInstanceLimits: true`.
+Check that the pod is running. You scaled to zero for the backup, so if no pod starts, scale the Deployment back to 1. The chart does not render with more than one replica without Redis, unless you set `allowPerInstanceLimits: true`.
 
 ## Going Back
 
-To return to the old version, stop VoidLLM, [restore the backup](database.md#restore) and start the old version with the same encryption key. Starting an older version on migrated data is not supported.
+To return to the old version, stop VoidLLM and [restore the backup](database.md#restore). Leave out the last step there (`docker start`, or scaling to 1), because it would start the new version again. Then start the old version with the same encryption key. Starting an older version on migrated data is not supported.
 
-For an image of 0.0.33 or older, the volume must belong to `100:101` again.
+For an image of 0.0.33 or older, the whole volume must belong to `100:101` again: `chown -R 100:101 /data`.
