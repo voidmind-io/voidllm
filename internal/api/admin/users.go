@@ -74,7 +74,8 @@ type paginatedUsersResponse struct {
 type usersSummaryResponse struct {
 	// Total is the number of users in scope.
 	Total int `json:"total"`
-	// SystemAdmins is the number of users flagged as system admin.
+	// SystemAdmins is the number of system admins who can sign in: not deleted
+	// and member of an organization that is not deleted.
 	SystemAdmins int `json:"system_admins"`
 	// SSO is the number of users authenticated through OIDC.
 	SSO int `json:"sso"`
@@ -375,7 +376,7 @@ func (h *Handler) ListUsers(c fiber.Ctx) error {
 // Only system admins may change is_system_admin.
 //
 // @Summary      Update a user
-// @Description  Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). 409 is also the answer to a change that meets a concurrent one; send it again. Setting a password ends all sessions of the user; a user who sets their own keeps the current one.
+// @Description  Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). 409 is also the answer when concurrent changes of system admins or memberships keep interfering with the request; send it again. Setting a password ends all sessions of the user; a user who sets their own keeps the current one.
 // @Tags         users
 // @Accept       json
 // @Produce      json
@@ -532,7 +533,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 // next periodic cache reload.
 //
 // @Summary      Delete a user
-// @Description  Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409). 409 is also the answer to a deletion that meets a concurrent change of system admins; send it again.
+// @Description  Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409). 409 is also the answer when concurrent changes of system admins keep interfering with the deletion; send it again.
 // @Tags         users
 // @Produce      json
 // @Param        user_id  path  string  true  "User ID"

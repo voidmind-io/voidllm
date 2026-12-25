@@ -215,8 +215,8 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "302": {
-                        "description": "Found"
+                    "303": {
+                        "description": "See Other"
                     }
                 }
             }
@@ -5185,7 +5185,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin, or when system admins change at the same time (send it again). Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
+                "description": "Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin, or when concurrent changes of system admins keep interfering with the removal (send it again). Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
                 "produces": [
                     "application/json"
                 ],
@@ -9317,7 +9317,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409). 409 is also the answer to a deletion that meets a concurrent change of system admins; send it again.",
+                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409). 409 is also the answer when concurrent changes of system admins keep interfering with the deletion; send it again.",
                 "produces": [
                     "application/json"
                 ],
@@ -9376,7 +9376,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). 409 is also the answer to a change that meets a concurrent one; send it again. Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
+                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). 409 is also the answer when concurrent changes of system admins or memberships keep interfering with the request; send it again. Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -14003,7 +14003,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "system_admins": {
-                    "description": "SystemAdmins is the number of users flagged as system admin.",
+                    "description": "SystemAdmins is the number of system admins who can sign in: not deleted\nand member of an organization that is not deleted.",
                     "type": "integer"
                 },
                 "total": {

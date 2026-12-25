@@ -105,7 +105,7 @@ func (h *Handler) OIDCLogin(c fiber.Ctx) error {
 // @Tags         auth
 // @Param        code   query  string  true  "Authorization code"
 // @Param        state  query  string  true  "CSRF state token"
-// @Success      302
+// @Success      303
 // @Router       /auth/oidc/callback [get]
 func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 	ctx := c.Context()

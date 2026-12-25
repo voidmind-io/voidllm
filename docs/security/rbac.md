@@ -81,10 +81,8 @@ organization membership. Only system admins can change it.
   Redis the other instances follow on their periodic key cache refresh
   (`cache.key_ttl`, default 30s).
 - If the handling instance cannot reload its key cache after a role change, it
-  stops accepting the keys concerned until a reload succeeds: all keys of the
-  user when the system admin flag changed, the user's keys of that organization
-  when an organization role changed. A user who was signed out by a refused
-  request has to sign in again.
+  removes cached keys: all keys of the user when the system admin flag changed,
+  the user's keys of that organization when an organization role changed.
 - A system admin can sign in only with a membership in an organization that is
   not deleted. A user without one cannot be made system admin (`409`).
 - The last system admin who can sign in cannot be demoted or deleted (`409`).
@@ -92,9 +90,9 @@ organization membership. Only system admins can change it.
   it is the only one of a system admin (`409`). Add the admin to another
   organization first. Deleting an organization ends the sessions that belong to
   it, so sign in again afterwards.
-- Changing or deleting a user, or removing a membership, can answer `409` when
-  system admins or memberships change at the same moment. Send the request
-  again.
+- Changing or deleting a user, or removing a membership, answers `409` when
+  concurrent changes of system admins or memberships keep interfering with the
+  request. Send it again.
 
 ## Passwords and Sessions
 

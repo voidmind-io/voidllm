@@ -133,7 +133,7 @@ Timestamps of stored records in Admin API responses (`created_at`, `updated_at`,
 | `PATCH` | `/api/v1/users/:user_id` |
 | `DELETE` | `/api/v1/users/:user_id` |
 
-The last system admin who can sign in cannot be demoted or deleted, and a user without an organization cannot be made system admin (`409`). A change that meets a concurrent change of system admins or memberships also answers `409`; send it again. Changing `is_system_admin` applies at once. Setting a password ends the sessions of that user; a user setting their own keeps the current one. See [RBAC](../security/rbac.md#system-administrators).
+The last system admin who can sign in cannot be demoted or deleted, and a user without an organization cannot be made system admin (`409`). A request that concurrent changes of system admins or memberships keep interfering with also answers `409`; send it again. Changing `is_system_admin` applies at once. Setting a password ends the sessions of that user; a user setting their own keeps the current one. See [RBAC](../security/rbac.md#system-administrators).
 
 ### Org memberships
 | Method | Endpoint |

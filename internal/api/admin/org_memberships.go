@@ -391,7 +391,7 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 // user owns in other organizations are unaffected.
 //
 // @Summary      Remove an org member
-// @Description  Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin, or when system admins change at the same time (send it again). Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.
+// @Description  Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin, or when concurrent changes of system admins keep interfering with the removal (send it again). Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.
 // @Tags         org-members
 // @Produce      json
 // @Param        org_id         path  string  true  "Organization ID"
