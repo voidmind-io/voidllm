@@ -570,10 +570,11 @@ jobs:
             CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build \
               -ldflags="$LDFLAGS" \
               -o "$BUILDDIR/$BINARY" ./cmd/voidllm
+            cp LICENSE NOTICE "$BUILDDIR/"
             if [[ "$ARCHIVE" == *.tar.gz ]]; then
-              tar -czf "dist/$ARCHIVE" -C "$BUILDDIR" "$BINARY"
+              tar -czf "dist/$ARCHIVE" -C "$BUILDDIR" "$BINARY" LICENSE NOTICE
             else
-              (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY")
+              (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY" LICENSE NOTICE)
             fi
           done
           mkdir -p sbom-input
