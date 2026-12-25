@@ -66,7 +66,7 @@ During a rolling upgrade, instances that still run an older version can write an
 
 The license applies to feature checks as soon as an instance has taken it over. Audit logs, OpenTelemetry, SSO and Redis are still started only at startup, on every instance.
 
-If the license is invalid or expired, VoidLLM falls back to Community mode - the proxy keeps running, enterprise features are simply disabled. No downtime, no data loss.
+If the license is invalid or expired, VoidLLM falls back to Community mode - the proxy keeps running, enterprise features are simply disabled. No downtime, no data loss. PII rules stored per organization or team [stay in force](../security/pii.md#without-the-license).
 
 **CLI verification:**
 

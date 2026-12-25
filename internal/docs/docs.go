@@ -5633,7 +5633,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. Without the pii_governance license feature the policy is shown read-only and active is false.",
+                "description": "Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused.",
                 "produces": [
                     "application/json"
                 ],
@@ -5689,7 +5689,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted.",
+                "description": "Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted. A policy the PII filter cannot be built from is refused, also together with the terms of a team policy. 202 with active false means the policy is saved but not yet in force on this instance.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5727,6 +5727,12 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
+                        }
+                    },
+                    "202": {
+                        "description": "Accepted",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
                         }
@@ -5775,7 +5781,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes the PII policy of the organization. Requires the pii_governance license feature. The global configuration applies afterwards.",
+                "description": "Removes the PII policy of the organization, its term lists and author included. It needs no license. The global configuration applies afterwards. 202 means the policy is removed but this instance could not load the change yet.",
                 "tags": [
                     "pii"
                 ],
@@ -5796,6 +5802,9 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
+                    "202": {
+                        "description": "Accepted"
+                    },
                     "204": {
                         "description": "No Content"
                     },
@@ -8614,7 +8623,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. Without the pii_governance license feature the policy is shown read-only and active is false.",
+                "description": "Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused.",
                 "produces": [
                     "application/json"
                 ],
@@ -8670,7 +8679,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy.",
+                "description": "Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy. A policy the PII filter cannot be built from is refused. Only an organization admin can replace a stored policy that cannot be read. 202 with active false means the policy is saved but not yet in force on this instance.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8708,6 +8717,12 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
+                        }
+                    },
+                    "202": {
+                        "description": "Accepted",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
                         }
@@ -8756,7 +8771,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes the PII policy of the team. Requires the pii_governance license feature and an organization admin, because removing a policy loosens it. The organization policy applies afterwards.",
+                "description": "Removes the PII policy of the team, its term lists and author included. It needs no license, but an organization admin, because removing a policy loosens it. The organization policy applies afterwards. 202 means the policy is removed but this instance could not load the change yet.",
                 "tags": [
                     "pii"
                 ],
@@ -8777,6 +8792,9 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
+                    "202": {
+                        "description": "Accepted"
+                    },
                     "204": {
                         "description": "No Content"
                     },
@@ -12111,7 +12129,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "active": {
-                    "description": "Active reports whether the proxy enforces stored policies.",
+                    "description": "Active reports whether stored policies are in force. It is true: they\napply with and without a license.",
                     "type": "boolean"
                 },
                 "effective": {
@@ -12125,6 +12143,10 @@ const docTemplate = `{
                 "model_detection": {
                     "description": "ModelDetection reports whether model based name recognition is\nconfigured on this instance, so the sensitivity settings have an effect.",
                     "type": "boolean"
+                },
+                "unreadable": {
+                    "description": "Unreadable is set when a stored policy that applies to this scope cannot\nbe read, so that its requests that need the PII filter are refused.",
+                    "type": "boolean"
                 }
             }
         },
@@ -12132,7 +12154,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "active": {
-                    "description": "Active reports whether the proxy enforces stored policies. It is false\nwithout the pii_governance license feature: the stored policy is kept\nand shown read-only, but the global configuration applies.",
+                    "description": "Active reports whether the stored state shown is in force on this\ninstance. Stored policies apply with and without a license. It is false\nonly in the 202 answer to a write that was saved but could not be loaded.",
                     "type": "boolean"
                 },
                 "configured": {
@@ -12189,6 +12211,10 @@ const docTemplate = `{
                 "team_id": {
                     "description": "TeamID is set for a team policy.",
                     "type": "string"
+                },
+                "unreadable": {
+                    "description": "Unreadable is set when a stored policy that applies to this scope cannot\nbe read: its requests that need the PII filter are refused until the\npolicy is replaced or removed.",
+                    "type": "boolean"
                 },
                 "updated_at": {
                     "description": "UpdatedAt is the time of the last write (UTC).",
@@ -12535,6 +12561,10 @@ const docTemplate = `{
                 "rules": {
                     "$ref": "#/definitions/internal_api_admin.piiReportRules"
                 },
+                "unreadable": {
+                    "description": "Unreadable is set when the stored organization policy cannot be read: the\nrequests of the organization that need the filter are refused, and the\nother fields describe the global configuration.",
+                    "type": "boolean"
+                },
                 "updated_at": {
                     "type": "string"
                 },
@@ -12704,6 +12734,13 @@ const docTemplate = `{
                 },
                 "truncated": {
                     "type": "boolean"
+                },
+                "unreadable_team_ids": {
+                    "description": "Unreadable lists the teams whose stored policy cannot be read, so that\ntheir requests that need the filter are refused.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

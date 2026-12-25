@@ -3433,13 +3433,13 @@ func TransportErrText(err error) string {
 // the key's org and team applied through the engine. It returns a nil filter
 // when the policy does not enable PII for the request, so nothing is
 // anonymized. Without a policy cache every request is filtered with the
-// engine's global settings. Stored policies count only while the license has
-// FeaturePIIGovernance; without it the global policy applies.
+// engine's global settings. Stored policies apply with and without a license.
 //
 // level is the policy level that applies: global, org or team.
 //
-// When the policy cannot be compiled the error is returned with a nil filter:
-// the request must be refused on every hop that requires anonymization.
+// When the policy cannot be compiled, or a stored policy that applies cannot be
+// read, the error is returned with a nil filter: the request must be refused on
+// every hop that requires anonymization.
 func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (filter *pii.Filter, level string, err error) {
 	// OrgID is always non-empty for authenticated requests because the auth
 	// middleware (internal/auth) validates the API key and rejects requests
@@ -3453,8 +3453,7 @@ func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (filter *pii.Filter, 
 	if p.PIIPolicies == nil {
 		return p.PIIEngine.NewFilter(orgID), piipolicy.ScopeGlobal, nil
 	}
-	licensed := p.License != nil && p.License.Load().HasFeature(license.FeaturePIIGovernance)
-	eff := p.PIIPolicies.Resolve(orgID, teamID, licensed)
+	eff := p.PIIPolicies.Resolve(orgID, teamID)
 	if !eff.Enabled {
 		return nil, eff.Scope, nil
 	}

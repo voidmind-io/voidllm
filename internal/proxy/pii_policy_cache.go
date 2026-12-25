@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
@@ -13,13 +15,20 @@ type teamPolicy struct {
 	orgID string
 	eff   *piipolicy.Effective
 	layer piipolicy.Layer
+	// unreadable is set when the team's own stored policy cannot be read.
+	unreadable bool
 }
 
 // PIIPolicyCache holds the effective PII policy of every org and team that has
 // a stored policy, so the proxy resolves a request's policy without a database
 // query. Effective policies are computed on Load, never per request. A key's
-// org or team without a stored policy resolves to the global policy.
+// org or team without a stored policy resolves to the global policy. Stored
+// policies apply whatever the license says; only writing them is licensed.
 type PIIPolicyCache struct {
+	// Log receives a line for every stored policy that cannot be read. Set it
+	// before the first load; nil means slog.Default().
+	Log *slog.Logger
+
 	global    piipolicy.Global
 	globalEff *piipolicy.Effective
 
@@ -30,8 +39,11 @@ type PIIPolicyCache struct {
 	marked bool
 	orgs   map[string]*piipolicy.Effective
 	team   map[string]teamPolicy
-	// orgLayers are the stored organization policies orgs was built from.
+	// orgLayers are the stored organization policies orgs was built from. An
+	// organization whose policy cannot be read has none.
 	orgLayers map[string]*piipolicy.Layer
+	// unreadable holds the ids of the rows that could not be read.
+	unreadable []string
 }
 
 // NewPIIPolicyCache returns a cache that resolves everything to the global
@@ -70,46 +82,83 @@ func (c *PIIPolicyCache) Reload(ctx context.Context, fetch func(context.Context)
 
 // install recomputes every effective policy from the snapshot and swaps them
 // in. A snapshot that carries a mark must not be older than the installed one.
+// A policy that cannot be read refuses its own scope; an organization policy
+// also covers the teams of the organization.
 func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 	entries := snap.Entries
+	orgs := make(map[string]*piipolicy.Effective)
 	orgLayers := make(map[string]*piipolicy.Layer)
+	var unreadable []piipolicy.Entry
 	for _, e := range entries {
-		if e.TeamID == "" {
-			layer := e.Layer
-			orgLayers[e.OrgID] = &layer
+		if e.Unreadable {
+			unreadable = append(unreadable, e)
 		}
-	}
-	orgs := make(map[string]*piipolicy.Effective, len(orgLayers))
-	for orgID, layer := range orgLayers {
-		orgs[orgID] = piipolicy.Merge(c.global, layer, nil)
+		if e.TeamID != "" {
+			continue
+		}
+		if e.Unreadable {
+			orgs[e.OrgID] = piipolicy.Refused(piipolicy.ScopeOrg)
+			continue
+		}
+		layer := e.Layer
+		orgLayers[e.OrgID] = &layer
+		orgs[e.OrgID] = piipolicy.Merge(c.global, &layer, nil)
 	}
 	teams := make(map[string]teamPolicy)
 	for _, e := range entries {
 		if e.TeamID == "" {
 			continue
 		}
-		layer := e.Layer
-		teams[e.TeamID] = teamPolicy{orgID: e.OrgID, eff: piipolicy.Merge(c.global, orgLayers[e.OrgID], &layer), layer: e.Layer}
+		t := teamPolicy{orgID: e.OrgID, layer: e.Layer, unreadable: e.Unreadable}
+		orgEff := orgs[e.OrgID]
+		switch {
+		case orgEff != nil && orgEff.Unreadable:
+			t.eff = orgEff
+		case e.Unreadable:
+			t.eff = piipolicy.Refused(piipolicy.ScopeTeam)
+		default:
+			layer := e.Layer
+			t.eff = piipolicy.Merge(c.global, orgLayers[e.OrgID], &layer)
+		}
+		teams[e.TeamID] = t
+	}
+	ids := make([]string, len(unreadable))
+	for i, e := range unreadable {
+		ids[i] = e.ID
 	}
 
 	c.mu.Lock()
+	var report []piipolicy.Entry
 	if !marked || !c.marked || snap.NotOlderThan(c.mark) {
+		// Every reload reads the same rows again, so only new ones are logged.
+		for _, e := range unreadable {
+			if !slices.Contains(c.unreadable, e.ID) {
+				report = append(report, e)
+			}
+		}
 		c.mark, c.marked = snap, marked
 		c.orgs = orgs
 		c.team = teams
 		c.orgLayers = orgLayers
+		c.unreadable = ids
 	}
 	c.mu.Unlock()
+
+	log := c.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	for _, e := range report {
+		log.LogAttrs(context.Background(), slog.LevelError,
+			"stored PII policy cannot be read, requests of its scope that need the filter are refused",
+			slog.String("policy_id", e.ID), slog.String("org_id", e.OrgID), slog.String("team_id", e.TeamID))
+	}
 }
 
 // Resolve returns the effective policy for a key of orgID acting for teamID
-// (empty for a key without a team). When licensed is false stored policies are
-// ignored and the global policy applies; they stay in the cache untouched. The
-// result is shared and must not be modified.
-func (c *PIIPolicyCache) Resolve(orgID, teamID string, licensed bool) *piipolicy.Effective {
-	if !licensed {
-		return c.globalEff
-	}
+// (empty for a key without a team). The result is shared and must not be
+// modified.
+func (c *PIIPolicyCache) Resolve(orgID, teamID string) *piipolicy.Effective {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if teamID != "" {
@@ -163,15 +212,24 @@ func (c *PIIPolicyCache) Enforcement(orgID string) PIIEnforcement {
 		Teams:        make(map[string]PIIAppliedPolicy),
 		global:       &global,
 	}
+	if eff, ok := c.orgs[orgID]; ok && eff.Unreadable {
+		out.OrgUnreadable = true
+		return out
+	}
 	if layer, ok := c.orgLayers[orgID]; ok {
 		org := applied(*layer, c.orgs[orgID])
 		out.Org, out.OrgEffective = &org, org.Effective
 	}
 	for teamID, t := range c.team {
-		if t.orgID == orgID {
+		switch {
+		case t.orgID != orgID:
+		case t.unreadable:
+			out.UnreadableTeams = append(out.UnreadableTeams, teamID)
+		default:
 			out.Teams[teamID] = applied(t.layer, t.eff)
 		}
 	}
+	slices.Sort(out.UnreadableTeams)
 	return out
 }
 

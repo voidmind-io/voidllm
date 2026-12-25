@@ -228,6 +228,11 @@ type Layer struct {
 
 // Entry is a stored policy together with the scope it belongs to.
 type Entry struct {
+	// ID is the id of the stored row.
+	ID string
+	// Unreadable is set when the stored policy cannot be read. Its document is
+	// empty and requests of its scope are refused.
+	Unreadable bool
 	// OrgID is the owning organization.
 	OrgID string
 	// TeamID is set for a team policy and empty for an org policy.
@@ -282,6 +287,9 @@ type Effective struct {
 	OrgVersion int
 	// TeamVersion is the version of the team policy, 0 when there is none.
 	TeamVersion int
+	// Unreadable is set when a stored policy that applies cannot be read. What
+	// it requires is unknown, so no filter can be built from the policy.
+	Unreadable bool
 
 	fingerprint string
 }
@@ -291,6 +299,13 @@ type Effective struct {
 // that cached work never crosses policies. It is not a secret and not safe to
 // log, because it is derived from the term lists.
 func (e *Effective) Fingerprint() string { return e.fingerprint }
+
+// Refused returns the effective policy of a scope whose stored policy cannot be
+// read. It is enabled, so that the request reaches the filter, which refuses
+// it. scope is ScopeOrg or ScopeTeam.
+func Refused(scope string) *Effective {
+	return &Effective{Enabled: true, Unreadable: true, Scope: scope}
+}
 
 // GlobalEffective returns the effective policy of a request that no stored
 // policy touches.

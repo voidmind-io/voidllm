@@ -187,8 +187,8 @@ type OrgPIIPolicies struct {
 }
 
 // ListOrgPIIPolicies returns the policy of an organization and of each of its
-// live teams in one query, term lists decrypted. encKey must be a 32-byte
-// AES-256 key.
+// live teams in one query, term lists decrypted. A row that cannot be read is
+// returned with Unreadable set. encKey must be a 32-byte AES-256 key.
 func (d *DB) ListOrgPIIPolicies(ctx context.Context, encKey []byte, orgID string) (out OrgPIIPolicies, err error) {
 	q := d.newQueryArgs()
 	query := "SELECT " + piiPolicyColumns + " FROM pii_policies" +
@@ -202,7 +202,7 @@ func (d *DB) ListOrgPIIPolicies(ctx context.Context, encKey []byte, orgID string
 	out.Teams = map[string]*PIIPolicy{}
 	for rows.Next() {
 		p, scanErr := scanPIIPolicy(rows, encKey)
-		if scanErr != nil {
+		if scanErr != nil && !errors.Is(scanErr, ErrPIIPolicyUnreadable) {
 			return OrgPIIPolicies{}, fmt.Errorf("ListOrgPIIPolicies %s: %w", orgID, scanErr)
 		}
 		if p.Scope == PIIScopeOrg {

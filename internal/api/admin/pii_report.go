@@ -174,6 +174,10 @@ type piiReportPolicy struct {
 	Configured bool   `json:"configured"`
 	Version    int    `json:"version"`
 	UpdatedAt  string `json:"updated_at,omitempty"`
+	// Unreadable is set when the stored organization policy cannot be read: the
+	// requests of the organization that need the filter are refused, and the
+	// other fields describe the global configuration.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // piiReportFormatOnly is a detector that matches a format without any check.
@@ -232,6 +236,9 @@ type piiReportTeams struct {
 	EnablingPII int             `json:"enabling_pii"`
 	Truncated   bool            `json:"truncated"`
 	Items       []piiReportTeam `json:"items"`
+	// Unreadable lists the teams whose stored policy cannot be read, so that
+	// their requests that need the filter are refused.
+	Unreadable []string `json:"unreadable_team_ids,omitempty"`
 }
 
 // piiReportModel is the protection of requests to one model.
@@ -408,12 +415,7 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	// An unreadable stored copy does not hide what is enforced: the report
 	// then says that the stored policies differ.
 	stored, err := h.DB.ListOrgPIIPolicies(c.Context(), h.EncryptionKey, org.ID)
-	unreadable := errors.Is(err, db.ErrPIIPolicyUnreadable)
-	if unreadable {
-		h.Log.LogAttrs(c.Context(), slog.LevelWarn, "pii report: stored policy unreadable",
-			slog.String("org_id", org.ID), slog.String("error", err.Error()))
-		stored = db.OrgPIIPolicies{}
-	} else if err != nil {
+	if err != nil {
 		h.Log.ErrorContext(c.Context(), "pii report: policies", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
@@ -436,13 +438,14 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	if stored.Org != nil && enforced.Org != nil && stored.Org.Version == enforced.Org.Version {
 		policy.UpdatedAt = stored.Org.UpdatedAt
 	}
+	policy.Unreadable = enforced.OrgUnreadable
 	policy.NeverMaskActive = g.ModelDetection && policy.NeverMaskCount > 0 && (orgEff.Enabled || teams.EnablingPII > 0)
 	return c.JSON(piiReportResponse{
 		Org:                 piiReportOrg{ID: org.ID, Name: org.Name},
 		Period:              piiReportPeriod{From: f.From.Format(time.RFC3339), To: f.To.Format(time.RFC3339)},
 		GeneratedAt:         now.Format(time.RFC3339),
 		Version:             apihealth.Version,
-		StoredPoliciesMatch: !unreadable && piiPoliciesMatch(enforced, stored),
+		StoredPoliciesMatch: !hasUnreadablePIIPolicy(stored) && piiPoliciesMatch(enforced, stored),
 		Policy:              policy,
 		Detectors:           piiReportDetectorsOf(orgEff, enforced.Detectors),
 		Limits:              piiReportLimitsValue(),
@@ -454,11 +457,27 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	})
 }
 
+// hasUnreadablePIIPolicy reports whether a stored policy could not be read, so
+// that it cannot be compared with what is enforced.
+func hasUnreadablePIIPolicy(stored db.OrgPIIPolicies) bool {
+	if stored.Org != nil && stored.Org.Unreadable {
+		return true
+	}
+	for _, p := range stored.Teams {
+		if p.Unreadable {
+			return true
+		}
+	}
+	return false
+}
+
 // piiPoliciesMatch reports whether the stored policies are the ones in force.
 func piiPoliciesMatch(enforced proxy.PIIEnforcement, stored db.OrgPIIPolicies) bool {
 	teams := make(map[string]piipolicy.Layer, len(stored.Teams))
 	for teamID, p := range stored.Teams {
-		teams[teamID] = *layerOf(p)
+		if layer := layerOf(p); layer != nil {
+			teams[teamID] = *layer
+		}
 	}
 	return enforced.Matches(layerOf(stored.Org), teams)
 }
@@ -564,6 +583,10 @@ func piiReportPolicyOf(g piipolicy.Global, eff piipolicy.View, org *proxy.PIIApp
 // organization, teams that turn anonymization on first.
 func piiReportTeamsOf(enforced proxy.PIIEnforcement, labels map[string]db.TeamLabel, limit int) piiReportTeams {
 	out := piiReportTeams{Total: len(enforced.Teams), Items: []piiReportTeam{}}
+	out.Unreadable = enforced.UnreadableTeams
+	if len(out.Unreadable) > limit {
+		out.Unreadable, out.Truncated = out.Unreadable[:limit], true
+	}
 	orgEff := enforced.OrgEffective
 	for teamID, team := range enforced.Teams {
 		eff := team.Effective

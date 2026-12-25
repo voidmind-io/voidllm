@@ -2,6 +2,7 @@ package pii
 
 import (
 	"container/list"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -38,7 +39,10 @@ const maxCompiledPolicies = 1024
 // fully case-insensitive). It is part of the compiled-policy cache key, so a
 // change of those rules can never reuse a detector compiled under the old
 // ones.
-const policyMatchSemantics = "ci-whole-word-v2"
+const policyMatchSemantics = "ci-whole-word-v3"
+
+// errPolicyUnreadable refuses a filter for a policy that could not be read.
+var errPolicyUnreadable = errors.New("pii: a stored policy cannot be read")
 
 // policyFamilies holds the state that builds detectors for a family selection
 // and caches what is compiled per policy.
@@ -53,10 +57,13 @@ type policyFamilies struct {
 	limit    int
 }
 
-// compiledEntry is one element of the compiled-policy LRU list.
+// compiledEntry is one element of the compiled-policy LRU list. once builds
+// cp or err on the first use, without the lock that lookups take.
 type compiledEntry struct {
-	key string
-	cp  *compiledPolicy
+	key  string
+	once sync.Once
+	cp   *compiledPolicy
+	err  error
 }
 
 // compiledPolicy is everything a policy filter needs that is expensive to
@@ -84,11 +91,14 @@ func (e *Engine) WithFamilies(global Families, build DetectorBuilder) *Engine {
 // global filter, like NewFilter.
 //
 // The returned Filter has the same contract as one from NewFilter. The error
-// reports a policy that cannot be compiled; the caller must not forward the
-// request then.
+// reports a policy that cannot be compiled or read; the caller must not forward
+// the request then.
 func (e *Engine) NewFilterWithPolicy(orgID string, p *piipolicy.Effective) (*Filter, error) {
 	if p == nil {
 		return e.NewFilter(orgID), nil
+	}
+	if p.Unreadable {
+		return nil, errPolicyUnreadable
 	}
 	cp, err := e.compiledFor(p)
 	if err != nil {
@@ -111,18 +121,46 @@ func (e *Engine) NewFilterWithPolicy(orgID string, p *piipolicy.Effective) (*Fil
 }
 
 // compiledFor returns the compiled form of p, building and caching it on the
-// first use of its content. The cache key encodes the matching semantics next
-// to the policy fingerprint.
+// first use of its content. A failure is cached too: the same content fails the
+// same way. The cache key encodes the matching semantics next to the policy
+// fingerprint. Only the requests of one policy wait for its build.
 func (e *Engine) compiledFor(p *piipolicy.Effective) (*compiledPolicy, error) {
+	entry := e.compiledEntryFor(policyMatchSemantics + ":" + p.Fingerprint())
+	entry.once.Do(func() { entry.cp, entry.err = e.compile(p) })
+	return entry.cp, entry.err
+}
+
+// compiledEntryFor returns the cache entry of key, adding an unbuilt one when
+// there is none.
+func (e *Engine) compiledEntryFor(key string) *compiledEntry {
 	pf := &e.families
-	key := policyMatchSemantics + ":" + p.Fingerprint()
 	pf.mu.Lock()
 	defer pf.mu.Unlock()
 	if el, ok := pf.compiled[key]; ok {
 		pf.lru.MoveToFront(el)
-		return el.Value.(*compiledEntry).cp, nil
+		return el.Value.(*compiledEntry)
 	}
-	base, err := e.detectorsForFamilies(Families{
+	if pf.compiled == nil {
+		pf.compiled = make(map[string]*list.Element)
+		pf.lru = list.New()
+	}
+	limit := pf.limit
+	if limit <= 0 {
+		limit = maxCompiledPolicies
+	}
+	entry := &compiledEntry{key: key}
+	pf.compiled[key] = pf.lru.PushFront(entry)
+	for pf.lru.Len() > limit {
+		oldest := pf.lru.Back()
+		pf.lru.Remove(oldest)
+		delete(pf.compiled, oldest.Value.(*compiledEntry).key)
+	}
+	return entry
+}
+
+// compile builds the compiled form of p.
+func (e *Engine) compile(p *piipolicy.Effective) (*compiledPolicy, error) {
+	base, err := e.lockedDetectorsForFamilies(Families{
 		Checksums:   p.Rules.Checksums,
 		GermanIDs:   p.Rules.GermanIDs,
 		Names:       p.Rules.Names,
@@ -146,27 +184,41 @@ func (e *Engine) compiledFor(p *piipolicy.Effective) (*compiledPolicy, error) {
 	// is neither compiled nor applied.
 	var never *NeverMask
 	if e.model != nil {
-		never, err = NewNeverMask(p.NeverMask)
+		never, err = newPolicyNeverMask(p.NeverMask)
 		if err != nil {
-			return nil, fmt.Errorf("pii: policy never_mask: %w", err)
+			return nil, err
 		}
 	}
-	cp := &compiledPolicy{detectors: detectors, never: never}
-	if pf.compiled == nil {
-		pf.compiled = make(map[string]*list.Element)
-		pf.lru = list.New()
+	return &compiledPolicy{detectors: detectors, never: never}, nil
+}
+
+// CheckPolicy builds what the engine builds from the term lists of p and
+// reports why it cannot be built. A policy that passes can be compiled by every
+// engine with the same code. The error never holds a term.
+func CheckPolicy(p *piipolicy.Effective) error {
+	if len(p.AlwaysMask) > 0 {
+		if _, err := newPolicyGazetteer(p.AlwaysMask); err != nil {
+			return err
+		}
 	}
-	limit := pf.limit
-	if limit <= 0 {
-		limit = maxCompiledPolicies
+	_, err := newPolicyNeverMask(p.NeverMask)
+	return err
+}
+
+// newPolicyNeverMask compiles the never_mask list of a policy.
+func newPolicyNeverMask(words []string) (*NeverMask, error) {
+	never, err := NewNeverMask(words)
+	if err != nil {
+		return nil, fmt.Errorf("pii: policy never_mask: %w", err)
 	}
-	pf.compiled[key] = pf.lru.PushFront(&compiledEntry{key: key, cp: cp})
-	for pf.lru.Len() > limit {
-		oldest := pf.lru.Back()
-		pf.lru.Remove(oldest)
-		delete(pf.compiled, oldest.Value.(*compiledEntry).key)
-	}
-	return cp, nil
+	return never, nil
+}
+
+// lockedDetectorsForFamilies is detectorsForFamilies under its lock.
+func (e *Engine) lockedDetectorsForFamilies(fam Families) ([]Detector, error) {
+	e.families.mu.Lock()
+	defer e.families.mu.Unlock()
+	return e.detectorsForFamilies(fam)
 }
 
 // detectorsForFamilies returns the detector list for a family selection. The
@@ -205,7 +257,7 @@ func newPolicyGazetteer(terms []piipolicy.Term) (*GazetteerDetector, error) {
 	for _, typ := range order {
 		gazes = append(gazes, Gazetteer{Name: "policy-" + typ, Type: typ, Terms: byType[typ]})
 	}
-	d, err := NewGazetteerDetector(gazes, GazetteerOptions{CaseInsensitive: true, FullyCaseInsensitive: true})
+	d, err := NewGazetteerDetector(gazes, GazetteerOptions{CaseInsensitive: true, FullyCaseInsensitive: true, AnySpelling: true})
 	if err != nil {
 		return nil, fmt.Errorf("pii: compile policy terms: %w", err)
 	}

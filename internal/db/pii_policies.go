@@ -27,7 +27,9 @@ const (
 const piiPolicyColumns = "id, scope, org_id, team_id, policy, terms_encrypted, version, created_at, updated_at, updated_by"
 
 // ErrPIIPolicyUnreadable is returned when a stored PII policy cannot be
-// decoded or its term lists cannot be decrypted.
+// decoded or its term lists cannot be decrypted. A function that reads one
+// policy then returns the row too, with Unreadable set and no document, so that
+// it can still be replaced or removed.
 var ErrPIIPolicyUnreadable = errors.New("unreadable pii policy")
 
 // PIIPolicy is a stored PII policy with its term lists decrypted.
@@ -44,6 +46,9 @@ type PIIPolicy struct {
 	Policy piipolicy.Policy
 	// Version is incremented on every write.
 	Version int
+	// Unreadable is set when the stored document or its term lists cannot be
+	// read. Policy is then empty.
+	Unreadable bool
 	// CreatedAt is the creation time (UTC).
 	CreatedAt string
 	// UpdatedAt is the last write time (UTC).
@@ -56,9 +61,11 @@ type PIIPolicy struct {
 // from.
 func (p PIIPolicy) Entry() piipolicy.Entry {
 	return piipolicy.Entry{
-		OrgID:  p.OrgID,
-		TeamID: p.TeamID,
-		Layer:  piipolicy.Layer{Policy: p.Policy, Version: p.Version},
+		ID:         p.ID,
+		OrgID:      p.OrgID,
+		TeamID:     p.TeamID,
+		Layer:      piipolicy.Layer{Policy: p.Policy, Version: p.Version},
+		Unreadable: p.Unreadable,
 	}
 }
 
@@ -128,7 +135,8 @@ func encodePIITerms(p piipolicy.Policy, encKey []byte, id string) (*string, erro
 }
 
 // scanPIIPolicy scans one row selected with piiPolicyColumns and decrypts the
-// term lists.
+// term lists. A row whose document or term lists cannot be read is returned
+// with Unreadable set, together with ErrPIIPolicyUnreadable.
 func scanPIIPolicy(sc interface{ Scan(dest ...any) error }, encKey []byte) (*PIIPolicy, error) {
 	var (
 		p                PIIPolicy
@@ -142,21 +150,32 @@ func scanPIIPolicy(sc interface{ Scan(dest ...any) error }, encKey []byte) (*PII
 	}
 	p.TeamID = teamID.String
 	p.UpdatedBy = updatedBy.String
-	if err := jsonx.Unmarshal([]byte(settings), &p.Policy); err != nil {
-		return nil, fmt.Errorf("decode policy %s: malformed JSON: %w", p.ID, ErrPIIPolicyUnreadable)
-	}
-	if termsEnc.Valid && termsEnc.String != "" {
-		plain, err := crypto.DecryptString(termsEnc.String, encKey, piiTermsAAD(p.ID))
-		if err != nil {
-			return nil, fmt.Errorf("decrypt terms of policy %s: %w: %w", p.ID, ErrPIIPolicyUnreadable, err)
-		}
-		var terms piipolicy.TermLists
-		if err := jsonx.Unmarshal([]byte(plain), &terms); err != nil {
-			return nil, fmt.Errorf("decode terms of policy %s: malformed JSON: %w", p.ID, ErrPIIPolicyUnreadable)
-		}
-		p.Policy = p.Policy.WithTerms(terms)
+	if err := decodePIIDocument(&p, settings, termsEnc.String, encKey); err != nil {
+		p.Policy, p.Unreadable = piipolicy.Policy{}, true
+		return &p, err
 	}
 	return &p, nil
+}
+
+// decodePIIDocument fills the policy of p from the stored settings and the
+// encrypted term lists, empty for none. Its errors name the row, never content.
+func decodePIIDocument(p *PIIPolicy, settings, termsEnc string, encKey []byte) error {
+	if err := jsonx.Unmarshal([]byte(settings), &p.Policy); err != nil {
+		return fmt.Errorf("decode policy %s: malformed JSON: %w", p.ID, ErrPIIPolicyUnreadable)
+	}
+	if termsEnc == "" {
+		return nil
+	}
+	plain, err := crypto.DecryptString(termsEnc, encKey, piiTermsAAD(p.ID))
+	if err != nil {
+		return fmt.Errorf("decrypt terms of policy %s: %w: %w", p.ID, ErrPIIPolicyUnreadable, err)
+	}
+	var terms piipolicy.TermLists
+	if err := jsonx.Unmarshal([]byte(plain), &terms); err != nil {
+		return fmt.Errorf("decode terms of policy %s: malformed JSON: %w", p.ID, ErrPIIPolicyUnreadable)
+	}
+	p.Policy = p.Policy.WithTerms(terms)
+	return nil
 }
 
 // PutPIIPolicy creates the policy of a scope or replaces the live one and
@@ -394,49 +413,82 @@ func piiScopeWhere(q *queryArgs, scope, orgID, teamID string) string {
 }
 
 // GetOrgPIIPolicy returns the live org-scope policy of an organization, or
-// ErrNotFound when it has none.
+// ErrNotFound when it has none. A row that cannot be read is returned with
+// ErrPIIPolicyUnreadable.
 func (d *DB) GetOrgPIIPolicy(ctx context.Context, encKey []byte, orgID string) (*PIIPolicy, error) {
 	q := d.newQueryArgs()
 	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE " + piiScopeWhere(q, PIIScopeOrg, orgID, "")
 	p, err := scanPIIPolicy(d.sql.QueryRowContext(ctx, query, q.args...), encKey)
 	if err != nil {
-		return nil, fmt.Errorf("GetOrgPIIPolicy %s: %w", orgID, translateError(err))
+		return p, fmt.Errorf("GetOrgPIIPolicy %s: %w", orgID, translateError(err))
 	}
 	return p, nil
 }
 
 // GetTeamPIIPolicy returns the live policy of a team, or ErrNotFound when it
-// has none.
+// has none. A row that cannot be read is returned with
+// ErrPIIPolicyUnreadable.
 func (d *DB) GetTeamPIIPolicy(ctx context.Context, encKey []byte, teamID string) (*PIIPolicy, error) {
 	q := d.newQueryArgs()
 	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE " + piiScopeWhere(q, PIIScopeTeam, "", teamID)
 	p, err := scanPIIPolicy(d.sql.QueryRowContext(ctx, query, q.args...), encKey)
 	if err != nil {
-		return nil, fmt.Errorf("GetTeamPIIPolicy %s: %w", teamID, translateError(err))
+		return p, fmt.Errorf("GetTeamPIIPolicy %s: %w", teamID, translateError(err))
 	}
 	return p, nil
 }
 
-// DeleteOrgPIIPolicy soft-deletes the org-scope policy of an organization. With
-// a nil expected it deletes whatever policy is live and returns ErrNotFound
-// when there is none. Otherwise it deletes only the expected row at the
-// expected version and returns ErrConflict when that is no longer live.
-func (d *DB) DeleteOrgPIIPolicy(ctx context.Context, orgID string, expected *PIIPolicyRow) error {
-	op := "DeleteOrgPIIPolicy " + orgID
-	return d.WithTx(ctx, func(tx Querier) error {
-		if err := d.lockPIIOrg(ctx, tx, orgID, true); err != nil {
-			return fmt.Errorf("%s: %w", op, err)
-		}
-		return d.deletePIIPolicy(ctx, tx, op, PIIScopeOrg, orgID, "", expected)
-	})
-}
-
-// DeleteTeamPIIPolicy soft-deletes the policy of a team. With a nil expected it
-// deletes whatever policy is live and returns ErrNotFound when there is none.
+// DeleteOrgPIIPolicy soft-deletes the org-scope policy of an organization and
+// removes its content, as RemovePIIPolicy does. With a nil expected it deletes
+// whatever policy is live and returns ErrNotFound when there is none.
 // Otherwise it deletes only the expected row at the expected version and
 // returns ErrConflict when that is no longer live.
+func (d *DB) DeleteOrgPIIPolicy(ctx context.Context, orgID string, expected *PIIPolicyRow) error {
+	err := d.WithTx(ctx, func(tx Querier) error {
+		if err := d.lockPIIOrg(ctx, tx, orgID, true); err != nil {
+			return err
+		}
+		return d.deletePIIPolicy(ctx, tx, PIIScopeOrg, orgID, "", expected)
+	})
+	if err != nil {
+		return fmt.Errorf("DeleteOrgPIIPolicy %s: %w", orgID, err)
+	}
+	return nil
+}
+
+// DeleteTeamPIIPolicy is DeleteOrgPIIPolicy for the policy of a team.
 func (d *DB) DeleteTeamPIIPolicy(ctx context.Context, teamID string, expected *PIIPolicyRow) error {
-	return d.deletePIIPolicy(ctx, d.sql, "DeleteTeamPIIPolicy "+teamID, PIIScopeTeam, "", teamID, expected)
+	err := d.WithTx(ctx, func(tx Querier) error {
+		return d.deletePIIPolicy(ctx, tx, PIIScopeTeam, "", teamID, expected)
+	})
+	if err != nil {
+		return fmt.Errorf("DeleteTeamPIIPolicy %s: %w", teamID, err)
+	}
+	return nil
+}
+
+// piiEmptiedColumns removes what a policy row holds about its content: the
+// settings, the encrypted term lists and the author.
+const piiEmptiedColumns = "policy = '{}', terms_encrypted = NULL, updated_by = NULL"
+
+// emptyPIIRow removes the content of the deleted row id. The version stays:
+// the deletion has raised it already.
+func (d *DB) emptyPIIRow(ctx context.Context, tx Querier, id string) error {
+	_, err := tx.ExecContext(ctx,
+		"UPDATE pii_policies SET "+piiEmptiedColumns+" WHERE id = "+d.dialect.Placeholder(1), id)
+	return translateError(err)
+}
+
+// EmptyDeletedPIIPolicies removes the content that soft-deleted policy rows
+// still hold, as left by versions that kept it on deletion. It leaves the
+// versions alone, so the mark of LoadPIIPolicySnapshot does not change.
+func (d *DB) EmptyDeletedPIIPolicies(ctx context.Context) error {
+	_, err := d.sql.ExecContext(ctx, "UPDATE pii_policies SET "+piiEmptiedColumns+
+		" WHERE deleted_at IS NOT NULL AND (terms_encrypted IS NOT NULL OR updated_by IS NOT NULL OR policy <> '{}')")
+	if err != nil {
+		return fmt.Errorf("EmptyDeletedPIIPolicies: %w", translateError(err))
+	}
+	return nil
 }
 
 // emptyPIIPolicies permanently removes the content of every policy row whose
@@ -448,7 +500,7 @@ func (d *DB) DeleteTeamPIIPolicy(ctx context.Context, teamID string, expected *P
 func (d *DB) emptyPIIPolicies(ctx context.Context, tx Querier, column, id string) error {
 	p := d.dialect.Placeholder
 	_, err := tx.ExecContext(ctx,
-		"UPDATE pii_policies SET policy = '{}', terms_encrypted = NULL, updated_by = NULL,"+
+		"UPDATE pii_policies SET "+piiEmptiedColumns+","+
 			" deleted_at = COALESCE(deleted_at, "+p(1)+"), version = version + 1 WHERE "+column+" = "+p(2),
 		FormatTimestamp(time.Now()), id)
 	return translateError(err)
@@ -465,8 +517,9 @@ type PIIPolicyRemoval struct {
 
 // RemovePIIPolicy is DeleteOrgPIIPolicy or DeleteTeamPIIPolicy, by scope, and
 // additionally returns the row it removed. The delete itself returns that row,
-// so no concurrent write can come between reading and removing it. A row that
-// cannot be read is removed all the same. orgID is the organization of the
+// so no concurrent write can come between reading and removing it; the content
+// is removed right after, in the same transaction. A row that cannot be read is
+// removed all the same. orgID is the organization of the
 // policy, teamID is empty for PIIScopeOrg.
 func (d *DB) RemovePIIPolicy(ctx context.Context, encKey []byte, scope, orgID, teamID string, expected *PIIPolicyRow) (PIIPolicyRemoval, error) {
 	if err := checkPIIScope(scope, teamID); err != nil {
@@ -489,14 +542,14 @@ func (d *DB) RemovePIIPolicy(ctx context.Context, encKey []byte, scope, orgID, t
 		case errors.Is(err, sql.ErrNoRows):
 			return noPIIRowDeleted(expected)
 		case errors.Is(err, ErrPIIPolicyUnreadable):
-			return nil
+			return d.emptyPIIRow(ctx, tx, previous.ID)
 		case err != nil:
 			return translateError(err)
 		}
 		// The returned row already carries the version of the delete.
 		previous.Version--
 		removed.Previous = previous
-		return nil
+		return d.emptyPIIRow(ctx, tx, previous.ID)
 	})
 	if err != nil {
 		return PIIPolicyRemoval{}, fmt.Errorf("RemovePIIPolicy %s %s: %w", scope, orgID, err)
@@ -525,29 +578,27 @@ func noPIIRowDeleted(expected *PIIPolicyRow) error {
 	return ErrNotFound
 }
 
-// deletePIIPolicy soft-deletes the live policy of a scope.
-func (d *DB) deletePIIPolicy(ctx context.Context, db Querier, op, scope, orgID, teamID string, expected *PIIPolicyRow) error {
+// deletePIIPolicy soft-deletes the live policy of a scope and removes its
+// content, without reading it.
+func (d *DB) deletePIIPolicy(ctx context.Context, tx Querier, scope, orgID, teamID string, expected *PIIPolicyRow) error {
 	q := d.newQueryArgs()
-	query := d.deletePIIQuery(q, scope, orgID, teamID, expected)
-	res, err := db.ExecContext(ctx, query, q.args...)
+	query := d.deletePIIQuery(q, scope, orgID, teamID, expected) + " RETURNING id"
+	var id string
+	err := tx.QueryRowContext(ctx, query, q.args...).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return noPIIRowDeleted(expected)
+	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, translateError(err))
+		return translateError(err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("%s: rows affected: %w", op, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("%s: %w", op, noPIIRowDeleted(expected))
-	}
-	return nil
+	return d.emptyPIIRow(ctx, tx, id)
 }
 
 // LoadPIIPolicySnapshot returns every live policy whose organization (and
 // team, for a team policy) is live, with term lists decrypted, together with a
 // high-water mark read in the same transaction. It feeds the proxy's policy
-// cache. A row that cannot be decrypted fails the whole load so the caller
-// keeps its previous cache instead of dropping a policy silently.
+// cache. A row that cannot be read is returned as an unreadable entry, so that
+// the requests of its scope are refused while every other policy is loaded.
 //
 // The mark is the sum of the versions of all policy rows, soft-deleted ones
 // included. Every create, replace and delete raises it, so a snapshot with a
@@ -584,7 +635,7 @@ func (d *DB) LoadPIIPolicySnapshot(ctx context.Context, encKey []byte) (snap pii
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		p, scanErr := scanPIIPolicy(rows, encKey)
-		if scanErr != nil {
+		if scanErr != nil && !errors.Is(scanErr, ErrPIIPolicyUnreadable) {
 			return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot scan: %w", scanErr)
 		}
 		snap.Entries = append(snap.Entries, p.Entry())

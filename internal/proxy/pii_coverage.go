@@ -65,6 +65,12 @@ type PIIEnforcement struct {
 	OrgEffective piipolicy.View
 	// Teams are the team policies in force by team id.
 	Teams map[string]PIIAppliedPolicy
+	// OrgUnreadable is set when the stored organization policy cannot be read:
+	// the requests of the organization and its teams that need the filter are
+	// refused, and Org and Teams are empty.
+	OrgUnreadable bool
+	// UnreadableTeams are the teams whose own stored policy cannot be read.
+	UnreadableTeams []string
 	// Detectors describes the detectors outside the rule families.
 	Detectors pii.Inventory
 

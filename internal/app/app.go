@@ -586,6 +586,12 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// PII policies: a failed load stops startup, because running without a
 	// stored policy would silently drop the protection an org turned on.
 	piiPolicies := proxy.NewPIIPolicyCache(globalPIIPolicy(cfg.Settings.PII))
+	piiPolicies.Log = log
+	// Deleted policies of earlier versions still hold their term lists. A
+	// failure leaves them for the next start.
+	if err := database.EmptyDeletedPIIPolicies(ctx); err != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "remove content of deleted pii policies", slog.String("error", err.Error()))
+	}
 	if err := piiPolicies.Reload(ctx, func(ctx context.Context) (piipolicy.Snapshot, error) {
 		return database.LoadPIIPolicySnapshot(ctx, encKey)
 	}); err != nil {
