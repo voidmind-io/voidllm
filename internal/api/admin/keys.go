@@ -1067,7 +1067,21 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 	// The reload below brings the new state. A key that is no longer active, such
 	// as one whose expiry was moved into the past, is evicted and published by
 	// its hash first, so it also ends where a reload fails.
-	if _, err := h.DB.LoadActiveKey(c.Context(), existing.ID); errors.Is(err, db.ErrNotFound) {
+	// The same holds for a key that may no longer be cached, such as one whose
+	// owner lost the membership.
+	rec, err := h.DB.LoadActiveKey(c.Context(), existing.ID)
+	inactive := errors.Is(err, db.ErrNotFound)
+	switch {
+	case err == nil && !auth.Cacheable(*rec):
+		h.Log.LogAttrs(c.Context(), slog.LevelWarn, "update api key: evicting non-cacheable key",
+			slog.String("key_id", rec.ID),
+			slog.String("key_type", rec.KeyType),
+		)
+		inactive = true
+	case err != nil && !inactive:
+		h.Log.ErrorContext(c.Context(), "update api key: load for cache", slog.String("error", err.Error()))
+	}
+	if inactive {
 		h.KeyCache.Delete(existing.KeyHash)
 		if h.Redis != nil {
 			if pubErr := h.Redis.PublishInvalidation(c.Context(), voidredis.ChannelKeys, existing.KeyHash); pubErr != nil {
@@ -1076,8 +1090,6 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 				)
 			}
 		}
-	} else if err != nil {
-		h.Log.ErrorContext(c.Context(), "update api key: load for cache", slog.String("error", err.Error()))
 	}
 	if !h.refreshKeyCaches(c.Context(), "update api key", auth.KeyInvalidationReload) {
 		// The cached entries are outdated: remove the key and, after a change of

@@ -99,7 +99,7 @@ A team key or a service account of a team has limited rights on the servers of i
 
 A `PATCH` that sets one of the refused fields is refused, also with the current value, and then nothing is changed. A field sent as `null` counts as not sent, and unknown fields are ignored, as for every caller. Send only the fields you want to change. These keys receive the server URL reduced to scheme, host and port. For everything else use the user key of a team admin or an org-level service account.
 
-Servers with sign-in per user (`auth_type: oauth_user`) list and refresh tools with the account of the calling user. Team keys and service accounts have no user: for them a refresh answers 409 `oauth_connection_required`, and so does the tool list of an active server of this kind.
+Servers with sign-in per user (`auth_type: oauth_user`) list and refresh tools with the account of the calling user. Team keys and service accounts have no user: for them a refresh answers 409 `oauth_connection_required`, and so does the tool list of an active server of this kind. The connection test answers 200 with `success: false`, because there is no user to test with.
 
 ### Deleting servers
 

@@ -677,15 +677,11 @@ func TestDeleteOrg_PublishesKeyHashes(t *testing.T) {
 	}
 
 	for len(want) > 0 {
-		select {
-		case payload := <-published:
-			if !want[payload] {
-				t.Errorf("unexpected payload %q", payload)
-			}
-			delete(want, payload)
-		case <-t.Context().Done():
-			t.Fatalf("not published: %v", want)
+		payload := <-published
+		if !want[payload] {
+			t.Errorf("unexpected payload %q", payload)
 		}
+		delete(want, payload)
 	}
 }
 
@@ -762,9 +758,10 @@ func TestUpdateKey_NoStaleEntryWhenReloadFails(t *testing.T) {
 			}
 
 			var before, during auth.KeyInfo
-			var cachedDuring bool
+			var cachedDuring, reloadRan bool
 			before = target
 			handler.KeyReloader = failingReloader(t, database, keyCache, func() {
+				reloadRan = true
 				during, cachedDuring = cached(tc.target)
 			})
 			if tc.unreadable {
@@ -781,6 +778,9 @@ func TestUpdateKey_NoStaleEntryWhenReloadFails(t *testing.T) {
 
 			if got := strings.Contains(logs.String(), "update api key: load for cache"); got != tc.unreadable {
 				t.Errorf("read of the key failed = %v, want %v", got, tc.unreadable)
+			}
+			if !reloadRan {
+				t.Fatal("the reload did not run")
 			}
 			if cachedDuring == tc.evictedEarly {
 				t.Errorf("cached during the reload = %v, want %v", cachedDuring, !tc.evictedEarly)
@@ -802,55 +802,73 @@ func TestUpdateKey_NoStaleEntryWhenReloadFails(t *testing.T) {
 	}
 }
 
-// A key whose expiry is moved into the past is published by its hash, so the
-// other instances drop it without a reload.
-func TestUpdateKey_PublishesHashOfExpiredKey(t *testing.T) {
+// A key that an update leaves unusable, by an expiry in the past or because its
+// owner lost the membership, is published by its hash, so the other instances
+// drop it without a reload.
+func TestUpdateKey_PublishesHashOfInactiveKey(t *testing.T) {
 	t.Parallel()
 
-	mr := miniredis.RunT(t)
-	client, err := voidredis.New("redis://"+mr.Addr(), "test:")
-	if err != nil {
-		t.Fatalf("redis: %v", err)
+	tests := []struct {
+		name  string
+		patch map[string]any
+		// noMembership removes the owner's membership before the request.
+		noMembership bool
+	}{
+		{name: "expiry in the past", patch: map[string]any{"expires_at": "2020-01-01T00:00:00Z"}},
+		{name: "owner without membership", patch: map[string]any{"name": "renamed"}, noMembership: true},
 	}
-	t.Cleanup(func() { _ = client.Close() })
-	app, database, keyCache := appWithHandler(t, "file:UpdateKeyPublishesExpired?mode=memory&cache=private",
-		func(h *admin.Handler) { h.Redis = client })
-	org := mustCreateOrg(t, database, "O", "o")
-	user := mustCreateUser(t, database, "u@example.com", "U")
-	mustCreateOrgMembership(t, database, org.ID, user.ID, auth.RoleMember)
-	params := db.CreateAPIKeyParams{KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, UserID: &user.ID, CreatedBy: user.ID}
-	expired := keygen.Hash(storedKey(t, database, params), testHMACSecret)
-	caller := mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
-	ki, ok := keyCache.Get(expired)
-	if !ok {
-		t.Fatal("key not cached")
-	}
-	sub := mr.NewSubscriber()
-	t.Cleanup(sub.Close)
-	sub.Subscribe("test:" + voidredis.ChannelKeys)
-	// A publish blocks until its message is taken.
-	published := make(chan string, 8)
-	go func() {
-		for m := range sub.Messages() {
-			published <- m.Message
-		}
-	}()
 
-	if status := doJSON(t, app, "PATCH", keyItemURL(org.ID, ki.ID), caller,
-		map[string]any{"expires_at": "2020-01-01T00:00:00Z"}); status != fiber.StatusOK {
-		t.Fatalf("PATCH status = %d, want 200", status)
-	}
-	want := map[string]bool{expired: true, auth.KeyInvalidationReload: true}
-	for len(want) > 0 {
-		select {
-		case payload := <-published:
-			if !want[payload] {
-				t.Errorf("unexpected payload %q", payload)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mr := miniredis.RunT(t)
+			client, err := voidredis.New("redis://"+mr.Addr(), "test:")
+			if err != nil {
+				t.Fatalf("redis: %v", err)
 			}
-			delete(want, payload)
-		case <-t.Context().Done():
-			t.Fatalf("not published: %v", want)
-		}
+			t.Cleanup(func() { _ = client.Close() })
+			app, database, keyCache := appWithHandler(t, "file:UpdateKeyPublishes"+strings.ReplaceAll(tc.name, " ", "")+"?mode=memory&cache=private",
+				func(h *admin.Handler) { h.Redis = client })
+			org := mustCreateOrg(t, database, "O", "o")
+			user := mustCreateUser(t, database, "u@example.com", "U")
+			mustCreateOrgMembership(t, database, org.ID, user.ID, auth.RoleMember)
+			params := db.CreateAPIKeyParams{KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, UserID: &user.ID, CreatedBy: user.ID}
+			expired := keygen.Hash(storedKey(t, database, params), testHMACSecret)
+			caller := mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
+			ki, ok := keyCache.Get(expired)
+			if !ok {
+				t.Fatal("key not cached")
+			}
+			if tc.noMembership {
+				if _, err := database.SQL().ExecContext(context.Background(),
+					"DELETE FROM org_memberships WHERE user_id = ?", user.ID); err != nil {
+					t.Fatalf("delete membership: %v", err)
+				}
+			}
+			sub := mr.NewSubscriber()
+			t.Cleanup(sub.Close)
+			sub.Subscribe("test:" + voidredis.ChannelKeys)
+			// A publish blocks until its message is taken.
+			published := make(chan string, 8)
+			go func() {
+				for m := range sub.Messages() {
+					published <- m.Message
+				}
+			}()
+
+			if status := doJSON(t, app, "PATCH", keyItemURL(org.ID, ki.ID), caller, tc.patch); status != fiber.StatusOK {
+				t.Fatalf("PATCH status = %d, want 200", status)
+			}
+			want := map[string]bool{expired: true, auth.KeyInvalidationReload: true}
+			for len(want) > 0 {
+				payload := <-published
+				if !want[payload] {
+					t.Errorf("unexpected payload %q", payload)
+				}
+				delete(want, payload)
+			}
+		})
 	}
 }
 
