@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import ReactDOM from 'react-dom'
 import { useOverlay } from '../../hooks/useOverlay'
 import { focusable } from '../../lib/overlay'
@@ -44,21 +44,38 @@ export function Dialog({
     locksScroll: true,
   })
 
+  // What had the focus when the dialog was opened. Read while rendering: a field
+  // inside with autoFocus takes the focus before any effect runs.
+  const [opening, setOpening] = useState(() => ({ open, focused: open ? document.activeElement : null }))
+  if (opening.open !== open) setOpening({ open, focused: open ? document.activeElement : null })
+
   // Focus management: save previous focus, focus first focusable on open, restore on close.
   // Without waiting for a frame, so that focus does not move under someone who already types.
   useEffect(() => {
-    if (open) {
-      const panel = panelRef.current
+    if (!open) {
+      if (previousFocusRef.current instanceof HTMLElement) previousFocusRef.current.focus()
+      previousFocusRef.current = null
+      return
+    }
+    const panel = panelRef.current
+    if (!panel) return
+    if (panel.contains(document.activeElement)) {
       // A field inside that already has focus (autoFocus) keeps it.
-      if (!panel || panel.contains(document.activeElement)) return
+      previousFocusRef.current ??= opening.focused
+    } else {
       previousFocusRef.current = document.activeElement
       // The dialog itself when nothing in it can take focus.
       ;(focusable(panel)[0] ?? panel).focus()
-    } else if (previousFocusRef.current instanceof HTMLElement) {
-      previousFocusRef.current.focus()
-      previousFocusRef.current = null
     }
-  }, [open])
+    // For a dialog that is removed while open.
+    return () => {
+      // Focus that something else holds stays there. That is also so when only the
+      // effect runs again on a dialog that stays (StrictMode): the focus is in it.
+      if (document.activeElement !== document.body) return
+      const opener = previousFocusRef.current
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+    }
+  }, [open, opening.focused])
 
   if (!open) return null
 

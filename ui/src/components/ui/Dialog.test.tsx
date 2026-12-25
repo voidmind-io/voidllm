@@ -444,3 +444,134 @@ describe('Dialog initial focus', () => {
     await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus())
   })
 })
+
+describe('Dialog removed while open', () => {
+  const trigger = () => screen.getByRole('button', { name: 'Trigger' })
+
+  function view(shown: boolean, children: ReactNode, strict = false) {
+    const tree = (
+      <>
+        <button>Trigger</button>
+        <button>Elsewhere</button>
+        {shown && (
+          <Dialog open onClose={vi.fn()} title="Focus">
+            {children}
+          </Dialog>
+        )}
+      </>
+    )
+    return strict ? <StrictMode>{tree}</StrictMode> : tree
+  }
+
+  it.each([
+    ['gives the focus back', <button>Inner</button>, false],
+    ['gives the focus back from a field with autoFocus', <input aria-label="Name" autoFocus />, false],
+    ['gives the focus back when effects run twice', <input aria-label="Name" autoFocus />, true],
+  ])('%s', (_, children, strict) => {
+    const { rerender } = render(view(false, children, strict))
+    trigger().focus()
+    rerender(view(true, children, strict))
+    rerender(view(false, children, strict))
+    expect(trigger()).toHaveFocus()
+  })
+
+  it('keeps the focus on an autoFocus field when effects run twice', () => {
+    const field = (
+      <>
+        <input aria-label="First" />
+        <input aria-label="Second" autoFocus />
+      </>
+    )
+    const { rerender } = render(view(false, field, true))
+    trigger().focus()
+    rerender(view(true, field, true))
+    expect(screen.getByRole('textbox', { name: 'Second' })).toHaveFocus()
+  })
+
+  it('gives the focus back after closing with open=false from a field with autoFocus', () => {
+    const tree = (open: boolean) => (
+      <>
+        <button>Trigger</button>
+        <Dialog open={open} onClose={vi.fn()} title="Focus">
+          <input aria-label="Name" autoFocus />
+        </Dialog>
+      </>
+    )
+    const { rerender } = render(tree(false))
+    trigger().focus()
+    rerender(tree(true))
+    rerender(tree(false))
+    expect(trigger()).toHaveFocus()
+  })
+
+  it('leaves the focus where something else has put it', () => {
+    function tree(shown: boolean) {
+      return view(shown, <button>Inner</button>)
+    }
+    const { rerender } = render(tree(false))
+    trigger().focus()
+    rerender(tree(true))
+    screen.getByRole('button', { name: 'Elsewhere' }).focus()
+    rerender(tree(false))
+    expect(screen.getByRole('button', { name: 'Elsewhere' })).toHaveFocus()
+  })
+
+  const nested = (outer: boolean, inner: boolean) => (
+    <>
+      <button>Trigger</button>
+      {outer && (
+        <Dialog open onClose={vi.fn()} title="Outer">
+          <button>Open inner</button>
+          {inner && (
+            <Dialog open onClose={vi.fn()} title="Inner">
+              <input aria-label="Name" autoFocus />
+            </Dialog>
+          )}
+        </Dialog>
+      )}
+    </>
+  )
+
+  it('gives the focus back to the dialog below, then to the page', () => {
+    const { rerender } = render(nested(false, false))
+    trigger().focus()
+    rerender(nested(true, false))
+    screen.getByRole('button', { name: 'Open inner' }).focus()
+    rerender(nested(true, true))
+    rerender(nested(true, false))
+    expect(screen.getByRole('button', { name: 'Open inner' })).toHaveFocus()
+    rerender(nested(false, false))
+    expect(trigger()).toHaveFocus()
+  })
+
+  it('goes to the page when both dialogs are removed at once', () => {
+    const { rerender } = render(nested(false, false))
+    trigger().focus()
+    rerender(nested(true, false))
+    screen.getByRole('button', { name: 'Open inner' }).focus()
+    rerender(nested(true, true))
+    rerender(nested(false, false))
+    expect(trigger()).toHaveFocus()
+  })
+
+  it('does nothing when the opener is gone too', () => {
+    const tree = (shown: boolean, opener: boolean) => (
+      <>
+        {opener && <button>Trigger</button>}
+        {shown && (
+          <Dialog open onClose={vi.fn()} title="Focus">
+            <button>Inner</button>
+          </Dialog>
+        )}
+      </>
+    )
+    const { rerender } = render(tree(false, true))
+    const gone = trigger()
+    gone.focus()
+    const focus = vi.spyOn(gone, 'focus')
+    rerender(tree(true, true))
+    rerender(tree(false, false))
+    expect(focus).not.toHaveBeenCalled()
+    expect(document.body).toHaveFocus()
+  })
+})
