@@ -2,7 +2,7 @@
 // NER integration. It speaks the /v1/detect contract on a Unix socket and is
 // steered by files in its model directory:
 //
-//	mode    ok (default), slow:<duration>, slowready:<duration>, hang, crash, invalid:<kind>, status500, down, noready, busy
+//	mode    ok (default), slow:<duration>, slowready:<duration>, hang, crash, stuck, invalid:<kind>, status500, down, noready, busy
 //	names   lines "LABEL<TAB>value<TAB>score" that are reported as spans
 //	sha     the model SHA-256 to report (default: 64 times "ab")
 //	starts  one line is appended for every start
@@ -122,6 +122,13 @@ func main() {
 			if _, err := os.Stat(filepath.Join(modelDir, "crashed")); err != nil {
 				_ = os.WriteFile(filepath.Join(modelDir, "crashed"), nil, 0o600)
 				os.Exit(2)
+			}
+		case m == "stuck":
+			// Once: what the real helper writes when its model hangs.
+			if _, err := os.Stat(filepath.Join(modelDir, "crashed")); err != nil {
+				_ = os.WriteFile(filepath.Join(modelDir, "crashed"), nil, 0o600)
+				fmt.Fprintln(os.Stderr, `{"level":"ERROR","msg":"voidllm-ner failed","error":"inference_stuck","run_ms":61000,"limit_ms":60000}`)
+				os.Exit(1)
 			}
 		case strings.HasPrefix(m, "slow:"):
 			d, _ := time.ParseDuration(strings.TrimPrefix(m, "slow:"))

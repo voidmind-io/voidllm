@@ -340,11 +340,16 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 	return svc, nil
 }
 
-// readinessOptions returns the options that make /readyz depend on the NER
-// helper, or none when model detection is off.
+// readinessOptions returns the options that make /readyz report the NER
+// helper, or none when model detection is off. The outage of a helper of this
+// instance (managed or sidecar) makes it not ready; that of a central one
+// (mode remote) does not, every instance would leave the load balancer at once.
 func (a *Application) readinessOptions() []health.ReadinessOption {
 	if a.nerService == nil {
 		return nil
+	}
+	if a.cfg != nil && a.cfg.Settings.PII.NER.Mode == config.NERModeRemote {
+		return []health.ReadinessOption{health.WithSharedDetector(a.nerService)}
 	}
 	return []health.ReadinessOption{health.WithDetector(a.nerService)}
 }

@@ -34,6 +34,9 @@ var abbreviations = map[string]struct{}{
 	"univ": {}, "gez": {}, "hd": {}, "ggü": {}, "abt": {}, "fa": {}, "fam": {},
 }
 
+// maxSentenceAbbrevRunes is the length of the longest entry of abbreviations.
+const maxSentenceAbbrevRunes = 5
+
 // tokenizeWords splits text into word tokens. A token is a run of letters,
 // marks and digits that may contain hyphens and apostrophes between letters
 // ("Anna-Lena", "O'Brien"). It also tracks sentence starts for the sentence
@@ -142,6 +145,11 @@ func endsAbbreviation(text string, toks []nameTok) bool {
 	}
 	if last.runes == 1 {
 		return true
+	}
+	// A longer word is no abbreviation. Reading it again at every full stop
+	// that follows it would make the cost grow with the square of the length.
+	if last.runes > maxSentenceAbbrevRunes {
+		return false
 	}
 	word := lowerASCIIOrFold(text[last.start:last.end])
 	_, ok := abbreviations[word]

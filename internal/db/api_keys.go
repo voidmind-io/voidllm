@@ -415,47 +415,6 @@ func (d *DB) UpdateAPIKey(ctx context.Context, id string, params UpdateAPIKeyPar
 	return key, nil
 }
 
-// ListBudgetLineageKeys returns the active (not deleted, not expired) keys that
-// share the budget of the key id, excluding the key itself. Callers use it to
-// refresh the cache entries of keys whose limits changed together with id's.
-// It returns an empty slice when id is unknown or has no siblings.
-func (d *DB) ListBudgetLineageKeys(ctx context.Context, id string) ([]APIKey, error) {
-	p := d.dialect.Placeholder
-	query := "SELECT " + apiKeySelectColumns + " FROM api_keys" +
-		" WHERE COALESCE(budget_key_id, id) = (SELECT COALESCE(budget_key_id, id) FROM api_keys WHERE id = " + p(1) + ")" +
-		" AND id != " + p(2) +
-		" AND org_id = (SELECT org_id FROM api_keys WHERE id = " + p(3) + ")" +
-		" AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > " + p(4) + ")" +
-		" ORDER BY id"
-	rows, err := d.sql.QueryContext(ctx, query, id, id, id, FormatTimestamp(time.Now()))
-	if err != nil {
-		return nil, fmt.Errorf("ListBudgetLineageKeys query: %w", err)
-	}
-	defer rows.Close()
-
-	var keys []APIKey
-	for rows.Next() {
-		var k APIKey
-		if err := rows.Scan(
-			&k.ID, &k.KeyHash, &k.KeyHint, &k.KeyType, &k.Name,
-			&k.OrgID, &k.TeamID, &k.UserID, &k.ServiceAccountID,
-			&k.DailyTokenLimit, &k.MonthlyTokenLimit,
-			&k.RequestsPerMinute, &k.RequestsPerDay,
-			&k.DailyCostLimit, &k.MonthlyCostLimit,
-			&k.TokensPerMinute,
-			&k.ExpiresAt, &k.LastUsedAt,
-			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
-		); err != nil {
-			return nil, fmt.Errorf("ListBudgetLineageKeys scan: %w", err)
-		}
-		keys = append(keys, k)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("ListBudgetLineageKeys rows: %w", err)
-	}
-	return keys, nil
-}
-
 // sessionAccessTables lists the tables whose rows reference api_keys(id) and
 // must be removed before a session key row can be deleted.
 var sessionAccessTables = []string{"key_model_access", "key_mcp_access"}

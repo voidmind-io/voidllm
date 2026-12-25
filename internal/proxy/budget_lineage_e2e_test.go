@@ -64,16 +64,29 @@ func TestBudgetLineage_EndToEndThroughRotateEndpoint(t *testing.T) {
 	ki, _ := auth.KeyInfoFromRecord(*rec)
 	env.keys.Set(rec.KeyHash, ki)
 
-	adminRaw := func() string {
-		raw, genErr := keygen.Generate(keygen.KeyTypeUser)
-		if genErr != nil {
-			t.Fatalf("Generate: %v", genErr)
-		}
-		env.keys.Set(keygen.Hash(raw, nhHMACSecret), auth.KeyInfo{
-			ID: "e2e-admin", KeyType: keygen.KeyTypeUser, Role: auth.RoleSystemAdmin, OrgID: org.ID, UserID: user.ID,
-		})
-		return raw
-	}()
+	// The admin and its key are stored: a key update reloads the key cache from
+	// the database.
+	sysAdmin, err := env.d.CreateUser(ctx, db.CreateUserParams{Email: "e2e-admin@example.com", DisplayName: "A", IsSystemAdmin: true})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	adminRaw, err := keygen.Generate(keygen.KeyTypeUser)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	adminKey, err := env.d.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+		KeyHash: keygen.Hash(adminRaw, nhHMACSecret), KeyHint: keygen.Hint(adminRaw), KeyType: keygen.KeyTypeUser,
+		Name: "admin key", OrgID: org.ID, UserID: &sysAdmin.ID, CreatedBy: sysAdmin.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	adminRec, err := env.d.LoadActiveKey(ctx, adminKey.ID)
+	if err != nil {
+		t.Fatalf("LoadActiveKey: %v", err)
+	}
+	adminInfo, _ := auth.KeyInfoFromRecord(*adminRec)
+	env.keys.Set(adminRec.KeyHash, adminInfo)
 	adminApp := fiber.New()
 	handler := &admin.Handler{
 		DB: env.d, HMACSecret: nhHMACSecret, KeyCache: env.keys,

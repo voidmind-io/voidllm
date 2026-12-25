@@ -201,14 +201,6 @@ func TestUpdateAPIKey_AppliesBudgetLimitsToLineage(t *testing.T) {
 		if k := get(other.ID); k.DailyTokenLimit != 100 {
 			t.Errorf("unrelated key daily limit = %d, want 100", k.DailyTokenLimit)
 		}
-
-		siblings, err := d.ListBudgetLineageKeys(ctx, third.ID)
-		if err != nil {
-			t.Fatalf("ListBudgetLineageKeys: %v", err)
-		}
-		if len(siblings) != 1 || siblings[0].ID != root.ID {
-			t.Errorf("lineage siblings = %+v, want only the root key", siblings)
-		}
 	})
 }
 

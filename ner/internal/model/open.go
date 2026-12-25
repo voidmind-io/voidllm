@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
+	"time"
 
 	"github.com/voidmind-io/voidllm/ner/internal/labels"
 )
@@ -68,6 +70,14 @@ type Config struct {
 	// StopWhenCanceled makes Open give up, between the steps it can, once its
 	// context ends. Creating one inference session cannot be interrupted.
 	StopWhenCanceled bool
+	// StuckTimeout is the longest one run of the model, one batch, may take.
+	// A longer one is reported to OnStuck. Waiting for a free worker and
+	// loading the model, with the first run on a GPU, do not count. Zero, or
+	// no OnStuck, times nothing.
+	StuckTimeout time.Duration
+	// OnStuck is called once, from its own goroutine, with the time the run
+	// has taken so far and the limit. The run cannot be interrupted.
+	OnStuck func(run, limit time.Duration)
 }
 
 // Loaded is an opened model.
@@ -297,6 +307,18 @@ func openWith(ctx context.Context, cfg Config, start func(context.Context, Confi
 			return nil, errors.Join(err, be.close())
 		}
 	}
+	closeFn := be.close
+	// Watched only from here on: what ran so far was part of loading.
+	if cfg.StuckTimeout > 0 && cfg.OnStuck != nil {
+		stop := sync.OnceFunc(watch(be, cfg.StuckTimeout, cfg.OnStuck))
+		// The watching ends after the model is closed, so that a close that
+		// waits for a hanging run does not end it.
+		closeFn = func() error {
+			err := be.close()
+			stop()
+			return err
+		}
+	}
 	name := cfg.Name
 	if name == "" {
 		name = filepath.Base(cfg.Dir)
@@ -312,10 +334,10 @@ func openWith(ctx context.Context, cfg Config, start func(context.Context, Confi
 			}
 		}
 		l.Labels = labels.NewSet(supported...)
-		l.Detector = newTokCls(be.tok, cfg.ChunkTokens, cfg.OverlapTokens, be.close)
+		l.Detector = newTokCls(be.tok, cfg.ChunkTokens, cfg.OverlapTokens, closeFn)
 	case KindGLiNER:
 		l.Labels = labels.NewSet(labels.PromptLabels()...)
-		l.Detector = newGLiNER(be.gliner, be.close)
+		l.Detector = newGLiNER(be.gliner, closeFn)
 	}
 	return l, nil
 }

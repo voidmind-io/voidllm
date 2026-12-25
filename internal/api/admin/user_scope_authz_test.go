@@ -631,7 +631,7 @@ func TestUserScopeAuthz_AddSystemAdminAsMember(t *testing.T) {
 
 func TestUserScopeAuthz_KeyUpdateDelete(t *testing.T) {
 	t.Parallel()
-	w, token, _ := uscOrgAdminWorld(t, "file:TestUserScopeAuthz_KeyUpdateDelete?mode=memory&cache=private")
+	w, token, selfID := uscOrgAdminWorld(t, "file:TestUserScopeAuthz_KeyUpdateDelete?mode=memory&cache=private")
 	ctx := context.Background()
 
 	for _, label := range []string{"org_admin", "sysadmin_member"} {
@@ -660,6 +660,11 @@ func TestUserScopeAuthz_KeyUpdateDelete(t *testing.T) {
 	if status, body := uscReq(t, w.app, "PATCH", memberURL, token, map[string]any{"expires_at": "2099-01-01T00:00:00Z"}); status != 200 {
 		t.Errorf("member key patch status = %d, want 200; body: %s", status, body)
 	}
+	// The update reloaded the key cache from the DB, which drops the test-only
+	// token.
+	token = addTestKeyInfo(t, w.keyCache, auth.KeyInfo{
+		KeyType: keygen.KeyTypeUser, Role: auth.RoleOrgAdmin, OrgID: w.orgID, UserID: selfID,
+	})
 	if status, body := uscReq(t, w.app, "DELETE", memberURL, token, nil); status != 204 {
 		t.Errorf("member key delete status = %d, want 204; body: %s", status, body)
 	}

@@ -115,7 +115,7 @@ func newTestService(b backend, cache *Cache) *Service {
 func TestService_DetectAndCache(t *testing.T) {
 	h := &helperStub{handler: personFinder}
 	b := startStub(t, h)
-	cache, _ := newTestCache(time.Minute, 100)
+	cache, _ := newTestCache(t, time.Minute, 100)
 	svc := newTestService(b, cache)
 	ctx := context.Background()
 
@@ -164,7 +164,7 @@ func TestService_DetectAndCache(t *testing.T) {
 func TestService_ModelChangeMissesCache(t *testing.T) {
 	h := &helperStub{handler: personFinder}
 	b := startStub(t, h)
-	cache, _ := newTestCache(time.Minute, 100)
+	cache, _ := newTestCache(t, time.Minute, 100)
 	svc := newTestService(b, cache)
 	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err != nil {
 		t.Fatal(err)
@@ -276,7 +276,7 @@ func TestService_FailureIsNotCached(t *testing.T) {
 		}
 		personFinder(w, req)
 	}}
-	cache, _ := newTestCache(time.Minute, 10)
+	cache, _ := newTestCache(t, time.Minute, 10)
 	svc := newTestService(startStub(t, h), cache)
 	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err == nil {
 		t.Fatal("Detect succeeded")
@@ -367,7 +367,7 @@ func TestService_FirstFailureCancelsOthers(t *testing.T) {
 
 func TestService_ConcurrentDetect(t *testing.T) {
 	h := &helperStub{handler: personFinder}
-	cache, _ := newTestCache(time.Minute, 1000)
+	cache, _ := newTestCache(t, time.Minute, 1000)
 	svc := newTestService(startStub(t, h), cache)
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
@@ -453,7 +453,7 @@ func TestService_EmptyInputNeedsAReadyHelper(t *testing.T) {
 func TestService_WarmCacheDoesNotServeWhileDown(t *testing.T) {
 	h := &helperStub{handler: personFinder}
 	b := startStub(t, h)
-	cache, _ := newTestCache(time.Minute, 10)
+	cache, _ := newTestCache(t, time.Minute, 10)
 	svc := newTestService(b, cache)
 	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err != nil {
 		t.Fatal(err)
@@ -478,7 +478,7 @@ func TestService_SpansFieldIsRequired(t *testing.T) {
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := &helperStub{handler: func(w http.ResponseWriter, _ detectRequest) { _, _ = w.Write([]byte(body)) }}
-			cache, _ := newTestCache(time.Minute, 10)
+			cache, _ := newTestCache(t, time.Minute, 10)
 			svc := newTestService(startStub(t, h), cache)
 			if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); !errors.Is(err, errInvalidResponse) {
 				t.Fatalf("err = %v, want errInvalidResponse", err)

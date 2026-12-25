@@ -603,9 +603,16 @@ func (h *Handler) refreshKeyCachesForRole(ctx context.Context, op, userID, orgID
 	if h.refreshKeyCaches(ctx, op, auth.KeyInvalidationReload) {
 		return
 	}
+	h.removeCachedKeys(func(ki auth.KeyInfo) bool {
+		return ki.UserID == userID && (orgID == "" || ki.OrgID == orgID)
+	})
+}
+
+// removeCachedKeys removes every cached key for which match reports true.
+func (h *Handler) removeCachedKeys(match func(auth.KeyInfo) bool) {
 	var hashes []string
 	h.KeyCache.Range(func(hash string, ki auth.KeyInfo) bool {
-		if ki.UserID == userID && (orgID == "" || ki.OrgID == orgID) {
+		if match(ki) {
 			hashes = append(hashes, hash)
 		}
 		return true

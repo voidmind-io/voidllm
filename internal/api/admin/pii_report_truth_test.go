@@ -473,7 +473,7 @@ func TestPIIReport_MatchesWhatTheUpstreamReceives(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+f.orgAdmin)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}
@@ -572,7 +572,7 @@ func e2eSetup(t *testing.T, name string, global piipolicy.Global, models []confi
 			`{"model":"`+model+`","messages":[{"role":"user","content":"mail `+e2eEmail+`"}]}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}

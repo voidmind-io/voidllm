@@ -130,7 +130,7 @@ func TestPIIAudit_EveryKindOfChange(t *testing.T) {
 	f.write(t, "GET", "/api/v1/orgs/"+f.org.ID+"/pii/report", f.orgAdmin, nil, 200)
 	csv := httptest.NewRequest("GET", "/api/v1/orgs/"+f.org.ID+"/pii/report.csv", nil)
 	csv.Header.Set("Authorization", "Bearer "+f.orgAdmin)
-	resp, err := f.app.Test(csv, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := f.app.Test(csv, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestListAuditLogs_ReadableWithoutLicense(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/api/v1/audit-logs", nil)
 	req.Header.Set("Authorization", "Bearer "+f.orgAdmin)
-	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

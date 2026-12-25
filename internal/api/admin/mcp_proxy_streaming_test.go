@@ -750,25 +750,41 @@ func TestMCPProxy_ErrorStatusWithHeaders_ArrivesWithHeaders(t *testing.T) {
 
 // TestMCPProxy_UpstreamUnreachable_ReturnsOrdinaryErrorResponse_NoHalfOpenStream
 // verifies Forward's doc: a failure that happens BEFORE the upstream ever
-// answers (connection refused, here — nothing is listening on the target
-// address at all) must reach the caller as an ordinary, complete error
+// answers (connection reset, here) must reach the caller as an ordinary, complete error
 // response, not a stream that opens and then hangs or truncates.
 func TestMCPProxy_UpstreamUnreachable_ReturnsOrdinaryErrorResponse_NoHalfOpenStream(t *testing.T) {
 	t.Parallel()
 
-	// Bind an ephemeral port and immediately release it: the resulting URL
-	// reliably has nothing listening on it (barring an implausible race with
-	// some other process claiming the exact same port in between), giving a
-	// deterministic connection-refused failure without depending on any
-	// externally-reserved "known unreachable" address.
+	// The test keeps the port, so that no other test can get it, and resets
+	// every connection before any answer.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("reserve ephemeral port: %v", err)
 	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return // the listener is closed
+			}
+			// Linger 0 makes Close send a reset instead of an orderly end.
+			if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
+				t.Errorf("set linger: %v", err)
+			}
+			if err := conn.Close(); err != nil {
+				t.Errorf("close connection: %v", err)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		if err := ln.Close(); err != nil {
+			t.Errorf("close listener: %v", err)
+		}
+		<-stopped
+	})
 	unreachableURL := "http://" + ln.Addr().String() + "/mcp"
-	if err := ln.Close(); err != nil {
-		t.Fatalf("release ephemeral port: %v", err)
-	}
 
 	dsn := "file:TestMCPProxy_UpstreamUnreachable?mode=memory&cache=private"
 	app, database, keyCache := setupMCPProxyApp(t, dsn)

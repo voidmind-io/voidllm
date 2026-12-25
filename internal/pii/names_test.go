@@ -3,6 +3,7 @@ package pii
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/voidmind-io/voidllm/internal/config"
 )
@@ -88,6 +89,16 @@ func TestNameDetector_HardNegatives(t *testing.T) {
 	for _, text := range texts {
 		if got := spanTexts(t, d, text); len(got) != 0 {
 			t.Errorf("text %q: unexpected spans %v", text, got)
+		}
+	}
+}
+
+// TestAbbreviationLength keeps maxSentenceAbbrevRunes in step with the list.
+func TestAbbreviationLength(t *testing.T) {
+	t.Parallel()
+	for word := range abbreviations {
+		if n := utf8.RuneCountInString(word); n > maxSentenceAbbrevRunes {
+			t.Errorf("%q has %d runes, more than %d", word, n, maxSentenceAbbrevRunes)
 		}
 	}
 }
