@@ -101,10 +101,10 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 			key:      person("member", auth.RoleMember, user("member", auth.RoleMember, teamA.ID, auth.RoleMember))},
 		{name: "owner", listed: []string{"global", "org", "personal"}, get: map[string]int{"team": 403},
 			full: []string{"personal"}, key: person("owner", auth.RoleMember, ownerID)},
-		// A team key cannot list its team; it reads the server by id.
+		// A team key cannot list its team; it reads the server by id. It cannot
+		// change the address of its team's servers, so it sees none in full.
 		{name: "team key", listed: []string{"global", "org"}, get: map[string]int{"personal": 404},
-			full: []string{"team"},
-			key:  key(auth.KeyInfo{Name: "machine", Role: auth.RoleTeamAdmin, TeamID: teamA.ID}, keygen.KeyTypeTeam)},
+			key: key(auth.KeyInfo{Name: "machine", Role: auth.RoleTeamAdmin, TeamID: teamA.ID}, keygen.KeyTypeTeam)},
 	}
 
 	get := func(path, key string) (int, []byte) {

@@ -86,6 +86,19 @@ Every member can also add a server only for themselves (`POST /api/v1/me/mcp-ser
 
 Org admins and system admins can see that a personal server exists (alias, name, owner) and delete it, for example when a member leaves. They cannot read its URL or credentials or call it through the API. A personal server is removed automatically when its owner is removed from the org or deleted, and when the org is deleted. Administrators are trusted parties: because admins can issue keys for users, an admin could act as a user, which is the same trust model as the rest of the admin API.
 
+### Team keys and team service accounts
+
+A team key or a service account of a team has limited rights on the servers of its own team:
+
+| Allowed | Refused with 403 |
+|---|---|
+| Read the servers, their tool lists and blocklist | Delete, activate or deactivate a server |
+| Change `name`, `code_mode_enabled` and `protocol_version` | Change `alias`, `url`, `auth_type`, `auth_header`, `auth_token` or any `oauth_` field |
+| Block a tool | Unblock a tool |
+| Refresh the tool list and test the connection | Run OAuth discovery again |
+
+A `PATCH` is refused as soon as it carries one of the refused fields, also with the current value, and then nothing is changed. Send only the fields you want to change. These keys receive the server URL reduced to scheme, host and port. For everything else use the user key of a team admin or an org-level service account.
+
 ### Deleting servers
 
 Deleting a server, by itself or together with something else, deactivates it, clears its stored token and OAuth client secret, and removes its user connections, pending sign-ins, client registrations and cached tools. It cannot be restored.
@@ -137,7 +150,7 @@ Stored credentials are bound to their destination. The auth token is bound to th
 
 The server response reports `has_auth_token` and `has_oauth_client_secret` (never the values), so you can see whether a credential is stored.
 
-A server URL can carry a credential, so `url`, `oauth_token_url`, `oauth_issuer` and `oauth_resource` are returned in full only to callers who may modify the server: a system admin for global servers, an org admin for org servers, a team admin of the team for team servers, and the owner for personal servers. Everyone else receives scheme, host and port. Logs and audit entries carry only those too.
+A server URL can carry a credential, so `url`, `oauth_token_url`, `oauth_issuer` and `oauth_resource` are returned in full only to callers who may modify the address of the server: a system admin for global servers, an org admin for org servers, a team admin of the team for team servers, and the owner for personal servers. Everyone else, team keys and team service accounts included, receives scheme, host and port. Logs and audit entries carry only those too.
 
 Do not put credentials into the URL of a server with `auth_type: oauth_user`: the sign-in address handed to a user who connects to it contains the server's resource identifier, which is its URL. Use the auth token field (`auth_type: bearer` or `header`) for a static credential, on any server.
 
@@ -219,7 +232,7 @@ Leave it unset, or set it to `auto` (the default either way), for every normal s
 
 ## Tool Blocklist
 
-Admins can block specific tools per server. Blocked tools are invisible to Code Mode and return an error when called directly.
+Admins can block specific tools per server. The blocklist applies to Code Mode only: blocked tools are hidden from it and cannot be called from it. It does not apply to the MCP proxy (`/api/v1/mcp/{alias}`), which still lists and calls them.
 
 Manage via UI (MCP Servers -> expand server -> toggle tools) or API:
 

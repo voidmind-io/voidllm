@@ -783,7 +783,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Soft-deletes an MCP server. Access is scope-checked against the caller's role.",
+                "description": "Soft-deletes an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.",
                 "tags": [
                     "mcp-servers"
                 ],
@@ -833,7 +833,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Partially updates an MCP server. Access is scope-checked against the caller's role.",
+                "description": "Partially updates an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts may change only name, code_mode_enabled and protocol_version of their team's servers: a request that carries alias, url, auth_type, auth_header, auth_token or any oauth_ field is refused with 403.",
                 "consumes": [
                     "application/json"
                 ],
@@ -915,7 +915,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Marks the MCP server as active. Access is scope-checked against the caller's role.",
+                "description": "Marks the MCP server as active. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.",
                 "produces": [
                     "application/json"
                 ],
@@ -1112,7 +1112,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes a tool from the blocklist for the given MCP server. Access is scope-checked against the caller's role.",
+                "description": "Removes a tool from the blocklist for the given MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.",
                 "tags": [
                     "mcp-servers"
                 ],
@@ -1177,7 +1177,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Marks the MCP server as inactive. Access is scope-checked against the caller's role.",
+                "description": "Marks the MCP server as inactive. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.",
                 "produces": [
                     "application/json"
                 ],
@@ -1425,7 +1425,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Re-runs discovery for a server with auth type oauth_user and stores issuer, endpoints, resource, scopes and client mode. Requires permission to modify the server.",
+                "description": "Re-runs discovery for a server with auth type oauth_user and stores issuer, endpoints, resource, scopes and client mode. Requires permission to modify the server. Team keys and team service accounts are refused with 403.",
                 "produces": [
                     "application/json"
                 ],
@@ -11377,7 +11377,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "oauth_token_url": {
-                    "description": "OAuth fields. Only present when auth_type is \"oauth\" or \"oauth_user\".\nThe client secret is never returned.\nurl, oauth_token_url, oauth_issuer and oauth_resource are returned in\nfull only to callers who may modify the server; others receive scheme,\nhost and port.",
+                    "description": "OAuth fields. Only present when auth_type is \"oauth\" or \"oauth_user\".\nThe client secret is never returned.\nurl, oauth_token_url, oauth_issuer and oauth_resource are returned in\nfull only to callers who may modify the address of the server; others\nreceive scheme, host and port.",
                     "type": "string"
                 },
                 "org_id": {
@@ -11406,7 +11406,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "url": {
-                    "description": "URL is returned in full only to callers who may modify the server;\nothers receive scheme, host and port.",
+                    "description": "URL is returned in full only to callers who may modify the address of\nthe server; others, team keys and team service accounts included,\nreceive scheme, host and port.",
                     "type": "string"
                 }
             }

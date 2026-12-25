@@ -84,14 +84,52 @@ type updateMCPServerRequest struct {
 	ProtocolVersion *string `json:"protocol_version"`
 }
 
+// connectionField returns the JSON name of the first address or sign-in field
+// that r carries, or "" when it carries none. A field counts as carried as soon
+// as it is present, also with its current value.
+func (r *updateMCPServerRequest) connectionField() string {
+	switch {
+	case r.URL != nil:
+		return "url"
+	case r.OAuthTokenURL != nil:
+		return "oauth_token_url"
+	case r.AuthType != nil:
+		return "auth_type"
+	case r.AuthHeader != nil:
+		return "auth_header"
+	case r.AuthToken != nil:
+		return "auth_token"
+	case r.OAuthClientID != nil:
+		return "oauth_client_id"
+	case r.OAuthClientSecret != nil:
+		return "oauth_client_secret"
+	case r.OAuthScopes != nil:
+		return "oauth_scopes"
+	case r.OAuthClientRegistration != nil:
+		return "oauth_client_registration"
+	}
+	return ""
+}
+
+// Refusals of actions that a team key or a service account of a team may not
+// perform on the MCP servers of its team.
+const (
+	teamMachineKeyLifecycleDenial = "team keys and team service accounts cannot delete, activate or deactivate MCP servers"
+	teamMachineKeyUnblockDenial   = "team keys and team service accounts cannot unblock tools"
+	teamMachineKeyFieldDenial     = "team keys and team service accounts cannot change the address or sign-in of an MCP server: "
+	teamMachineKeyAliasDenial     = "team keys and team service accounts cannot change the alias of an MCP server"
+	teamMachineKeyDiscoveryDenial = "team keys and team service accounts cannot change the address or sign-in of an MCP server"
+)
+
 // mcpServerResponse is the JSON representation of an MCP server returned by the API.
 // Auth tokens and OAuth client secrets are never included in the response — they are write-only.
 type mcpServerResponse struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Alias string `json:"alias"`
-	// URL is returned in full only to callers who may modify the server;
-	// others receive scheme, host and port.
+	// URL is returned in full only to callers who may modify the address of
+	// the server; others, team keys and team service accounts included,
+	// receive scheme, host and port.
 	URL        string `json:"url"`
 	AuthType   string `json:"auth_type"`
 	AuthHeader string `json:"auth_header,omitempty"`
@@ -116,8 +154,8 @@ type mcpServerResponse struct {
 	// OAuth fields. Only present when auth_type is "oauth" or "oauth_user".
 	// The client secret is never returned.
 	// url, oauth_token_url, oauth_issuer and oauth_resource are returned in
-	// full only to callers who may modify the server; others receive scheme,
-	// host and port.
+	// full only to callers who may modify the address of the server; others
+	// receive scheme, host and port.
 	OAuthTokenURL string `json:"oauth_token_url,omitempty"`
 	OAuthClientID string `json:"oauth_client_id,omitempty"`
 	OAuthScopes   string `json:"oauth_scopes,omitempty"`
@@ -695,7 +733,8 @@ func (h *Handler) checkMCPServerScopePermission(c fiber.Ctx, server *db.MCPServe
 }
 
 // mcpSharedServerEditDenial is the rule of who may modify a global, org or
-// team server. It returns the reason ki may not, or an empty string when ki
+// team server. A team key or a service account of a team passes it for the
+// servers of its team, but the handlers limit what it may change there. It returns the reason ki may not, or an empty string when ki
 // may. administers reports whether the caller's user is team admin of a team
 // and is only asked for team servers.
 func mcpSharedServerEditDenial(server *db.MCPServer, ki *auth.KeyInfo, administers func(teamID string) (bool, error)) (string, error) {
@@ -705,7 +744,7 @@ func mcpSharedServerEditDenial(server *db.MCPServer, ki *auth.KeyInfo, administe
 		// a team-bound service account), and org_admin or higher always
 		// qualifies. The caller must belong to the same org.
 		orgLevel := ki.Role == auth.RoleOrgAdmin || ki.Role == auth.RoleSystemAdmin
-		machineTeamAdmin := ki.UserID == "" && ki.Role == auth.RoleTeamAdmin
+		machineTeamAdmin := teamMachineKey(ki)
 		if !orgLevel && !machineTeamAdmin {
 			admin, err := administers(*server.TeamID)
 			if err != nil {
@@ -746,7 +785,8 @@ func mcpSharedServerEditDenial(server *db.MCPServer, ki *auth.KeyInfo, administe
 
 // mcpServerResponses converts servers to their wire representation for the
 // caller of c. A caller who may not modify a server receives its configured
-// URLs reduced to scheme, host and port. The team roles of the caller are
+// URLs reduced to scheme, host and port, and so does a team key or a service
+// account of a team for every server. The team roles of the caller are
 // loaded at most once, however many servers there are. When that lookup fails
 // it is logged and the caller counts as no team admin: the request still
 // succeeds, which matters after a change that is already committed, and the
@@ -773,7 +813,7 @@ func (h *Handler) mcpServerResponses(c fiber.Ctx, servers []db.MCPServer) []mcpS
 		resp[i] = mcpServerToResponse(s)
 		canEdit := false
 		switch {
-		case ki == nil:
+		case ki == nil, teamMachineKey(ki):
 		case s.OwnerUserID != nil:
 			canEdit = isMCPServerOwner(s, ki)
 		default:
@@ -1298,7 +1338,7 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 // The scope permission is checked after fetching the server.
 //
 // @Summary      Update an MCP server
-// @Description  Partially updates an MCP server. Access is scope-checked against the caller's role.
+// @Description  Partially updates an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts may change only name, code_mode_enabled and protocol_version of their team's servers: a request that carries alias, url, auth_type, auth_header, auth_token or any oauth_ field is refused with 403.
 // @Tags         mcp-servers
 // @Accept       json
 // @Produce      json
@@ -1340,6 +1380,16 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	var req updateMCPServerRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
+	}
+
+	// Before any validation, so that a refused request resolves no host name.
+	if teamMachineKey(ki) {
+		if field := req.connectionField(); field != "" {
+			return apierror.Forbidden(c, teamMachineKeyFieldDenial+field)
+		}
+		if req.Alias != nil {
+			return apierror.Forbidden(c, teamMachineKeyAliasDenial)
+		}
 	}
 
 	if req.URL != nil {
@@ -1711,7 +1761,7 @@ func strPtrValue(p *string) string {
 // The scope permission is checked after fetching the server.
 //
 // @Summary      Delete an MCP server
-// @Description  Soft-deletes an MCP server. Access is scope-checked against the caller's role.
+// @Description  Soft-deletes an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.
 // @Tags         mcp-servers
 // @Param        server_id  path  string  true  "MCP server ID"
 // @Success      204
@@ -1741,6 +1791,9 @@ func (h *Handler) DeleteMCPServer(c fiber.Ctx) error {
 	audit.SetOrg(c, strPtrValue(existing.OrgID))
 	if existing.IsPersonal() {
 		audit.MarkPersonal(c, existing.ID)
+	}
+	if teamMachineKey(ki) {
+		return apierror.Forbidden(c, teamMachineKeyLifecycleDenial)
 	}
 
 	if err := h.DB.DeleteMCPServer(ctx, id); err != nil {
@@ -1819,7 +1872,7 @@ func (h *Handler) auditServersDeleted(c fiber.Ctx, reason, reasonID string, serv
 // It sets is_active = true on the server. Access is scope-checked.
 //
 // @Summary      Activate an MCP server
-// @Description  Marks the MCP server as active. Access is scope-checked against the caller's role.
+// @Description  Marks the MCP server as active. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -1838,7 +1891,7 @@ func (h *Handler) ActivateMCPServer(c fiber.Ctx) error {
 // It sets is_active = false on the server. Access is scope-checked.
 //
 // @Summary      Deactivate an MCP server
-// @Description  Marks the MCP server as inactive. Access is scope-checked against the caller's role.
+// @Description  Marks the MCP server as inactive. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -1880,6 +1933,9 @@ func (h *Handler) setMCPServerActive(c fiber.Ctx, active bool) error {
 	audit.SetOrg(c, strPtrValue(server.OrgID))
 	if server.IsPersonal() {
 		audit.MarkPersonal(c, server.ID)
+	}
+	if teamMachineKey(ki) {
+		return apierror.Forbidden(c, teamMachineKeyLifecycleDenial)
 	}
 
 	updated, err := h.DB.UpdateMCPServer(ctx, serverID, db.UpdateMCPServerParams{IsActive: &active})
@@ -2084,7 +2140,7 @@ func (h *Handler) AddMCPServerBlocklist(c fiber.Ctx) error {
 // Write permission is scope-checked.
 //
 // @Summary      Remove a tool from the MCP server blocklist
-// @Description  Removes a tool from the blocklist for the given MCP server. Access is scope-checked against the caller's role.
+// @Description  Removes a tool from the blocklist for the given MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts are refused with 403.
 // @Tags         mcp-servers
 // @Param        server_id  path   string  true  "MCP server ID"
 // @Param        tool_name  query  string  true  "Tool name to remove from blocklist"
@@ -2117,6 +2173,9 @@ func (h *Handler) RemoveMCPServerBlocklist(c fiber.Ctx) error {
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := h.checkMCPServerScopePermission(c, server, ki); permErr != nil {
 		return handled(permErr)
+	}
+	if teamMachineKey(ki) {
+		return apierror.Forbidden(c, teamMachineKeyUnblockDenial)
 	}
 
 	if err := h.DB.DeleteToolBlocklistEntry(ctx, serverID, toolName); err != nil {
