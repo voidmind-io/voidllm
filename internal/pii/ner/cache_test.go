@@ -59,12 +59,208 @@ func TestCache_TTL(t *testing.T) {
 	if _, ok := c.Get(key); !ok {
 		t.Error("entry expired early")
 	}
-	*now = now.Add(2 * time.Second)
+	// The hit extended the lifetime by the TTL.
+	*now = now.Add(time.Minute)
 	if _, ok := c.Get(key); ok {
 		t.Error("entry served after its TTL")
 	}
 	if c.Len() != 0 {
 		t.Errorf("expired entry still counted: %d", c.Len())
+	}
+}
+
+// fakeTimer stands in for the timer of a cache and records what it was set to.
+type fakeTimer struct {
+	delay   time.Duration
+	fire    func()
+	stopped int
+}
+
+func (f *fakeTimer) after(d time.Duration, fire func()) func() bool {
+	f.delay, f.fire = d, fire
+	return func() bool { f.stopped++; return true }
+}
+
+// run advances the clock to the time the timer is set for and runs it.
+func (f *fakeTimer) run(now *time.Time) {
+	*now = now.Add(f.delay)
+	fire := f.fire
+	f.fire = nil
+	fire()
+}
+
+func newTimedCache(ttl time.Duration, max int) (*Cache, *time.Time, *fakeTimer) {
+	c, now := newTestCache(ttl, max)
+	timer := &fakeTimer{}
+	c.after = timer.after
+	return c, now, timer
+}
+
+func testKey(c *Cache, i int) [32]byte {
+	return c.Key("org", "sha", testLabels, 0.5, fmt.Sprint("text", i))
+}
+
+func TestCache_HitExtendsLifetimeUpToTheLimit(t *testing.T) {
+	c, now, _ := newTimedCache(10*time.Minute, 10)
+	defer c.Close()
+	key := testKey(c, 0)
+	stored := *now
+	c.Put(key, nil)
+	// A hit every nine minutes keeps the entry for six times the TTL.
+	for now.Sub(stored) < 54*time.Minute {
+		*now = now.Add(9 * time.Minute)
+		if _, ok := c.Get(key); !ok {
+			t.Fatalf("expired after %v of use", now.Sub(stored))
+		}
+	}
+	*now = stored.Add(time.Hour - time.Nanosecond)
+	if _, ok := c.Get(key); !ok {
+		t.Fatal("expired before the limit")
+	}
+	*now = stored.Add(time.Hour)
+	if _, ok := c.Get(key); ok {
+		t.Fatal("served after the limit")
+	}
+	// Storing again starts over.
+	c.Put(key, nil)
+	*now = now.Add(9 * time.Minute)
+	if _, ok := c.Get(key); !ok {
+		t.Fatal("a new entry kept the old limit")
+	}
+}
+
+func TestCache_ExpiredEntriesAreRemovedWithoutALookup(t *testing.T) {
+	c, now, timer := newTimedCache(10*time.Minute, 10)
+	defer c.Close()
+	c.Put(testKey(c, 0), nil)
+	if timer.delay != 10*time.Minute+time.Second {
+		t.Fatalf("timer set to %v", timer.delay)
+	}
+	*now = now.Add(5 * time.Minute)
+	c.Put(testKey(c, 1), nil)
+	c.Put(testKey(c, 2), nil)
+	if _, ok := c.Get(testKey(c, 1)); !ok {
+		t.Fatal("entry missing")
+	}
+	// The first entry goes, the others stay, and the timer is set for them.
+	*now = now.Add(-5 * time.Minute)
+	timer.run(now)
+	if c.Len() != 2 {
+		t.Fatalf("Len = %d after the first expiry", c.Len())
+	}
+	timer.run(now)
+	if c.Len() != 0 || timer.fire != nil {
+		t.Fatalf("Len = %d, timer pending %v", c.Len(), timer.fire != nil)
+	}
+}
+
+func TestCache_SweepFollowsAHit(t *testing.T) {
+	c, now, timer := newTimedCache(10*time.Minute, 10)
+	defer c.Close()
+	c.Put(testKey(c, 0), nil)
+	*now = now.Add(5 * time.Minute)
+	if _, ok := c.Get(testKey(c, 0)); !ok {
+		t.Fatal("entry missing")
+	}
+	*now = now.Add(-5 * time.Minute)
+	// The timer of the first lifetime fires early and is set again.
+	timer.run(now)
+	if c.Len() != 1 || timer.fire == nil {
+		t.Fatalf("Len = %d, timer pending %v", c.Len(), timer.fire != nil)
+	}
+	timer.run(now)
+	if c.Len() != 0 {
+		t.Fatalf("Len = %d", c.Len())
+	}
+}
+
+func TestCache_SweepRemovesInBatches(t *testing.T) {
+	const n = 2*sweepBatch + 3
+	c, now, timer := newTimedCache(time.Minute, n)
+	defer c.Close()
+	for i := range n {
+		c.Put(testKey(c, i), nil)
+	}
+	for _, want := range []int{sweepBatch + 3, 3, 0} {
+		timer.run(now)
+		if c.Len() != want {
+			t.Fatalf("Len = %d, want %d", c.Len(), want)
+		}
+		if want > 0 && timer.delay > time.Second {
+			t.Fatalf("the rest waits %v", timer.delay)
+		}
+	}
+}
+
+// The queue of expiries holds exactly the entries of the cache, whatever
+// removes them.
+func TestCache_QueueFollowsEvictionAndReplacement(t *testing.T) {
+	c, now, timer := newTimedCache(time.Minute, 20)
+	defer c.Close()
+	for i := range 3000 {
+		switch i % 3 {
+		case 0, 1:
+			c.Put(testKey(c, i%37), nil)
+		default:
+			c.Get(testKey(c, i%11))
+		}
+		*now = now.Add(time.Duration(i%7) * time.Second)
+		if i%50 == 0 {
+			c.sweep()
+		}
+		if len(c.due) != c.order.Len() || len(c.entries) != c.order.Len() || c.order.Len() > 20 {
+			t.Fatalf("step %d: queue %d, list %d, map %d", i, len(c.due), c.order.Len(), len(c.entries))
+		}
+		for k, el := range c.due {
+			e := entryOf(el)
+			if e.index != k || c.entries[e.key] != el || e.queued.After(e.expires) || (k > 0 && e.queued.Before(entryOf(c.due[(k-1)/2]).queued)) {
+				t.Fatalf("step %d: queue out of order at %d", i, k)
+			}
+		}
+	}
+	for timer.fire != nil {
+		timer.run(now)
+	}
+	if c.Len() != 0 {
+		t.Fatalf("Len = %d", c.Len())
+	}
+}
+
+func TestCache_CloseStopsTheTimer(t *testing.T) {
+	c, now, timer := newTimedCache(time.Minute, 10)
+	c.Put(testKey(c, 0), nil)
+	pending := timer.fire
+	c.Close()
+	if timer.stopped != 1 {
+		t.Fatalf("stopped %d times", timer.stopped)
+	}
+	// A run that had already started does nothing and sets no timer.
+	timer.fire = nil
+	*now = now.Add(time.Hour)
+	pending()
+	c.Put(testKey(c, 1), nil)
+	if timer.fire != nil || c.Len() != 0 {
+		t.Fatal("a closed cache set a timer or kept an entry")
+	}
+}
+
+// The real timer removes an entry that nobody looks up.
+func TestCache_RealTimerRemoves(t *testing.T) {
+	c := NewCache([]byte("0123456789abcdef0123456789abcdef"), CacheOptions{TTL: time.Millisecond, MaxEntries: 10})
+	defer c.Close()
+	ran := make(chan struct{}, 16)
+	after := c.after
+	c.after = func(d time.Duration, f func()) func() bool {
+		return after(d, func() { f(); ran <- struct{}{} })
+	}
+	c.Put(testKey(c, 0), nil)
+	timeout := time.After(4 * time.Second)
+	for c.Len() != 0 {
+		select {
+		case <-ran:
+		case <-timeout:
+			t.Fatal("the entry was not removed")
+		}
 	}
 }
 
