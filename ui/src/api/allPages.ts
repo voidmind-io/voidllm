@@ -1,3 +1,4 @@
+import { IncompleteListError } from '../lib/incompleteList'
 import apiClient from './client'
 
 /** The most entries the server gives in one page. */
@@ -48,5 +49,5 @@ export async function fetchAllPages<T>(
     cursor = res.next_cursor
   }
   if (keepPartial) return entries
-  throw new Error(`The list is incomplete: only ${entries.length} entries could be read`)
+  throw new IncompleteListError(`The list is incomplete: only ${entries.length} entries could be read`)
 }

@@ -140,7 +140,7 @@ interface MemberOption {
 /** How many users are read at a time for the member picker. */
 const USER_GROUP = 10
 
-function useOrgMemberOptions(orgId: string, existingMemberIds: Set<string>, open: boolean) {
+function useOrgMemberOptions(orgId: string, open: boolean) {
   return useQuery({
     queryKey: ['org-member-options', orgId],
     queryFn: async ({ signal }): Promise<MemberOption[]> => {
@@ -163,7 +163,7 @@ function useOrgMemberOptions(orgId: string, existingMemberIds: Set<string>, open
         })
         users.push(...(await Promise.all(group)))
       }
-      return users.filter((u) => !existingMemberIds.has(u.userId))
+      return users
     },
     // Read when the dialog opens: it takes one request per member of the organization.
     enabled: open && !!orgId,
@@ -184,10 +184,11 @@ function AddMemberDialog({
 
   const addMember = useAddTeamMember(orgId, teamId)
   const { toast } = useToast()
-  const optionList = useOrgMemberOptions(orgId, existingMemberIds, open)
+  const optionList = useOrgMemberOptions(orgId, open)
   const { data: memberOptions = [], isLoading: optionsLoading } = optionList
 
-  const selectOptions = memberOptions.map((u) => ({
+  // Filtered here: the cached list serves every team of the organization.
+  const selectOptions = memberOptions.filter((u) => !existingMemberIds.has(u.userId)).map((u) => ({
     value: u.userId,
     label: u.label,
     description: u.description,

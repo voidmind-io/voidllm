@@ -1,5 +1,5 @@
 /** Every picker and unpaged list offers what only a later page of the server holds. */
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
@@ -11,10 +11,12 @@ import KeyCreatePage from './keys/KeyCreatePage'
 import MCPServerCreatePage from './mcp/MCPServerCreatePage'
 import { FallbackModelField } from './models/fields'
 import ModelsListPage from './models/ModelsListPage'
+import MCPAccessTab from './MCPAccessTab'
 import ModelsAccessTab from './ModelsAccessTab'
 import ServiceAccountsPage from './ServiceAccountsPage'
 import SSOConfigPage from './SSOConfigPage'
 import SystemUsersPage from './SystemUsersPage'
+import TeamMCPAccessTab from './TeamMCPAccessTab'
 import TeamMembersTab from './TeamMembersTab'
 import TeamModelsTab from './TeamModelsTab'
 
@@ -43,16 +45,20 @@ const LISTS: Record<string, { id: string }[]> = {
   '/models': [model('m1', 'model-one'), model('m2', 'model-two')],
   '/orgs/org-1/members': [member('om1', 'u1'), member('om2', 'u2')],
   '/orgs/org-1/teams/t1/members': [member('tm1', 'admin')],
+  '/orgs/org-1/teams/t2/members': [member('tm2', 'u1')],
 }
 
 /** The path of a list whose second page fails. */
 let broken = ''
 /** A path that refuses the caller. */
 let forbidden = ''
+/** A path that cannot be read. */
+let failing = ''
 
 beforeEach(() => {
   broken = ''
   forbidden = ''
+  failing = ''
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_invented')
   localStorage.setItem(SESSION_EXPIRY_KEY, '2099-01-01T00:00:00Z')
   // A server that gives one entry per page, so the second is on the second page.
@@ -67,6 +73,9 @@ beforeEach(() => {
       if (path === forbidden) {
         status = 403
         body = { error: { message: 'insufficient permissions' } }
+      } else if (path === failing) {
+        status = 500
+        body = { error: { message: 'no answer' } }
       } else if (path === '/me') {
         body = {
           id: 'admin',
@@ -80,6 +89,10 @@ beforeEach(() => {
         body = { features: ['sso_oidc', 'fallback_chains'] }
       } else if (path.startsWith('/users/')) {
         body = { display_name: `User ${path.slice('/users/'.length)}`, email: 'x@example.com' }
+      } else if (path.endsWith('/available-mcp-servers')) {
+        body = [{ id: 'mcp-1', name: 'Docs server', alias: 'docs' }]
+      } else if (path.endsWith('/mcp-access')) {
+        body = { servers: ['mcp-1'] }
       } else if (path.endsWith('/model-access')) {
         body = { models: [] }
       } else if (list && cursor && path === broken) {
@@ -109,7 +122,11 @@ function show(element: ReactElement, path = '/', url = path) {
       </ToastProvider>
     </QueryClientProvider>,
   )
+  return router
 }
+
+/** Renders a team tab under its real route, or an element that needs none. */
+const showTab = (element: ReactElement) => show(element, '/teams/:teamId', '/teams/t1')
 
 const button = (name: string | RegExp) => screen.findByRole('button', { name })
 const choose = async (name: string) => userEvent.click(await screen.findByRole('option', { name: new RegExp(name) }))
@@ -187,7 +204,7 @@ describe('model lists', () => {
     ['the team allowlist', <TeamModelsTab />],
   ])('%s shows a failure instead of a part of the models', async (_, element) => {
     broken = '/models'
-    show(element)
+    showTab(element)
     expect(await screen.findByText('Failed to load the models.')).toBeInTheDocument()
     expect(screen.queryByText('model-one')).not.toBeInTheDocument()
     broken = ''
@@ -200,12 +217,49 @@ describe('a caller who may not read the models', () => {
   it.each([
     ['the organization allowlist', <ModelsAccessTab />],
     ['the team allowlist', <TeamModelsTab />],
+    ['the model list', <ModelsListPage />],
   ])('%s says so and offers no retry', async (_, element) => {
     forbidden = '/models'
-    show(element)
+    showTab(element)
     expect(await screen.findByText('Only system admins can read the list of models.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
     expect(screen.queryByText('No models configured.')).not.toBeInTheDocument()
+  })
+})
+
+const saved = () => vi.mocked(fetch).mock.calls.filter((call) => (call as unknown[])[1] && (call[1] as RequestInit).method === 'PUT')
+
+describe('an allowlist that could not be read', () => {
+  it.each([
+    ['organization models', <ModelsAccessTab />, '/orgs/org-1/model-access', 'model', /All models are accessible/],
+    ['team models', <TeamModelsTab />, '/orgs/org-1/teams/t1/model-access', 'model', /All org-accessible models/],
+    ['organization MCP servers', <MCPAccessTab />, '/orgs/org-1/mcp-access', 'MCP', /No global MCP servers are accessible/],
+    ['team MCP servers', <TeamMCPAccessTab />, '/orgs/org-1/teams/t1/mcp-access', 'MCP', /no team restrictions/],
+    ['MCP servers of the organization, on a team', <TeamMCPAccessTab />, '/orgs/org-1/mcp-access', 'MCP', /are enabled at the organization level/],
+  ])('%s: says so, claims nothing and lets nothing be saved', async (_, element, path, kind, claim) => {
+    failing = path
+    showTab(element)
+    expect(await screen.findByText(`Failed to load the ${kind === 'MCP' ? 'MCP' : 'model'} access.`)).toBeInTheDocument()
+    expect(screen.queryByText(claim)).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    const save = screen.getByRole('button', { name: 'Save Changes' })
+    expect(save).toBeDisabled()
+    await userEvent.click(save)
+    expect(saved()).toHaveLength(0)
+
+    failing = ''
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect((await screen.findAllByRole('checkbox')).length).toBeGreaterThan(0)
+  })
+
+  it('tells a team admin who may read the organization MCP access, without a retry', async () => {
+    forbidden = '/orgs/org-1/mcp-access'
+    showTab(<TeamMCPAccessTab />)
+    expect(
+      await screen.findByText('Only organization admins can read the MCP access of the organization.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/are enabled at the organization level/)).not.toBeInTheDocument()
   })
 })
 
@@ -236,5 +290,24 @@ describe('team member picker', () => {
     await vi.waitFor(() => expect(select).toBeEnabled())
     await open(select)
     expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+  })
+
+  it('leaves out the members of the team shown, not of the one the list was first read for', async () => {
+    const router = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+    const openPicker = async () => {
+      await userEvent.click(await button('Add Member'))
+      const select = within(screen.getByRole('dialog')).getAllByRole('combobox')[0]
+      await vi.waitFor(() => expect(select).toBeEnabled())
+      await open(select)
+    }
+    await openPicker()
+    expect(await screen.findByRole('option', { name: /User u1/ })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}{Escape}')
+
+    await act(() => router.navigate('/teams/t2'))
+    await screen.findByText('User u1')
+    await openPicker()
+    expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /User u1/ })).not.toBeInTheDocument()
   })
 })

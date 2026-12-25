@@ -77,8 +77,8 @@ export function ModelSections({
   function changeType(type: string) {
     set('type', type)
     const name = values.fallbackModelName
-    // A target outside the loaded models cannot be checked, so it goes too.
-    if (name && modelsData?.data.find((m) => m.name === name)?.type !== type) {
+    // Without the list nothing can be checked, and the fallback stays.
+    if (name && modelsData && modelsData.data.find((m) => m.name === name)?.type !== type) {
       set('fallbackModelName', '')
       setDroppedFallback(name)
     }

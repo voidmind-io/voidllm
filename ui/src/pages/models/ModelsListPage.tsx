@@ -4,7 +4,7 @@ import { PriceReviewDialog } from '../../components/features/PriceReviewDialog'
 import { Badge } from '../../components/ui/Badge'
 import { Banner } from '../../components/ui/Banner'
 import { Button } from '../../components/ui/Button'
-import { LoadError } from '../../components/features/privacy/LoadError'
+import { ModelsLoadError } from '../../components/features/ModelsLoadError'
 import { ConfirmDialog } from '../../components/ui/Dialog'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { PatternBadge } from '../../components/ui/PatternBadge'
@@ -30,7 +30,7 @@ export default function ModelsListPage() {
   const [expandedModels, setExpandedModels] = useState<Set<string>>(new Set())
   const [deleteDeployment, setDeleteDeployment] = useState<{ modelId: string; deploymentId: string } | null>(null)
 
-  const { data: models, isLoading, isError, refetch } = useModels()
+  const { data: models, isLoading, isError, error, refetch } = useModels()
   const healthByName = useHealthByName()
   const navigate = useNavigate()
   const { data: me } = useMe()
@@ -298,7 +298,7 @@ export default function ModelsListPage() {
       )}
 
       {listFailed ? (
-        <LoadError message="Failed to load the models." onRetry={() => void refetch()} />
+        <ModelsLoadError error={error} onRetry={() => void refetch()} />
       ) : (
         <>
         {/* Stat cards */}

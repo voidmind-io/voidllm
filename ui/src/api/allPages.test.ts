@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { queryClient } from '../lib/queryClient'
 import { fetchAllPages } from './allPages'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -54,6 +55,18 @@ describe('fetchAllPages', () => {
   it('fails when the server offers more without saying where', async () => {
     answer({ body: { data: ['a'], has_more: true } })
     await expect(fetchAllPages('/x', signal())).rejects.toThrow('incomplete')
+  })
+
+  it('is not read a second time when the list cannot be read to its end', async () => {
+    const fetch = answer(page('a', true))
+    const read = queryClient.fetchQuery({
+      queryKey: ['incomplete'],
+      queryFn: ({ signal }) => fetchAllPages('/x', signal),
+      retryDelay: 0,
+    })
+    await expect(read).rejects.toThrow('incomplete')
+    expect(fetch).toHaveBeenCalledTimes(20)
+    queryClient.clear()
   })
 
   it('passes the abort signal on', async () => {

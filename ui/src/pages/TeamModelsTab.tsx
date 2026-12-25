@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useParams } from 'react-router-dom'
 import { ModelsLoadError } from '../components/features/ModelsLoadError'
+import { LoadError } from '../components/features/privacy/LoadError'
 import { useMe } from '../hooks/useMe'
 import { isTeamAdminOf } from '../lib/roles'
 import { useModels } from '../hooks/useModels'
@@ -21,7 +22,7 @@ export default function TeamModelsTab() {
   const canEdit = isTeamAdminOf(me, teamId)
 
   const { data: models, isLoading: modelsLoading, isError: modelsFailed, error: modelsError, refetch: refetchModels } = useModels()
-  const { data: access, isLoading: accessLoading } = useTeamModelAccess(orgId, teamId)
+  const { data: access, isError: accessFailedNow, refetch: refetchAccess } = useTeamModelAccess(orgId, teamId)
   const setAccess = useSetTeamModelAccess(orgId, teamId)
   const { toast } = useToast()
 
@@ -65,7 +66,10 @@ export default function TeamModelsTab() {
     })
   }
 
-  const isLoading = modelsLoading || accessLoading
+  // Until the stored list was read, nothing is said about it and nothing can be
+  // selected: a save would replace restrictions nobody has seen.
+  const accessFailed = accessFailedNow && !access
+  const isLoading = modelsLoading || (!access && !accessFailed)
   const listFailed = modelsFailed && !models
   const allModels = models?.data ?? []
   const allowedValue = selectedModels.size === 0 ? 'All' : String(selectedModels.size)
@@ -76,7 +80,7 @@ export default function TeamModelsTab() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
         <StatCard
           label="Allowed Models"
-          value={allowedValue}
+          value={accessFailed ? '-' : allowedValue}
           iconColor="purple"
           icon={
             <svg
@@ -127,7 +131,7 @@ export default function TeamModelsTab() {
         Model access for this team. An empty allowlist means all org-accessible models are available.
       </p>
 
-      {selectedModels.size === 0 && !isLoading && (
+      {selectedModels.size === 0 && !isLoading && !accessFailed && (
         <div className="rounded-lg border border-border bg-bg-secondary px-4 py-3">
           <p className="text-sm text-text-tertiary">
             All org-accessible models are available (no team restrictions).
@@ -143,7 +147,9 @@ export default function TeamModelsTab() {
                 <div className="h-4 w-40 rounded bg-bg-tertiary animate-pulse" />
               </div>
             ))
-          : listFailed
+          : accessFailed
+            ? <LoadError message="Failed to load the model access." onRetry={() => void refetchAccess()} />
+            : listFailed
             ? <ModelsLoadError error={modelsError} onRetry={() => void refetchModels()} />
             : allModels.length === 0
             ? (
