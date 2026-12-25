@@ -93,6 +93,12 @@ or use a named volume (`-v voidllm_data:/data`), which Docker initializes with t
 
 The Docker image sets `VOIDLLM_DATABASE_DSN=/data/voidllm.db` by default. Override this environment variable to change the database location.
 
+Do not copy `voidllm.db` while VoidLLM runs, see [Backup](database.md#backup).
+
+## Upgrading
+
+Stop VoidLLM and [back up](database.md#backup) first. If you come from a 0.0.x version, follow [Upgrading to 1.0](upgrading.md).
+
 ## Environment Variables
 
 | Variable | Required | Description |

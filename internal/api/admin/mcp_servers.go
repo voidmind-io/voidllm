@@ -1330,6 +1330,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	if permErr := h.checkMCPServerScopePermission(c, existing, ki); permErr != nil {
 		return handled(permErr)
 	}
+	audit.SetOrg(c, strPtrValue(existing.OrgID))
 
 	if existing.IsPersonal() {
 		// Keep the URL and other personal configuration out of the audit log.
@@ -1737,6 +1738,7 @@ func (h *Handler) DeleteMCPServer(c fiber.Ctx) error {
 	if permErr := h.checkMCPServerDeletePermission(c, existing, ki); permErr != nil {
 		return handled(permErr)
 	}
+	audit.SetOrg(c, strPtrValue(existing.OrgID))
 	if existing.IsPersonal() {
 		audit.MarkPersonal(c, existing.ID)
 	}
@@ -1875,6 +1877,7 @@ func (h *Handler) setMCPServerActive(c fiber.Ctx, active bool) error {
 	if permErr := h.checkMCPServerScopePermission(c, server, ki); permErr != nil {
 		return handled(permErr)
 	}
+	audit.SetOrg(c, strPtrValue(server.OrgID))
 	if server.IsPersonal() {
 		audit.MarkPersonal(c, server.ID)
 	}

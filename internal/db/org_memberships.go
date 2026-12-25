@@ -171,11 +171,19 @@ func (d *DB) ListOrgMemberships(ctx context.Context, orgID string, cursor string
 // is returned unchanged without issuing an UPDATE.
 // It returns ErrNotFound if the record does not exist.
 func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOrgMembershipParams) (*OrgMembership, error) {
+	m, _, err := d.ChangeOrgMembership(ctx, id, params)
+	return m, err
+}
+
+// ChangeOrgMembership is UpdateOrgMembership and also reports whether the role
+// has another value than before.
+func (d *DB) ChangeOrgMembership(ctx context.Context, id string, params UpdateOrgMembershipParams) (*OrgMembership, bool, error) {
 	if params.Role == nil && params.DailyTokenLimit == nil && params.MonthlyTokenLimit == nil &&
 		params.RequestsPerMinute == nil && params.RequestsPerDay == nil &&
 		params.DailyCostLimit == nil && params.MonthlyCostLimit == nil &&
 		params.TokensPerMinute == nil {
-		return d.GetOrgMembership(ctx, id)
+		m, err := d.GetOrgMembership(ctx, id)
+		return m, false, err
 	}
 
 	p := d.dialect.Placeholder
@@ -231,8 +239,22 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 	selectQuery := "SELECT " + orgMembershipSelectColumns +
 		" FROM org_memberships WHERE id = " + p(1)
 
+	roleQuery := "SELECT role FROM org_memberships WHERE id = " + d.dialect.Placeholder(1)
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		// The lock the update takes, so that the role read is the one it replaces.
+		roleQuery += " FOR NO KEY UPDATE"
+	}
+
 	var m *OrgMembership
+	var roleChanged bool
 	err := d.WithTx(ctx, func(q Querier) error {
+		if params.Role != nil {
+			var before string
+			if err := q.QueryRowContext(ctx, roleQuery, id).Scan(&before); err != nil {
+				return translateError(err)
+			}
+			roleChanged = before != *params.Role
+		}
 		result, execErr := q.ExecContext(ctx, updateQuery, args...)
 		if execErr != nil {
 			return translateError(execErr)
@@ -252,9 +274,9 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 		return scanErr
 	})
 	if err != nil {
-		return nil, fmt.Errorf("UpdateOrgMembership %s: %w", id, err)
+		return nil, false, fmt.Errorf("UpdateOrgMembership %s: %w", id, err)
 	}
-	return m, nil
+	return m, roleChanged, nil
 }
 
 // DeleteOrgMembership permanently removes an org membership by its ID, together
@@ -271,13 +293,15 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 // transaction is rolled back and the removal starts over, up to
 // orgMembershipRemovalAttempts times, after which it returns
 // ErrMembershipChanged.
+// It returns ErrSoleOrgOfSystemAdmin when the membership is the only one of a
+// system admin in an organization that is not deleted.
 func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MCPServer, error) {
 	var revoked []string
 	var servers []MCPServer
 	var err error
 	for range orgMembershipRemovalAttempts {
 		revoked, servers, err = d.deleteOrgMembership(ctx, id)
-		if !errors.Is(err, ErrMembershipChanged) {
+		if !errors.Is(err, ErrMembershipChanged) && !errors.Is(err, ErrSystemAdminsChanged) {
 			break
 		}
 	}
@@ -313,13 +337,14 @@ func (d *DB) deleteOrgMembership(ctx context.Context, id string) ([]string, []MC
 				return err
 			}
 		}
-		lockUser := "SELECT 1 FROM users WHERE id = " + p(1)
-		if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
-			lockUser += " FOR SHARE"
+		isAdmin, err := d.lockIfSystemAdmin(ctx, q, userID, "FOR SHARE")
+		if err != nil {
+			return err
 		}
-		var one int
-		if err := q.QueryRowContext(ctx, lockUser, userID).Scan(&one); err != nil {
-			return translateError(err)
+		if isAdmin {
+			if err := d.guardSystemAdminOrgs(ctx, q, orgID, userID); err != nil {
+				return err
+			}
 		}
 
 		result, err := q.ExecContext(ctx, "DELETE FROM org_memberships WHERE id = "+p(1), id)

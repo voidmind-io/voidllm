@@ -76,13 +76,15 @@ func TestBusyIsNoFailure(t *testing.T) {
 		t.Error("a transport failure did not wake the probe")
 	}
 
-	s := &Supervisor{suspectCh: make(chan struct{}, 1)}
-	s.reportFailure(nil, busy)
-	if len(s.suspectCh) != 0 {
+	s := &Supervisor{}
+	managed := &instance{client: b.client, sha: testSHA, suspect: make(chan struct{}, 1)}
+	s.cur.Store(managed)
+	s.reportFailure(b.client, busy)
+	if len(managed.suspect) != 0 {
 		t.Error("a busy answer woke the probe of a managed helper")
 	}
-	s.reportFailure(nil, errTransport)
-	if len(s.suspectCh) != 1 {
+	s.reportFailure(b.client, errTransport)
+	if len(managed.suspect) != 1 {
 		t.Error("a transport failure did not wake the probe of a managed helper")
 	}
 }

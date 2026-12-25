@@ -52,6 +52,7 @@ func TestSupervisor_DeviceArgsAndEnvironment(t *testing.T) {
 	t.Setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 	t.Setenv("CUDA_CACHE_PATH", "/data/cuda-cache")
 	t.Setenv("VOIDLLM_DEVICE_TEST_SECRET", "not for the helper")
+	t.Setenv(stuckTimeoutEnv, "")
 
 	for _, device := range []string{"", "cpu"} {
 		s := deviceSupervisor("x", device, 0)

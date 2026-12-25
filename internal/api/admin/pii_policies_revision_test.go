@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -26,7 +25,7 @@ func (f *piiFixture) callIfMatch(t *testing.T, method, path, token string, body 
 	for _, v := range values {
 		req.Header.Add("If-Match", v)
 	}
-	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

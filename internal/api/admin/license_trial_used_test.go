@@ -68,7 +68,7 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 		admin.RegisterRoutes(app, h, keys, testHMACSecret, nil)
 		req := httptest.NewRequest("GET", "/api/v1/license", nil)
 		req.Header.Set("Authorization", "Bearer "+addTestKey(t, keys, auth.RoleMember, "org-trial"))
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 		if err != nil {
 			t.Fatalf("app.Test: %v", err)
 		}
@@ -177,7 +177,7 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 			req := httptest.NewRequest("PUT", "/api/v1/settings/license", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer "+addTestKey(t, keys, auth.RoleSystemAdmin, ""))
-			resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 			if err != nil {
 				t.Fatalf("app.Test: %v", err)
 			}
@@ -218,7 +218,7 @@ func TestGetLicense_RedisNoLongerIncluded(t *testing.T) {
 	admin.RegisterRoutes(app, h, keys, testHMACSecret, nil)
 	req := httptest.NewRequest("GET", "/api/v1/license", nil)
 	req.Header.Set("Authorization", "Bearer "+addTestKey(t, keys, auth.RoleSystemAdmin, ""))
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

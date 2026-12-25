@@ -21,8 +21,13 @@ import (
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
-// testTimeout is the per-request timeout used in all app.Test calls.
-const testTimeout = 5 * time.Second
+// testTimeout is the per-request timeout of app.Test calls. Zero means no limit:
+// under -race on a busy machine a request can take longer than any fixed one.
+const testTimeout time.Duration = 0
+
+// sseReadTimeout ends an app.Test call on a GET SSE stream, which does not end
+// by itself. The response holds what the stream has written until then.
+const sseReadTimeout = 5 * time.Second
 
 // testHMACSecret is the HMAC secret used for all test key hashing.
 var testHMACSecret = []byte("test-hmac-secret-for-admin-api-tests")

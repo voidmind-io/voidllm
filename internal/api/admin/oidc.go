@@ -105,7 +105,7 @@ func (h *Handler) OIDCLogin(c fiber.Ctx) error {
 // @Tags         auth
 // @Param        code   query  string  true  "Authorization code"
 // @Param        state  query  string  true  "CSRF state token"
-// @Success      302
+// @Success      303
 // @Router       /auth/oidc/callback [get]
 func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 	ctx := c.Context()
@@ -207,13 +207,20 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 			orgID = orgs[0].ID
 		}
 
+		role := h.SSOConfig.DefaultRole
+		if role == "" {
+			role = "member"
+		}
+
+		// Account and membership in one transaction, which refuses an
+		// organization deleted meanwhile.
 		externalID := claims.Subject
-		newUser, createErr := h.DB.CreateUser(ctx, db.CreateUserParams{
+		newUser, createErr := h.DB.CreateUserWithMembership(ctx, db.CreateUserParams{
 			Email:        claims.Email,
 			DisplayName:  claims.Name,
 			AuthProvider: "oidc",
 			ExternalID:   &externalID,
-		})
+		}, orgID, role)
 		if createErr != nil {
 			if errors.Is(createErr, db.ErrReservedValue) {
 				// The IdP-supplied email contains the reserved soft-delete
@@ -225,30 +232,6 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 				return c.Redirect().To("/login?error=invalid_email")
 			}
 			h.Log.ErrorContext(ctx, "oidc callback: create user", slog.String("error", createErr.Error()))
-			return c.Redirect().To("/login?error=provision_failed")
-		}
-
-		role := h.SSOConfig.DefaultRole
-		if role == "" {
-			role = "member"
-		}
-
-		_, memberErr := h.DB.CreateOrgMembership(ctx, db.CreateOrgMembershipParams{
-			OrgID:  orgID,
-			UserID: newUser.ID,
-			Role:   role,
-		})
-		if memberErr != nil {
-			// Compensate: delete the orphan user so the DB stays consistent.
-			if _, _, delErr := h.DB.DeleteUserAndCleanup(ctx, newUser.ID); delErr != nil {
-				h.Log.ErrorContext(ctx, "oidc callback: delete orphan user after membership failure",
-					slog.String("user_id", newUser.ID),
-					slog.String("error", delErr.Error()),
-				)
-			}
-			h.Log.ErrorContext(ctx, "oidc callback: create org membership, rolled back user creation",
-				slog.String("error", memberErr.Error()),
-			)
 			return c.Redirect().To("/login?error=provision_failed")
 		}
 
@@ -321,12 +304,11 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 		return c.Redirect().To("/login?error=auth_failed")
 	}
 
-	// Step 10: Revoke existing sessions.
-	if revoked, err := h.DB.RevokeUserSessions(ctx, user.ID); err != nil {
-		h.Log.ErrorContext(ctx, "oidc callback: revoke old sessions", slog.String("error", err.Error()))
-		// Non-fatal: proceed even if cleanup fails.
-	} else {
-		h.evictRevokedSessions(ctx, revoked)
+	// Step 10: A system admin without an organization resolves without one and
+	// cannot have a session.
+	if sessionOrgID == "" {
+		h.Log.WarnContext(ctx, "oidc callback: user has no organization", slog.String("user_id", user.ID))
+		return c.Redirect().To("/login?error=auth_failed")
 	}
 
 	// Step 11: Generate a new session key valid for 24 hours.
@@ -341,7 +323,8 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 	expiresAt := time.Now().UTC().Add(24 * time.Hour)
 	expiresAtStr := db.FormatTimestamp(expiresAt)
 
-	apiKey, err := h.DB.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+	// The new session replaces the previous ones; a refused sign-in leaves them.
+	apiKey, revoked, err := h.DB.CreateSession(ctx, db.CreateAPIKeyParams{
 		KeyHash:   keyHash,
 		KeyHint:   keyHint,
 		KeyType:   keygen.KeyTypeSession,
@@ -350,11 +333,12 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 		UserID:    &user.ID,
 		ExpiresAt: &expiresAtStr,
 		CreatedBy: user.ID,
-	})
+	}, "")
 	if err != nil {
-		h.Log.ErrorContext(ctx, "oidc callback: create api key", slog.String("error", err.Error()))
+		h.Log.ErrorContext(ctx, "oidc callback: create session", slog.String("error", err.Error()))
 		return c.Redirect().To("/login?error=auth_failed")
 	}
+	h.evictRevokedSessions(ctx, revoked)
 
 	// Populate the cache from a fresh read of the session key with its full
 	// org, team, and per-user membership limits resolved via JOIN, so the

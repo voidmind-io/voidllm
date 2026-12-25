@@ -75,9 +75,10 @@ func newMockIdP(t *testing.T, nonce string) *httptest.Server {
 	return srv
 }
 
-func TestOIDCCallback_SetsExpiresAtCookie(t *testing.T) {
-	t.Parallel()
-
+// newSSOApp returns an app with single sign-on against a mock identity provider
+// for the database named name, and a function that completes one sign-in.
+func newSSOApp(t *testing.T, name string) (*db.DB, *cache.Cache[string, auth.KeyInfo], func() *http.Response) {
+	t.Helper()
 	const (
 		state = "state-123"
 		nonce = "nonce-456"
@@ -86,7 +87,7 @@ func TestOIDCCallback_SetsExpiresAtCookie(t *testing.T) {
 
 	ctx := context.Background()
 	database, err := db.Open(ctx, config.DatabaseConfig{
-		Driver: "sqlite", DSN: "file:TestOIDC_ExpiresCookie?mode=memory&cache=private",
+		Driver: "sqlite", DSN: "file:" + name + "?mode=memory&cache=private",
 		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
 	})
 	if err != nil {
@@ -128,6 +129,13 @@ func TestOIDCCallback_SetsExpiresAtCookie(t *testing.T) {
 		}
 		return r
 	}
+	return database, keyCache, callback
+}
+
+func TestOIDCCallback_SetsExpiresAtCookie(t *testing.T) {
+	t.Parallel()
+
+	_, keyCache, callback := newSSOApp(t, "TestOIDC_ExpiresCookie")
 
 	first := callback()
 	first.Body.Close()

@@ -56,7 +56,7 @@ func TestSetLicense_PublishesWithoutKey(t *testing.T) {
 		strings.NewReader(`{"key":"`+key+`"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+addTestKey(t, keyCache, auth.RoleSystemAdmin, "org"))
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 4 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

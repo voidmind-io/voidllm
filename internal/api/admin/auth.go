@@ -207,14 +207,6 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "invalid email or password")
 	}
 
-	// Revoke previous session keys for this user so only one session exists.
-	if revoked, err := h.DB.RevokeUserSessions(ctx, userID); err != nil {
-		h.Log.ErrorContext(ctx, "login: revoke old sessions", slog.String("error", err.Error()))
-		// Non-fatal: proceed with login even if cleanup fails.
-	} else {
-		h.evictRevokedSessions(ctx, revoked)
-	}
-
 	key, err := keygen.Generate(keygen.KeyTypeSession)
 	if err != nil {
 		h.Log.ErrorContext(ctx, "login: generate session key", slog.String("error", err.Error()))
@@ -226,7 +218,9 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	expiresAt := time.Now().UTC().Add(24 * time.Hour)
 	expiresAtStr := db.FormatTimestamp(expiresAt)
 
-	apiKey, err := h.DB.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+	// The session is stored only while the verified password is still the
+	// stored one, and it replaces the previous sessions of the user.
+	apiKey, revoked, err := h.DB.CreateSession(ctx, db.CreateAPIKeyParams{
 		KeyHash:   keyHash,
 		KeyHint:   keyHint,
 		KeyType:   keygen.KeyTypeSession,
@@ -235,16 +229,18 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		UserID:    &userID,
 		ExpiresAt: &expiresAtStr,
 		CreatedBy: userID,
-	})
+	}, hash)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			// The user was deleted after the password check; no session was created.
+			// The user, the organization or the password changed after the
+			// check; no session was created.
 			h.auditLoginFailed(c, req.Email, fiber.StatusUnauthorized)
 			return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "invalid email or password")
 		}
 		h.Log.ErrorContext(ctx, "login: create api key", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "authentication failed")
 	}
+	h.evictRevokedSessions(ctx, revoked)
 
 	// Populate the cache from a fresh read of the session key with its full
 	// org, team, and per-user membership limits resolved via JOIN, so the
@@ -532,10 +528,10 @@ func (h *Handler) ChangeOwnPassword(c fiber.Ctx) error {
 	// Update the password hash and revoke all other sessions atomically.
 	// If either operation fails the transaction rolls back, leaving the DB
 	// consistent: neither the password nor the session list is partially updated.
-	revoked, err := h.DB.ChangePasswordAndRevokeOtherSessions(ctx, keyInfo.UserID, newHashStr, keyInfo.ID)
+	revoked, err := h.DB.ChangePasswordAndRevokeOtherSessions(ctx, keyInfo.UserID, currentHash, newHashStr, keyInfo.ID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "user not found")
+			return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "the account changed, sign in again")
 		}
 		h.Log.ErrorContext(ctx, "change own password: update password and revoke sessions", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update password")
@@ -548,7 +544,6 @@ func (h *Handler) ChangeOwnPassword(c fiber.Ctx) error {
 	if h.AuditLogger != nil {
 		h.AuditLogger.Log(audit.Event{
 			Timestamp:    time.Now().UTC(),
-			OrgID:        keyInfo.OrgID,
 			ActorID:      keyInfo.UserID,
 			ActorType:    "user",
 			ActorKeyID:   keyInfo.ID,

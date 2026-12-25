@@ -20,6 +20,7 @@ import (
 
 	"github.com/fastschema/qjs"
 
+	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 )
 
@@ -648,34 +649,78 @@ func settledRSS(t *testing.T) uint64 {
 	return rssBytes(t)
 }
 
+// expiringContext is a context whose deadline passes when the test says so, so
+// that a run can be ended by a deadline at a chosen point of the script
+// instead of after a duration that depends on the machine.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // TestRuntimePool_MemoryIsReturnedAfterRuns runs scripts that touch real
 // memory and checks that the resident size does not keep growing, whether the
 // runs end cleanly, by the time limit or by a runtime failure. Retaining every
-// runtime would add tens of megabytes per run.
+// runtime would add more than 20 MB per run.
 func TestRuntimePool_MemoryIsReturnedAfterRuns(t *testing.T) {
-	const touch = "const a = []; for (let i = 0; i < 150000; i++) a.push({i: i, s: 'x' + i}); "
-	exec, _ := newLimitedExecutor(t, 2, 300*time.Millisecond)
+	const touch = "const a = new Uint8Array(20 << 20).fill(1); "
+	// The pool's limit is far out of reach: creating a runtime counts against
+	// it, and no run here may end because the machine is slow.
+	exec, _ := newLimitedExecutor(t, 2, time.Minute)
+
+	run := func(code string) *mcp.ExecuteResult {
+		t.Helper()
+		ctx := expiringContext{Context: context.Background(), done: make(chan struct{})}
+		// The tool call, where a script makes one, lets the deadline pass.
+		res, err := exec.Execute(ctx, mcp.ExecuteParams{
+			Code:        code,
+			ServerTools: map[string][]mcp.Tool{"s": {{Name: "t"}}},
+			CallTool: func(context.Context, string, string, jsonx.RawMessage) (jsonx.RawMessage, error) {
+				close(ctx.done)
+				return jsonx.RawMessage(`{}`), nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Execute(%q): %v", code, err)
+		}
+		return res
+	}
+
 	for i := 0; i < 5; i++ {
-		runCode(t, exec, touch+"return 1")
+		run(touch + "return 1")
 	}
 	cases := []struct {
-		name string
-		code string
-		runs int
+		name      string
+		code      string
+		wantError string
+		wantKind  mcp.ErrorKind
 	}{
-		{"clean", touch + "return 1", 30},
-		{"time limit", touch + "while (true) {}", 10},
-		{"runtime failure", touch + "function f() { return f() + 1 } f()", 10},
+		{"clean", touch + "return 1", "", mcp.ErrorKindNone},
+		{"time limit", touch + "await tools.s.t({}); while (true) {}", "execution time limit exceeded", mcp.ErrorKindTimeout},
+		{"runtime failure", touch + "function f() { return f() + 1 } f()", wantStackOverflow, mcp.ErrorKindNone},
 	}
+	const runs = 5
 	for _, c := range cases {
 		before := settledRSS(t)
-		for i := 0; i < c.runs; i++ {
-			runCode(t, exec, c.code)
+		for i := 0; i < runs; i++ {
+			if res := run(c.code); res.Error != c.wantError || res.ErrorKind != c.wantKind {
+				t.Fatalf("%s: error=%q kind=%q, want %q %q", c.name, res.Error, res.ErrorKind, c.wantError, c.wantKind)
+			}
 		}
 		grown := int64(settledRSS(t)) - int64(before)
-		t.Logf("%s: %d runs grew resident memory by %d MB", c.name, c.runs, grown>>20)
-		if grown > 120<<20 {
-			t.Errorf("%s: resident memory grew by %d MB over %d runs", c.name, grown>>20, c.runs)
+		t.Logf("%s: %d runs grew resident memory by %d MB", c.name, runs, grown>>20)
+		if grown > 100<<20 {
+			t.Errorf("%s: resident memory grew by %d MB over %d runs", c.name, grown>>20, runs)
 		}
 	}
 }

@@ -383,7 +383,13 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 		return fail(CodeInternal)
 	}
 	s.forget(server.ID, st.UserID)
-	s.emit(Event{Kind: EventConnect, ServerID: server.ID, UserID: st.UserID, OrgID: st.OrgID})
+	// The event belongs to the organization of the server, not to the one the
+	// sign-in was started from.
+	var serverOrg string
+	if server.OrgID != nil {
+		serverOrg = *server.OrgID
+	}
+	s.emit(Event{Kind: EventConnect, ServerID: server.ID, UserID: st.UserID, OrgID: serverOrg})
 	return done
 }
 

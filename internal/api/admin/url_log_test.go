@@ -78,7 +78,7 @@ func TestTestConnection_LogsOnlySchemeAndHost(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer "+key)
 
-			resp, err := app.Test(req, fiber.TestConfig{Timeout: 15 * testTimeout})
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 			if err != nil {
 				t.Fatalf("app.Test: %v", err)
 			}
