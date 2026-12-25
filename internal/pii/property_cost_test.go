@@ -43,6 +43,12 @@ var costShapes = []struct {
 	{"sparse escapes", func(n int) string { return repeated(strings.Repeat("wort ", 200)+`\u00fc `, n) }},
 	{"digits and at signs", func(n int) string { return repeated(`0171 0171@@..\n`, n) }},
 	{"cue words", func(n int) string { return repeated(`PLZ IBAN Karte SVNR 12345\n`, n) }},
+	{"one long local part", func(n int) string { return repeated("a\u00e4", n) + "@rpsf.de" }},
+	{"one long domain of dots", func(n int) string { return "a@" + repeated("bb.\u00e4\u00e4.", n) }},
+	{"many at signs", func(n int) string { return repeated("\u00e4@", n) }},
+	{"chained addresses", func(n int) string { return repeated("a@bb.de", n) }},
+	{"a long word and many full stops", func(n int) string { return repeated("\u00e4", n/2) + repeated(".", n/2) }},
+	{"long runs between at signs", func(n int) string { return repeated(strings.Repeat("\u00e4", 500)+"@"+strings.Repeat(".", 500), n) }},
 }
 
 func costEngine(t *testing.T) *pii.Engine {
@@ -121,7 +127,8 @@ func scanGrowth(t *testing.T, first, last int) {
 func TestScan_CostGrowthText(t *testing.T)         { scanGrowth(t, 0, 3) }
 func TestScan_CostGrowthPathological(t *testing.T) { scanGrowth(t, 3, 10) }
 func TestScan_CostGrowthDense(t *testing.T)        { scanGrowth(t, 10, 13) }
-func TestScan_CostGrowthNumbers(t *testing.T)      { scanGrowth(t, 13, len(costShapes)) }
+func TestScan_CostGrowthNumbers(t *testing.T)      { scanGrowth(t, 13, 15) }
+func TestScan_CostGrowthAddresses(t *testing.T)    { scanGrowth(t, 15, len(costShapes)) }
 
 func TestRestore_CostGrowthChat(t *testing.T)     { restoreGrowth(t, 0, 3) }
 func TestRestore_CostGrowthMessages(t *testing.T) { restoreGrowth(t, 3, 5) }

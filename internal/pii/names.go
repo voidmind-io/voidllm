@@ -3,7 +3,6 @@ package pii
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -172,8 +171,16 @@ var cuePhrases = []cuePhrase{
 	{words: []string{"cheers"}, kind: cueWeak, newline: true},
 }
 
-// emailRe matches an email address.
-var emailRe = regexp.MustCompile(emailExpr)
+// cuesByFirstWord holds cuePhrases under their first word, each list in the
+// order of cuePhrases, so that a word is compared only with the cues it can
+// open.
+var cuesByFirstWord = func() map[string][]cuePhrase {
+	out := make(map[string][]cuePhrase)
+	for _, cue := range cuePhrases {
+		out[cue.words[0]] = append(out[cue.words[0]], cue)
+	}
+	return out
+}()
 
 // genericLocalParts are email local part words that carry no person name.
 var genericLocalParts = map[string]struct{}{
@@ -239,6 +246,9 @@ type nameState struct {
 	// mapped to whether they may collide with ordinary words.
 	seeds map[string]bool
 	// emails are the byte ranges of email addresses, which are never scanned.
+	// They are the ASCII addresses only, see asciiEmailRe: the rest of a longer
+	// address is covered by its own finding, and reading it as text as well
+	// keeps the names that begin there or lead into it.
 	emails []window
 }
 
@@ -378,16 +388,34 @@ func (d *NameDetector) findChunk(text string, learned map[string]bool) []Span {
 }
 
 // scanEmails records email address ranges and seeds name words from local
-// parts like "jens.schwarzkopf@".
+// parts like "jens.schwarzkopf@", both of each address as a whole and of the
+// ASCII addresses in it.
 func (st *nameState) scanEmails() {
-	if strings.IndexByte(st.text, '@') < 0 {
-		return
+	all := findEmails(st.text)
+	for i := 0; i < len(all); {
+		// Addresses that touch are read as one stretch, as a single search
+		// over the text would.
+		first, start, end := all[i], all[i].start, all[i].end
+		st.seedAddress(first)
+		for i++; i < len(all) && all[i].start == end; i++ {
+			end = all[i].end
+			st.seedAddress(all[i])
+		}
+		from := len(st.emails)
+		st.emails = asciiAddresses(st.emails, st.text, start, end)
+		for _, w := range st.emails[from:] {
+			// The same range as the address itself teaches nothing new.
+			if w != first {
+				st.seedAddress(w)
+			}
+		}
 	}
-	for _, loc := range emailRe.FindAllStringIndex(st.text, -1) {
-		st.emails = append(st.emails, window{loc[0], loc[1]})
-		local, _, _ := strings.Cut(st.text[loc[0]:loc[1]], "@")
-		st.seedEmailLocal(local)
-	}
+}
+
+// seedAddress seeds name words from the local part of the address at w.
+func (st *nameState) seedAddress(w window) {
+	local, _, _ := strings.Cut(st.text[w.start:w.end], "@")
+	st.seedEmailLocal(local)
 }
 
 // seedEmailLocal splits a local part into words and, when one of them is a
@@ -791,10 +819,7 @@ func (st *nameState) attached(i int) bool {
 // applyCues finds cue phrases followed by a name.
 func (st *nameState) applyCues() {
 	for i := 0; i < len(st.toks); i++ {
-		for _, cue := range cuePhrases {
-			if st.low[i] != cue.words[0] {
-				continue
-			}
+		for _, cue := range cuesByFirstWord[st.low[i]] {
 			last, ok := st.matchCue(i, cue)
 			if !ok {
 				continue

@@ -28,8 +28,8 @@ const (
 	// scanToken matches maximal ASCII word tokens of exactly runMin
 	// characters that satisfy shape, the equivalent of \b<shape>\b.
 	scanToken
-	// scanAtWindows runs the expression on windows around '@' bytes.
-	scanAtWindows
+	// scanEmail reports the email addresses of the text, see findEmails.
+	scanEmail
 	// scanAnchored runs an expression that starts with ^ at every position
 	// that holds a '0', '+' or '(' and is not preceded by a word byte.
 	scanAnchored
@@ -37,8 +37,8 @@ const (
 
 // specPattern is the uncompiled description of one pattern of a recognizer.
 type specPattern struct {
-	// expr is the regular expression. It is empty for scanDigitRun and
-	// scanToken.
+	// expr is the regular expression. It is empty for scanDigitRun,
+	// scanToken and scanEmail.
 	expr  string
 	score float64
 	// guard, when non-nil, vets a match using the surrounding text. It
@@ -156,9 +156,9 @@ func (g *scanGroup) scan(text string, sc *scanState, emit func(start, end int) i
 				resume = emit(t.start, t.start+g.prefixLen)
 			}
 		}
-	case scanAtWindows:
-		for _, w := range sc.atWindows() {
-			g.regexEach(text, w.start, w.end, emit)
+	case scanEmail:
+		for _, w := range findEmails(text) {
+			emit(w.start, w.end)
 		}
 	case scanAnchored:
 		cursor := 0
@@ -219,14 +219,6 @@ const windowPad = 48
 // so that word boundary assertions at the edge behave as on the full text.
 const windowSnap = 24
 
-// emailPadBefore and emailPadAfter size the window around an '@' byte: RFC
-// 5321 limits a local part to 64 bytes and a domain to 255, plus the bytes
-// the window edge may snap outward.
-const (
-	emailPadBefore = 80
-	emailPadAfter  = 270
-)
-
 // scanState holds the per-text structures that several groups share. It lives
 // for one Find call only.
 type scanState struct {
@@ -237,8 +229,6 @@ type scanState struct {
 	digitsOK bool
 	toks     []window
 	toksOK   bool
-	ats      []window
-	atsOK    bool
 }
 
 func newScanState(text string) *scanState {
@@ -273,25 +263,6 @@ func (s *scanState) digitWindows(minRun int) []window {
 	s.runKinds = append(s.runKinds, minRun)
 	s.runWins = append(s.runWins, out)
 	return out
-}
-
-// atWindows returns merged windows around every '@' byte.
-func (s *scanState) atWindows() []window {
-	if s.atsOK {
-		return s.ats
-	}
-	s.atsOK = true
-	text := s.text
-	for off := 0; off < len(text); {
-		i := strings.IndexByte(text[off:], '@')
-		if i < 0 {
-			break
-		}
-		pos := off + i
-		s.ats = mergeWindow(s.ats, window{start: snapLeft(text, pos-emailPadBefore), end: snapRight(text, pos+emailPadAfter)})
-		off = pos + 1
-	}
-	return s.ats
 }
 
 // mergeWindow appends w to out, merging it into the last window when they
