@@ -311,6 +311,10 @@ func endedTrial(ctx context.Context, db SettingsReadWriter, stored, instanceID s
 	if claims.Issuer != issuer || !claims.Trial || claims.ExpiresAt == nil {
 		return false, nil
 	}
+	// Without the instance ID nothing tells whose a bound trial is.
+	if claims.InstanceID != "" && instanceID == "" {
+		return false, nil
+	}
 	trial := &enterpriseLicense{id: claims.ID, trial: true, expiresAt: claims.ExpiresAt.Time}
 	if now.Before(trial.expiresAt) {
 		err := CheckTrialNotEnded(ctx, db, trial)

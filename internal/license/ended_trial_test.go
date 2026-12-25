@@ -15,6 +15,7 @@ func TestReplaceEndedTrial(t *testing.T) {
 	paid := sign("paid", 48*time.Hour)
 	otherPaid := sign("other", 72*time.Hour)
 	shortPaid := sign("short", time.Hour)
+	longPaid := sign("long", 2*365*24*time.Hour)
 
 	const recorded = `["trial"]`
 	tests := []struct {
@@ -28,6 +29,7 @@ func TestReplaceEndedTrial(t *testing.T) {
 		wantStored         string
 		wantEnded          string
 		wantErr            bool
+		noInstanceID       bool
 	}{
 		{name: "end passed", stored: trial, configured: paid, later: 2 * time.Hour, wantStored: paid, wantEnded: recorded},
 		{name: "ran out", stored: ranOutTrial, configured: paid, wantStored: paid, wantEnded: recorded},
@@ -35,7 +37,7 @@ func TestReplaceEndedTrial(t *testing.T) {
 			wantStored: paid, wantEnded: recorded},
 		{name: "running", stored: trial, configured: paid, wantStored: trial},
 		{name: "a paid license that ran out", stored: shortPaid, configured: paid, later: 2 * time.Hour, wantStored: shortPaid},
-		{name: "a paid license with the clock a year ahead", stored: otherPaid, configured: paid,
+		{name: "a paid license with the clock a year ahead", stored: otherPaid, configured: longPaid,
 			later: 365 * 24 * time.Hour, wantStored: otherPaid},
 		{name: "configured is a trial", stored: ranOutTrial, configured: trial, wantStored: ranOutTrial},
 		{name: "configured ran out", stored: ranOutTrial, configured: shortPaid, later: 2 * time.Hour, wantStored: ranOutTrial},
@@ -43,6 +45,8 @@ func TestReplaceEndedTrial(t *testing.T) {
 		{name: "not signed by the license server", stored: foreignTrial, configured: paid,
 			later: 2 * time.Hour, wantStored: foreignTrial},
 		{name: "trial of another instance", stored: boundTrial, configured: paid, later: 2 * time.Hour, wantStored: paid},
+		{name: "bound trial and unknown instance", stored: boundTrial, configured: paid, later: 2 * time.Hour,
+			noInstanceID: true, wantStored: boundTrial},
 		{name: "a later issue is in force", stored: trial, configured: paid, later: 2 * time.Hour,
 			active: &enterpriseLicense{id: "trial", trial: true, expiresAt: time.Now().Add(72 * time.Hour)}, wantStored: trial},
 		{name: "the same issue is in force", stored: trial, configured: paid, later: 2 * time.Hour,
@@ -64,7 +68,11 @@ func TestReplaceEndedTrial(t *testing.T) {
 				fakeSettings: newFakeSettings(), readErr: tt.readErr, writeErr: tt.writeErr}}
 			db.m[licenseSetting] = tt.stored
 			db.m[endedTrialsSetting] = tt.ended
-			err := ReplaceEndedTrial(context.Background(), db, tt.configured, "i", tt.active, time.Now().Add(tt.later))
+			instanceID := "i"
+			if tt.noInstanceID {
+				instanceID = ""
+			}
+			err := ReplaceEndedTrial(context.Background(), db, tt.configured, instanceID, tt.active, time.Now().Add(tt.later))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("error = %v", err)
 			}
