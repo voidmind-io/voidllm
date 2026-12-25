@@ -131,20 +131,60 @@ func classifyTexts(name string, files []textFile) (string, error) {
 	return strings.Join(slices.Compact(licenses), " AND "), nil
 }
 
-// checkDeclared checks the license expression an npm package declares. It
-// understands alternatives (OR) of conjunctions (AND), optionally in one pair
-// of parentheses; anything else is not allowed.
-func checkDeclared(name, expression string) error {
-	inner := strings.TrimSuffix(strings.TrimPrefix(expression, "("), ")")
-	if !strings.ContainsAny(inner, "()") {
-		for alternative := range strings.SplitSeq(inner, " OR ") {
-			ids := strings.Split(alternative, " AND ")
-			if !slices.ContainsFunc(ids, func(id string) bool { return !permitted(name, id) }) {
-				return nil
+// declaredLicenses splits the license expression an npm package declares into
+// its alternatives (OR), each a list of licenses (AND). The expression may be
+// in one pair of parentheses; other parentheses, empty parts and other
+// operators are errors.
+func declaredLicenses(expression string) ([][]string, error) {
+	inner := expression
+	if len(inner) > 1 && inner[0] == '(' && inner[len(inner)-1] == ')' {
+		inner = inner[1 : len(inner)-1]
+	}
+	var alternatives [][]string
+	for alternative := range strings.SplitSeq(inner, " OR ") {
+		ids := strings.Split(alternative, " AND ")
+		for _, id := range ids {
+			if id == "" || strings.ContainsAny(id, "() \t") {
+				return nil, fmt.Errorf("license expression %q: %w", expression, errNotAllowed)
 			}
+		}
+		alternatives = append(alternatives, ids)
+	}
+	return alternatives, nil
+}
+
+// checkDeclared checks that one alternative of the declared license expression
+// consists of allowed licenses only.
+func checkDeclared(name, expression string) error {
+	alternatives, err := declaredLicenses(expression)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	for _, ids := range alternatives {
+		if !slices.ContainsFunc(ids, func(id string) bool { return !permitted(name, id) }) {
+			return nil
 		}
 	}
 	return fmt.Errorf("%s: declared license %q: %w", name, expression, errNotAllowed)
+}
+
+// checkRecognized checks that at least one license file of a package has the
+// wording of a license the package declares.
+func checkRecognized(name, expression string, files []textFile) error {
+	alternatives, err := declaredLicenses(expression)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	declared := slices.Concat(alternatives...)
+	for _, f := range files {
+		if isNotice(f.Name) {
+			continue
+		}
+		if slices.ContainsFunc(detect(f.Text), func(id string) bool { return slices.Contains(declared, id) }) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: no text is the declared license %q: %w", name, expression, errUnknownLicense)
 }
 
 // isNotice reports whether a file name is a NOTICE file.

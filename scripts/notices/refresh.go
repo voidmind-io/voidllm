@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,11 +35,57 @@ var cssBanner = regexp.MustCompile(`/\*! ([a-z.]+) v([0-9]+\.[0-9]+\.[0-9]+) \|`
 // size report of the bundle does not name them.
 var buildOnly = []string{"tachyons-sass", "webpack"}
 
+// supplements are the packages whose published archive has no license file,
+// with the file in extra/npm that holds the text for exactly that version.
+var supplements = map[string]string{
+	"format@0.2.2":           "format.txt",
+	"short-unique-id@5.3.2":  "short-unique-id.txt",
+	"toggle-selection@1.0.6": "toggle-selection.txt",
+}
+
+// withSupplement returns the package with the text from dir, when its archive
+// has no license file.
+func withSupplement(p swaggerBundled, dir string) (swaggerBundled, error) {
+	if slices.ContainsFunc(p.Files, func(f textFile) bool { return !isNotice(f.Name) }) {
+		return p, nil
+	}
+	file, ok := supplements[p.Name+"@"+p.Version]
+	if !ok {
+		return p, fmt.Errorf("%s@%s: %w: add the text from the upstream repository to extra/npm and to supplements in refresh.go",
+			p.Name, p.Version, errNoLicense)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, file))
+	if err != nil {
+		return p, fmt.Errorf("%s@%s: %w", p.Name, p.Version, err)
+	}
+	text, err := readText("LICENSE (from the upstream repository)", data)
+	if err != nil {
+		return p, fmt.Errorf("%s@%s: %s: %w", p.Name, p.Version, file, err)
+	}
+	p.Files = append(p.Files, text)
+	return p, nil
+}
+
+// bundleNames returns the package names in the size report of the bundle, one
+// "name: size" line each.
+func bundleNames(report string) ([]string, error) {
+	var names []string
+	for line := range strings.SplitSeq(report, "\n") {
+		if name, _, ok := strings.Cut(line, ": "); ok && name != "<self>" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil, errors.New("the size report of the bundle names no packages")
+	}
+	return names, nil
+}
+
 // refreshSwagger recreates the file with the license texts of the packages
 // inside the installed swagger-ui-dist. The package list comes from the size
 // report its build writes, the versions from the lockfile of the swagger-ui
 // release and the CSS banners, the texts from the npm registry. Texts that a
-// published package lacks are read from extra/npm/<name>.txt next to out.
+// published package lacks are read from extra/npm next to out, see supplements.
 func refreshSwagger(ctx context.Context, ui, out string) error {
 	if ui == "" {
 		return errors.New("-ui is required")
@@ -64,6 +109,10 @@ func refreshSwagger(ctx context.Context, ui, out string) error {
 	if err != nil {
 		return fmt.Errorf("read swagger-ui.css: %w", err)
 	}
+	reported, err := bundleNames(string(report))
+	if err != nil {
+		return err
+	}
 	data, err = download(ctx, fmt.Sprintf(swaggerLock, manifest.Version))
 	if err != nil {
 		return err
@@ -79,12 +128,7 @@ func refreshSwagger(ctx context.Context, ui, out string) error {
 	for _, m := range cssBanner.FindAllStringSubmatch(string(css), -1) {
 		wanted[m[1]] = map[string]bool{m[2]: true}
 	}
-	names := slices.Clone(buildOnly)
-	for line := range strings.SplitSeq(string(report), "\n") {
-		if name, _, ok := strings.Cut(line, ": "); ok && name != "<self>" {
-			names = append(names, name)
-		}
-	}
+	names := slices.Concat(buildOnly, reported)
 	for _, name := range names {
 		if wanted[name] != nil {
 			continue
@@ -112,13 +156,9 @@ func refreshSwagger(ctx context.Context, ui, out string) error {
 			if err != nil {
 				return fmt.Errorf("%s@%s: %w", name, version, err)
 			}
-			if !slices.ContainsFunc(p.Files, func(f textFile) bool { return !isNotice(f.Name) }) {
-				supplement, err := os.ReadFile(filepath.Join(filepath.Dir(out), "npm", path.Base(name)+".txt"))
-				if err != nil {
-					return fmt.Errorf("%s@%s: %w: add it from the upstream repository to extra/npm/%s.txt",
-						name, version, errNoLicense, path.Base(name))
-				}
-				p.Files = append(p.Files, textFile{Name: "LICENSE (from the upstream repository)", Text: normalize(string(supplement))})
+			p, err = withSupplement(p, filepath.Join(filepath.Dir(out), "npm"))
+			if err != nil {
+				return err
 			}
 			texts.Packages = append(texts.Packages, p)
 		}
@@ -213,7 +253,11 @@ func tarballLicenses(archive []byte) ([]textFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
-		files = append(files, textFile{Name: name, Text: normalize(string(data))})
+		file, err := readText(name, data)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, file)
 	}
 	slices.SortFunc(files, func(a, b textFile) int { return strings.Compare(a.Name, b.Name) })
 	return files, nil
@@ -231,15 +275,13 @@ func download(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get %s: %w", url, err)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxDownload))
-	if closeErr := response.Body.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get %s: %w", url, err)
-	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get %s: status %d", url, response.StatusCode)
+		err := fmt.Errorf("get %s: status %d", url, response.StatusCode)
+		return nil, errors.Join(err, response.Body.Close())
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxDownload))
+	if err = errors.Join(err, response.Body.Close()); err != nil {
+		return nil, fmt.Errorf("get %s: %w", url, err)
 	}
 	return data, nil
 }

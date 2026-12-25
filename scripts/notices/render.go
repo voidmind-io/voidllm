@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -25,21 +26,28 @@ func readAPK(file string) ([]apkPackage, error) {
 	}
 	var packages []apkPackage
 	var p apkPackage
+	// seen says that the current record has at least one line.
+	seen := false
 	finish := func() error {
-		if p.name == "" {
+		if !seen {
 			return nil
 		}
-		if p.version == "" || p.license == "" || p.origin == "" || p.commit == "" {
+		if p.name == "" {
+			return errors.New("apk record without a package name")
+		}
+		licensed := slices.ContainsFunc(strings.Fields(p.license), func(id string) bool { return id != "AND" && id != "OR" })
+		if p.version == "" || !licensed || p.origin == "" || p.commit == "" {
 			return fmt.Errorf("apk package %s: incomplete record", p.name)
 		}
 		packages = append(packages, p)
-		p = apkPackage{}
+		p, seen = apkPackage{}, false
 		return nil
 	}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(nil, 1<<20)
 	for err == nil && scanner.Scan() {
 		key, value, _ := strings.Cut(scanner.Text(), ":")
+		seen = seen || key != ""
 		switch key {
 		case "P":
 			p.name = value

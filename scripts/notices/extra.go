@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"fmt"
+	"io/fs"
 	"path"
 )
 
@@ -22,8 +23,9 @@ type fixed struct {
 	version       string
 	license       string
 	source        string
-	// dir is the directory below extra/ with the texts.
-	dir string
+	// dir is the directory below extra/ with the texts, files are their names.
+	dir   string
+	files []string
 }
 
 // qjs.wasm in github.com/fastschema/qjs is QuickJS-ng built with wasi-sdk 21,
@@ -34,23 +36,27 @@ var fixedList = []fixed{
 	{
 		module: "github.com/fastschema/qjs", moduleVersion: "v0.0.6",
 		name: "QuickJS-ng", version: "0.10.1", license: "MIT", dir: "quickjs-ng",
+		files:  []string{"LICENSE"},
 		source: "https://github.com/quickjs-ng/quickjs/tree/d01ca4491fb24ccfeccb4c7394e28a3b21fd5986",
 	},
 	{
 		module: "github.com/fastschema/qjs", moduleVersion: "v0.0.6",
 		name: "wasi-libc", version: "wasi-sdk 21", license: "MIT AND BSD-2-Clause AND CC0-1.0", dir: "wasi-libc",
+		files:  []string{"CC0-1.0.txt", "COPYRIGHT-musl", "LICENSE", "LICENSE-MIT", "LICENSE-cloudlibc", "NOTICE-dlmalloc"},
 		source: "https://github.com/WebAssembly/wasi-libc/tree/c5264e2bbe532994d06b039005f2af91bedcc1a6",
 	},
 	{
 		module: "github.com/fastschema/qjs", moduleVersion: "v0.0.6",
 		name: "LLVM compiler-rt builtins", version: "17.0.6", license: "Apache-2.0 WITH LLVM-exception", dir: "compiler-rt",
+		files:  []string{"LICENSE.TXT"},
 		source: "https://github.com/llvm/llvm-project/tree/6009708b4367171ccdbf4b5905cb6a803753fe18/compiler-rt",
 	},
 }
 
 // fixedComponents returns the fixed components of the compiled modules, given
-// as module path to version.
-func fixedComponents(versions map[string]string) ([]component, error) {
+// as module path to version, with their texts read from the extra directory of
+// fsys.
+func fixedComponents(fsys fs.FS, versions map[string]string) ([]component, error) {
 	var components []component
 	for _, f := range fixedList {
 		version, ok := versions[f.module]
@@ -61,18 +67,17 @@ func fixedComponents(versions map[string]string) ([]component, error) {
 			return nil, fmt.Errorf("%s is %s, but the texts in scripts/notices/extra/%s belong to %s: check them against the new version and update extra.go",
 				f.module, version, f.dir, f.moduleVersion)
 		}
-		dir := path.Join("extra", f.dir)
-		entries, err := extra.ReadDir(dir)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.name, err)
-		}
 		c := component{section: sectionOther, name: f.name, version: f.version, license: f.license, note: f.source}
-		for _, e := range entries {
-			data, err := extra.ReadFile(path.Join(dir, e.Name()))
+		for _, name := range f.files {
+			data, err := fs.ReadFile(fsys, path.Join("extra", f.dir, name))
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", f.name, err)
 			}
-			c.files = append(c.files, textFile{Name: e.Name(), Text: normalize(string(data))})
+			file, err := readText(name, data)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f.name, err)
+			}
+			c.files = append(c.files, file)
 		}
 		components = append(components, c)
 	}

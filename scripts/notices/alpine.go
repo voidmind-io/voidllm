@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 )
@@ -40,8 +41,8 @@ type baseText struct {
 }
 
 // baseImageTexts returns the license texts of the packages of the base image,
-// each distinct text once.
-func baseImageTexts(packages []apkPackage) ([]baseText, error) {
+// each distinct text once, read from the extra directory of fsys.
+func baseImageTexts(fsys fs.FS, packages []apkPackage) ([]baseText, error) {
 	users := map[string][]string{}
 	for _, p := range packages {
 		for id := range strings.FieldsSeq(p.license) {
@@ -70,11 +71,15 @@ func baseImageTexts(packages []apkPackage) ([]baseText, error) {
 	slices.Sort(names)
 	texts := make([]baseText, 0, len(names))
 	for _, name := range names {
-		data, err := extra.ReadFile("extra/alpine/" + name)
+		data, err := fs.ReadFile(fsys, "extra/alpine/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("base image text %s: %w", name, err)
 		}
-		texts = append(texts, baseText{text: normalize(string(data)), users: users[name]})
+		file, err := readText(name, data)
+		if err != nil {
+			return nil, fmt.Errorf("base image text: %w", err)
+		}
+		texts = append(texts, baseText{text: file.Text, users: users[name]})
 	}
 	return texts, nil
 }

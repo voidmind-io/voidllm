@@ -11,13 +11,15 @@ platform="${2:?$usage}"
 shift 2
 [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
 
-work="$(mktemp -d)"
-container="$(docker create --platform "$platform" "$image")"
+work=""
+container=""
 cleanup() {
-  docker rm -f "$container" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  if [ -n "$container" ]; then docker rm -f -v "$container" >/dev/null 2>&1 || true; fi
+  if [ -n "$work" ]; then rm -rf "$work"; fi
 }
 trap cleanup EXIT
+work="$(mktemp -d)"
+container="$(docker create --platform "$platform" "$image")"
 
 status=0
 for path in "$@"; do

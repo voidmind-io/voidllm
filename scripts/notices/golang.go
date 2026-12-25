@@ -136,7 +136,7 @@ func goComponents(ctx context.Context, o options) ([]component, error) {
 		}
 		components = append(components, component{section: sectionGo, name: name, version: m.Version, license: license, files: files})
 	}
-	fixed, err := fixedComponents(versions)
+	fixed, err := fixedComponents(extra, versions)
 	if err != nil {
 		return nil, err
 	}
@@ -158,12 +158,16 @@ func goToolchain(ctx context.Context, dir string) (component, error) {
 	if err != nil {
 		return component{}, fmt.Errorf("go standard library: %w: GOROOT has no LICENSE file", errNoLicense)
 	}
+	license, err := readText("LICENSE", data)
+	if err != nil {
+		return component{}, fmt.Errorf("go standard library: %w", err)
+	}
 	return component{
 		section: sectionGo,
 		name:    "Go standard library and runtime",
 		version: version,
 		license: "BSD-3-Clause",
 		note:    "https://go.dev",
-		files:   []textFile{{Name: "LICENSE", Text: normalize(string(data))}},
+		files:   []textFile{license},
 	}, nil
 }

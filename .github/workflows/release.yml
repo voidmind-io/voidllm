@@ -31,6 +31,19 @@ jobs:
         id: scope
         run: bash scripts/release-scope.sh "${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
+      # The same license text check as in CI, before any job publishes: the
+      # packages of the Alpine base image may have changed since the last run.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Third-party license texts
+        run: bash scripts/check-third-party-notices.sh
+
   docker:
     needs: [validate-tag]
     runs-on: ubuntu-latest
@@ -90,15 +103,17 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and push
+      # The image is pushed by digest only, without tags. The tags are created
+      # at the end, after the check and the signature, so a tag never points at
+      # an image that failed either.
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,name=ghcr.io/voidmind-io/voidllm,push-by-digest=true,name-canonical=true,push=true
           build-args: VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.tags.outputs.tags }}
           # BuildKit attestations (SBOM and SLSA provenance) are stored as
           # extra manifests in the image index, so the digest signed below
           # covers them.
@@ -125,6 +140,28 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           cosign sign --yes "ghcr.io/voidmind-io/voidllm@${DIGEST}"
+
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cosign verify \
+            --certificate-identity "https://github.com/voidmind-io/voidllm/.github/workflows/release.yml@refs/tags/${TAG}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "ghcr.io/voidmind-io/voidllm@${DIGEST}" >/dev/null
+
+      - name: Tag the signed image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          args=()
+          while read -r tag; do
+            [ -n "$tag" ] && args+=(-t "$tag")
+          done <<<"$TAGS"
+          docker buildx imagetools create "${args[@]}" "ghcr.io/voidmind-io/voidllm@${DIGEST}"
 
   # The -ner variant: the same VoidLLM binary plus the NER helper and ONNX
   # Runtime on a distroless glibc base (Dockerfile.ner). It runs in parallel
@@ -613,14 +650,16 @@ jobs:
               -o "$BUILDDIR/THIRD_PARTY_NOTICES" ./cmd/voidllm
             if [[ "$ARCHIVE" == *.tar.gz ]]; then
               tar -czf "dist/$ARCHIVE" -C "$BUILDDIR" "$BINARY" LICENSE NOTICE THIRD_PARTY_NOTICES
-              CONTENT=$(tar -tzf "dist/$ARCHIVE")
+              EXTRACT=(tar -xzOf)
             else
               (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY" LICENSE NOTICE THIRD_PARTY_NOTICES)
-              CONTENT=$(unzip -Z1 "dist/$ARCHIVE")
+              EXTRACT=(unzip -p)
             fi
+            # A file that is missing in the archive reads as empty here.
             for FILE in LICENSE NOTICE THIRD_PARTY_NOTICES; do
-              if ! grep -qx "$FILE" <<<"$CONTENT"; then
-                echo "::error::${ARCHIVE} lacks ${FILE}"
+              SIZE=$("${EXTRACT[@]}" "dist/$ARCHIVE" "$FILE" | wc -c)
+              if [ "$SIZE" -eq 0 ]; then
+                echo "::error::${ARCHIVE} lacks ${FILE} or it is empty"
                 exit 1
               fi
             done

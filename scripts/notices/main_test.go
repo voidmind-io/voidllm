@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 const (
@@ -219,7 +221,7 @@ func TestGoComponents(t *testing.T) {
 
 func TestFixedComponents(t *testing.T) {
 	t.Parallel()
-	components, err := fixedComponents(map[string]string{"github.com/fastschema/qjs": "v0.0.6"})
+	components, err := fixedComponents(extra, map[string]string{"github.com/fastschema/qjs": "v0.0.6"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +233,7 @@ func TestFixedComponents(t *testing.T) {
 			t.Errorf("%s has no text", c.name)
 		}
 	}
-	if _, err := fixedComponents(map[string]string{"github.com/fastschema/qjs": "v0.0.7"}); err == nil {
+	if _, err := fixedComponents(extra, map[string]string{"github.com/fastschema/qjs": "v0.0.7"}); err == nil {
 		t.Error("a new module version must fail")
 	}
 }
@@ -305,7 +307,7 @@ func TestReadAPK(t *testing.T) {
 
 func TestBaseImageTexts(t *testing.T) {
 	t.Parallel()
-	texts, err := baseImageTexts([]apkPackage{
+	texts, err := baseImageTexts(extra, []apkPackage{
 		{name: "busybox", version: "1", origin: "busybox", license: "GPL-2.0-only"},
 		{name: "musl-utils", version: "2", origin: "musl", license: "MIT AND BSD-2-Clause AND GPL-2.0-or-later"},
 	})
@@ -332,8 +334,154 @@ func TestBaseImageTexts(t *testing.T) {
 		{name: "new", origin: "new", license: "MIT"},
 		{name: "other", origin: "zlib", license: "Zlib AND LGPL-2.1-only"},
 	} {
-		if _, err := baseImageTexts([]apkPackage{p}); !errors.Is(err, errNoBaseText) || !strings.Contains(err.Error(), p.name) {
+		if _, err := baseImageTexts(extra, []apkPackage{p}); !errors.Is(err, errNoBaseText) || !strings.Contains(err.Error(), p.name) {
 			t.Errorf("%s: error = %v, want errNoBaseText naming the package", p.name, err)
+		}
+	}
+}
+
+func TestEmptyTexts(t *testing.T) {
+	t.Parallel()
+	const blank = " \r\n\t\n"
+
+	t.Run("module and package files", func(t *testing.T) {
+		t.Parallel()
+		root := writeFiles(t, map[string]string{"LICENSE": mitText, "NOTICE": blank})
+		if _, err := licenseFiles(root, []string{"."}); !errors.Is(err, errEmptyText) {
+			t.Errorf("error = %v, want errEmptyText", err)
+		}
+	})
+	t.Run("swagger data", func(t *testing.T) {
+		t.Parallel()
+		data := `{"swaggerUIDistVersion":"1","packages":[{"name":"a","version":"1","license":"MIT","files":[{"name":"LICENSE","text":` +
+			`"Permission is hereby granted, free of charge, to any person obtaining"},{"name":"NOTICE","text":" \n"}]}]}`
+		if _, err := swaggerComponents([]byte(data), "1"); !errors.Is(err, errEmptyText) {
+			t.Errorf("error = %v, want errEmptyText", err)
+		}
+	})
+	t.Run("fixed component", func(t *testing.T) {
+		t.Parallel()
+		fsys := copyExtra(t)
+		fsys["extra/quickjs-ng/LICENSE"] = &fstest.MapFile{Data: []byte(blank)}
+		_, err := fixedComponents(fsys, map[string]string{"github.com/fastschema/qjs": "v0.0.6"})
+		if !errors.Is(err, errEmptyText) {
+			t.Errorf("error = %v, want errEmptyText", err)
+		}
+	})
+	t.Run("base image", func(t *testing.T) {
+		t.Parallel()
+		fsys := copyExtra(t)
+		fsys["extra/alpine/GPL-2.0.txt"] = &fstest.MapFile{Data: []byte(blank)}
+		_, err := baseImageTexts(fsys, []apkPackage{{name: "busybox", origin: "busybox", license: "GPL-2.0-only"}})
+		if !errors.Is(err, errEmptyText) {
+			t.Errorf("error = %v, want errEmptyText", err)
+		}
+	})
+	t.Run("supplement", func(t *testing.T) {
+		t.Parallel()
+		dir := writeFiles(t, map[string]string{"format.txt": blank})
+		if _, err := withSupplement(swaggerBundled{Name: "format", Version: "0.2.2"}, dir); !errors.Is(err, errEmptyText) {
+			t.Errorf("error = %v, want errEmptyText", err)
+		}
+	})
+}
+
+// copyExtra returns the embedded texts as a file system a test may change.
+func copyExtra(t *testing.T) fstest.MapFS {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	err := fs.WalkDir(extra, "extra", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := extra.ReadFile(name)
+		fsys[name] = &fstest.MapFile{Data: data}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fsys
+}
+
+func TestTextMatchesDeclaredLicense(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{"unknown wording": "do what you like", "another license": apacheText} {
+		_, err := uiComponents(uiFixture(t, "MIT", map[string]string{"LICENSE": text, "NOTICE": mitText}))
+		if !errors.Is(err, errUnknownLicense) || !strings.Contains(err.Error(), "thing") {
+			t.Errorf("%s: error = %v, want errUnknownLicense naming the package", name, err)
+		}
+	}
+	// One matching text is enough, and one alternative of the declaration.
+	ui := uiFixture(t, "(MPL-2.0 OR Apache-2.0)", map[string]string{"LICENSE": apacheText, "LICENSE-OTHER": "see above"})
+	if _, err := uiComponents(ui); err != nil {
+		t.Errorf("matching text: %v", err)
+	}
+}
+
+func TestFixedComponentsMissingFile(t *testing.T) {
+	t.Parallel()
+	for _, f := range fixedList {
+		for _, name := range f.files {
+			fsys := copyExtra(t)
+			delete(fsys, "extra/"+f.dir+"/"+name)
+			_, err := fixedComponents(fsys, map[string]string{f.module: f.moduleVersion})
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("without %s/%s: error = %v, want fs.ErrNotExist", f.dir, name, err)
+			}
+		}
+	}
+}
+
+func TestReadAPKRecords(t *testing.T) {
+	t.Parallel()
+	const good = "P:zlib\nV:1\nL:Zlib\no:zlib\nc:abc\n"
+	tests := map[string]string{
+		"no name":                        "V:1\nL:MIT\no:x\nc:abc\n\n" + good,
+		"no name, last record":           good + "\nV:1\nL:MIT\no:x\nc:abc\n",
+		"empty license":                  "P:x\nV:1\nL:\no:x\nc:abc\n\n" + good,
+		"operators only":                 "P:x\nV:1\nL:AND OR\no:x\nc:abc\n",
+		"nothing from the record before": good + "\nP:next\nV:1\n",
+	}
+	for name, database := range tests {
+		root := writeFiles(t, map[string]string{"installed": database})
+		if packages, err := readAPK(filepath.Join(root, "installed")); err == nil {
+			t.Errorf("%s: got %v, want an error", name, packages)
+		}
+	}
+	root := writeFiles(t, map[string]string{"installed": "\n" + good + "\n\n"})
+	if _, err := readAPK(filepath.Join(root, "installed")); err != nil {
+		t.Errorf("extra blank lines: %v", err)
+	}
+}
+
+func TestSwaggerEmptyAndSupplements(t *testing.T) {
+	t.Parallel()
+	if _, err := swaggerComponents([]byte(`{"swaggerUIDistVersion":"1","packages":[]}`), "1"); err == nil {
+		t.Error("an empty package list must fail")
+	}
+	for _, report := range []string{"", "<self>: 1 KB (1%)\n", "not a report"} {
+		if names, err := bundleNames(report); err == nil {
+			t.Errorf("bundleNames(%q) = %v, want an error", report, names)
+		}
+	}
+	dir := writeFiles(t, map[string]string{"format.txt": mitText})
+	p, err := withSupplement(swaggerBundled{Name: "format", Version: "0.2.2"}, dir)
+	if err != nil || len(p.Files) != 1 {
+		t.Errorf("documented version: files = %v, error = %v", p.Files, err)
+	}
+	for _, other := range []swaggerBundled{{Name: "format", Version: "0.3.0"}, {Name: "@scope/format", Version: "0.2.2"}} {
+		if _, err := withSupplement(other, dir); !errors.Is(err, errNoLicense) {
+			t.Errorf("%s@%s: error = %v, want errNoLicense", other.Name, other.Version, err)
+		}
+	}
+}
+
+func TestDeclaredSyntax(t *testing.T) {
+	t.Parallel()
+	for _, expression := range []string{"(MIT", "MIT)", "((MIT))", "()", "MIT OR ", " OR MIT", "MIT OR  OR ISC", "MIT AND ", "MIT OR (ISC)"} {
+		if err := checkDeclared("a", expression); !errors.Is(err, errNotAllowed) {
+			t.Errorf("checkDeclared(%q) = %v, want errNotAllowed", expression, err)
 		}
 	}
 }

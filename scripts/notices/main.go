@@ -114,7 +114,7 @@ func run(ctx context.Context, o options, out string) error {
 		if packages, err = readAPK(o.apk); err != nil {
 			return err
 		}
-		if texts, err = baseImageTexts(packages); err != nil {
+		if texts, err = baseImageTexts(extra, packages); err != nil {
 			return err
 		}
 	}

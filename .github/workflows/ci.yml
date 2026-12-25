@@ -236,14 +236,9 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       # Fails when a dependency has no license text or a license that is not
-      # allowed. The release builds write the same file per platform; here all
-      # platforms are covered at once. The helper is checked in the ner job.
+      # allowed. The helper is checked in the ner job.
       - name: Third-party license texts
-        run: |
-          (cd ui && npm ci)
-          go run ./scripts/notices \
-            -platforms linux/amd64,linux/arm64,windows/amd64,windows/arm64,darwin/amd64,darwin/arm64 \
-            -ui ui -o "${RUNNER_TEMP}/THIRD_PARTY_NOTICES" ./cmd/voidllm
+        run: bash scripts/check-third-party-notices.sh
 
   ner:
     runs-on: ubuntu-latest

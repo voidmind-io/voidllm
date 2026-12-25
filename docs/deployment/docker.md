@@ -101,12 +101,12 @@ Stop VoidLLM and [back up](database.md#backup) first. If you come from a 0.0.x v
 
 ## License texts
 
-The images hold `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` in `/usr/share/doc/voidllm/`. `THIRD_PARTY_NOTICES` has the license texts of the third-party code in the binary and the web UI and, in the default image, lists the Alpine packages with their license texts and the address of their sources. The `-ner` image also holds those of the helper in `/usr/share/doc/voidllm-ner/`, where the helper image `voidllm-ner` has them too, with the notices of ONNX Runtime in `onnxruntime/`. To copy a file out of an image:
+The images hold `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` in `/usr/share/doc/voidllm/`. `THIRD_PARTY_NOTICES` has the license texts of the third-party code in the binary and the web UI and, in the default image, lists the Alpine packages with their license texts and the address of their sources. The `-ner` image also holds those of the helper in `/usr/share/doc/voidllm-ner/`, where the helper image `voidllm-ner` has them too, with the notices of ONNX Runtime in `onnxruntime/`. The distroless base of the `-ner` and helper images ships the texts of its own packages under `/usr/share/doc`; `THIRD_PARTY_NOTICES` does not repeat them. To copy a file out of an image:
 
 ```bash
 docker create --name voidllm-doc ghcr.io/voidmind-io/voidllm:latest
 docker cp voidllm-doc:/usr/share/doc/voidllm/THIRD_PARTY_NOTICES .
-docker rm voidllm-doc
+docker rm -v voidllm-doc
 ```
 
 ## Environment Variables

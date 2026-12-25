@@ -154,6 +154,9 @@ func swaggerComponents(data []byte, version string) ([]component, error) {
 		return nil, fmt.Errorf("swagger-ui-dist is %s, but %s belongs to %s: run \"go run ./scripts/notices -refresh-swagger -ui ui\" and commit the result",
 			version, swaggerFile, texts.Version)
 	}
+	if len(texts.Packages) == 0 {
+		return nil, fmt.Errorf("%s lists no packages", swaggerFile)
+	}
 	components := make([]component, 0, len(texts.Packages))
 	for _, p := range texts.Packages {
 		c := component{section: sectionUI, name: p.Name, version: p.Version, license: p.License, note: "inside " + swaggerPackage, files: p.Files}
@@ -165,13 +168,21 @@ func swaggerComponents(data []byte, version string) ([]component, error) {
 	return components, nil
 }
 
-// checkComponent checks that an npm package has a license text and an allowed
-// declared license.
+// checkComponent checks that an npm package has license texts, none of them
+// empty, an allowed declared license and a text of that license.
 func checkComponent(c component) error {
+	for _, f := range c.files {
+		if strings.TrimSpace(f.Text) == "" {
+			return fmt.Errorf("%s@%s: %s: %w", c.name, c.version, f.Name, errEmptyText)
+		}
+	}
 	if !slices.ContainsFunc(c.files, func(f textFile) bool { return !isNotice(f.Name) }) {
 		return fmt.Errorf("%s@%s: %w", c.name, c.version, errNoLicense)
 	}
-	return checkDeclared(c.name, c.license)
+	if err := checkDeclared(c.name, c.license); err != nil {
+		return err
+	}
+	return checkRecognized(c.name, c.license, c.files)
 }
 
 // cutVite keeps only the license of Vite itself.

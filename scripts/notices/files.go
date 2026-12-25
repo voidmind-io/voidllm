@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -33,6 +34,19 @@ func normalize(text string) string {
 		lines[i] = strings.TrimRight(lines[i], " \t\r\f")
 	}
 	return strings.Trim(strings.Join(lines, "\n"), "\n")
+}
+
+// errEmptyText reports a license or notice file without any text.
+var errEmptyText = errors.New("license text is empty")
+
+// readText returns the normalized text of a file. A file that is empty or holds
+// only white space is an error.
+func readText(name string, data []byte) (textFile, error) {
+	f := textFile{Name: name, Text: normalize(string(data))}
+	if strings.TrimSpace(f.Text) == "" {
+		return textFile{}, fmt.Errorf("%s: %w", name, errEmptyText)
+	}
+	return f, nil
 }
 
 // licenseFiles reads the license and notice files of the given directories
@@ -78,7 +92,11 @@ func licenseFiles(root string, dirs []string) ([]textFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
-		files = append(files, textFile{Name: name, Text: normalize(string(data))})
+		file, err := readText(name, data)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, file)
 	}
 	return files, nil
 }
