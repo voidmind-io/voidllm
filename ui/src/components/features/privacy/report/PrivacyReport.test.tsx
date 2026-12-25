@@ -314,7 +314,7 @@ describe('report content', () => {
   it('lists the teams whose policy cannot be read', async () => {
     const base = report()
     await show({
-      teams: { ...base.teams, unreadable_team_ids: ['t-named', 't-other'] },
+      teams: { ...base.teams, total: 2, unreadable_team_ids: ['t-named', 't-other'] },
       detections: { ...base.detections, total: 1, by_team: [{ team_id: 't-named', name: 'Sales', deleted: false, count: 1 }] },
     })
     expect(screen.getByText(/2 teams have a policy that cannot be read/)).toBeInTheDocument()
@@ -322,6 +322,7 @@ describe('report content', () => {
     expect(teams).toHaveTextContent('Sales (t-named)')
     expect(teams).toHaveTextContent('t-other')
     expect(teams).not.toHaveTextContent('Every team follows')
+    expect(within(teams).queryByRole('table')).not.toBeInTheDocument()
   })
 
   it('keeps the server order and explains every state without claiming more', async () => {
@@ -769,6 +770,7 @@ function everything(): PIIReport {
       total: 18432,
       enabling_pii: 2,
       truncated: true,
+      unreadable_team_ids: ['t7', 't6'],
       items: [
         {
           team_id: 't1',
@@ -910,7 +912,18 @@ describe('report language', () => {
     expect(document.title).toBe('Datenschutzbericht - Zeta - 01.11.2026 bis 30.11.2026')
   })
 
-  it('leaves no English on the German page', async () => {
+  // An unreadable organization policy hides what an unreadable team policy shows.
+  it.each([
+    ['team policies', everything, 'Teams mit nicht lesbarer Richtlinie:'],
+    [
+      'the organization policy',
+      () => {
+        const full = everything()
+        return { ...full, policy: { ...full.policy, configured: false, unreadable: true } }
+      },
+      'Die Richtlinie der Organisation kann nicht gelesen werden.',
+    ],
+  ])('leaves no English on the German page, with %s unreadable', async (_, fixture, expected) => {
     // Word by word of each text node: adjacent elements must not run into one word.
     const words = () => {
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
@@ -921,12 +934,12 @@ describe('report language', () => {
       return found
     }
 
-    const english = await show('/org/privacy/report?lang=en', everything())
+    const english = await show('/org/privacy/report?lang=en', fixture())
     screen.getByTestId('location').textContent = ''
     const englishWords = words()
     english.unmount()
 
-    await show('/org/privacy/report?lang=de', everything())
+    await show('/org/privacy/report?lang=de', fixture())
     screen.getByTestId('location').textContent = ''
     const found = words()
     // The switch names each language in itself, and the address holds `lang=de`.
@@ -936,7 +949,7 @@ describe('report language', () => {
     const shared = [
       // Also German words.
       'deutsch', 'was', 'version', 'text', 'private', 'installation', 'pseudonym', 'last', 'export', 'uploads',
-      'tool', 'software',
+      'tool', 'software', 'filter',
       'voidllm', 'proxy', 'server', 'status', 'team', 'teams', 'name', 'pro', 'enterprise', 'utc', 'csv', 'pdf',
       'ibans', 'mcp', 'alias', 'prompts', 'chat', 'completions', 'embeddings', 'rerank', 'reranking', 'score',
       'anthropic', 'messages', 'responses', 'token', 'dns', 'url', 'reasoning', 'digest',
@@ -948,6 +961,8 @@ describe('report language', () => {
     const german = document.body.textContent!
     expect(german).not.toMatch(/\bPII\b|anonym|konform|compliant|—/i)
     expect(german).toContain('soll die Einhaltung der DSGVO unterstützen')
+    expect(german).toContain('Warnung: Eine gespeicherte Richtlinie kann nicht gelesen werden.')
+    expect(german).toContain(expected)
   })
 
   it('words the states, the download and its failures in German', async () => {

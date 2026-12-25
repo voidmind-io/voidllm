@@ -13,10 +13,11 @@ export interface RemovePolicyProps {
   revision: string
   unreadable: boolean
   licensed: boolean
+  orgUnreadable: boolean
   /** Edits of a form that is kept out of sight, which removing drops. */
   editsHeld: boolean
   reload: () => Promise<unknown>
-  onRemoved: (applied: boolean) => void
+  onRemoved: () => void
 }
 
 /** Remove button with confirmation, for the views without an editable stored policy. */
@@ -26,6 +27,7 @@ export function RemovePolicy({
   revision,
   unreadable,
   licensed,
+  orgUnreadable,
   editsHeld,
   reload,
   onRemoved,
@@ -35,14 +37,14 @@ export function RemovePolicy({
   // The revision the confirmation was opened for: a later write is a conflict.
   const [confirming, setConfirming] = useState<string>()
   const errorToast = useRef<string>(undefined)
-  const texts = removalTexts(scope, { unreadable, licensed })
+  const texts = removalTexts(scope, { unreadable, licensed, orgUnreadable })
 
   async function handleRemove(expected: string) {
     try {
       // Awaited, not a mutate callback: this view is gone once the policy is.
       const { applied } = await remove.mutateAsync(expected)
       setConfirming(undefined)
-      onRemoved(applied)
+      onRemoved()
       toast(
         applied
           ? { variant: 'success', message: texts.removed }

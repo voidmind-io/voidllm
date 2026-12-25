@@ -48,8 +48,6 @@ export interface PrivacyPolicyFormProps {
   isOrgAdmin: boolean
   /** Fetches the latest stored policy. */
   reload: () => Promise<PIIPolicyResponse | undefined>
-  /** Reports after each write whether the instance has put it in force. */
-  onApplied: (applied: boolean) => void
   /** Called when the server refuses a write for lack of the license. */
   onUnlicensed: () => void
   onDirtyChange: (dirty: boolean) => void
@@ -64,7 +62,6 @@ export function PrivacyPolicyForm({
   hidden,
   isOrgAdmin,
   reload,
-  onApplied,
   onUnlicensed,
   onDirtyChange,
 }: PrivacyPolicyFormProps) {
@@ -202,7 +199,6 @@ export function PrivacyPolicyForm({
         onSuccess: (saved) => {
           adopt(saved)
           setTheirChanges(undefined)
-          onApplied(saved.active)
           toast(
             saved.active
               ? { variant: 'success', message: 'Privacy policy saved' }
@@ -219,6 +215,8 @@ export function PrivacyPolicyForm({
           }
           // The refetched license switches the tab.
           if (err instanceof ApiError && err.code === 'feature_unavailable') onUnlicensed()
+          // The refetched policy shows what is wrong; the edits stay.
+          if (err instanceof ApiError && err.code === 'pii_policy_org_unreadable') void reload()
           showError(policyErrorMessage(err))
         },
       },
@@ -241,7 +239,6 @@ export function PrivacyPolicyForm({
         const latest = await reload()
         if (latest) adopt(latest)
         setTheirChanges(undefined)
-        onApplied(applied)
         toast(
           applied
             ? { variant: 'success', message: texts.removed }

@@ -310,6 +310,8 @@ function Teams({ report }: { report: PIIReport }) {
   const { teams, detections, policy } = report
   const s = t.teams
   const unreadable = teams.unreadable_team_ids ?? []
+  // The total counts them; the table lists readable policies only.
+  const readable = teams.total - unreadable.length
   // The server sends ids only; a team with replacements in the period has its name there.
   const named = (id: string) => {
     const name = detections.by_team.find((row) => row.team_id === id)?.name
@@ -329,11 +331,11 @@ function Teams({ report }: { report: PIIReport }) {
       {policy.unreadable ? (
         <Note>{t.unreadable.teamsHidden}</Note>
       ) : teams.total === 0 ? (
-        unreadable.length === 0 && <Note>{s.none}</Note>
-      ) : (
+        <Note>{s.none}</Note>
+      ) : readable <= 0 ? null : (
         <>
           <Note>{s.note}</Note>
-          {teams.truncated && teams.items.length < teams.total && (
+          {teams.truncated && teams.items.length < readable && (
             <Attention>{s.truncated(teams.items.length, teams.total)}</Attention>
           )}
           <Table<PIIReportTeam>

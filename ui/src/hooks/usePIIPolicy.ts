@@ -41,8 +41,9 @@ export interface PIIPolicyResponse {
   scope: PIIScope
   org_id: string
   /**
-   * False only in the 202 answer to a write that was saved but could not be
-   * loaded. It says nothing about the license: stored policies apply without one.
+   * Whether the answering instance enforces exactly the stored state, of the
+   * organization and for a team also of the team. False while it has not loaded
+   * a change. It says nothing about the license: stored policies apply without one.
    */
   active: boolean
   /**
@@ -60,17 +61,18 @@ export interface PIIPolicyResponse {
   updated_by?: string
   policy: PIIPolicy
   inherited: PIIPolicyView
-  effective: PIIPolicyView
+  /** Left out while unreadable is set: no policy applies then. */
+  effective?: PIIPolicyView
   /** Field path (e.g. "rules.names") to the level that fixes it. */
   locked_by: Record<string, 'global' | 'org'>
 }
 
 export interface PIIEffectiveResponse {
+  /** As in PIIPolicyResponse, like unreadable and effective. */
   active: boolean
-  /** As in PIIPolicyResponse. */
   unreadable?: boolean
   model_detection: boolean
-  effective: PIIPolicyView
+  effective?: PIIPolicyView
 }
 
 export interface PIIStatsResponse {
@@ -85,6 +87,12 @@ export interface PIIStatsResponse {
 const scopePath = (scope: PIIScope, id: string) => `/${scope === 'org' ? 'orgs' : 'teams'}/${id}`
 
 const policyKey = (scope: PIIScope, id: string) => ['pii-policy', scope, id] as const
+
+/** How often to ask again while the instance does not enforce the stored state yet. */
+const NOT_IN_FORCE_REFETCH_MS = 10_000
+
+const untilInForce = (query: { state: { data?: { active: boolean } } }) =>
+  query.state.data?.active === false ? NOT_IN_FORCE_REFETCH_MS : false
 
 /**
  * Whether the license allows creating and changing policies and reading the
@@ -104,6 +112,7 @@ export function usePIIPolicy(scope: PIIScope, id: string) {
     queryFn: ({ signal }) =>
       apiClient<PIIPolicyResponse>(`${scopePath(scope, id)}/pii-policy`, { signal }),
     enabled: !!id,
+    refetchInterval: untilInForce,
   })
 }
 
@@ -114,6 +123,7 @@ export function useEffectivePIIPolicy(scope: PIIScope, id: string) {
     queryFn: ({ signal }) =>
       apiClient<PIIEffectiveResponse>(`${scopePath(scope, id)}/pii-policy/effective`, { signal }),
     enabled: !!id,
+    refetchInterval: untilInForce,
   })
 }
 
@@ -140,7 +150,7 @@ export function useSavePIIPolicy(scope: PIIScope, id: string) {
 export function useDeletePIIPolicy(scope: PIIScope, id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    // 202 instead of 204: removed, but not loaded by the instance yet.
+    // 202 instead of 204: removed, but the instance does not enforce that yet.
     mutationFn: async (revision: string) => {
       const status = await apiStatus(`${scopePath(scope, id)}/pii-policy`, {
         method: 'DELETE',

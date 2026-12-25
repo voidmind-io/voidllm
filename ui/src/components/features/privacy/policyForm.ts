@@ -299,16 +299,30 @@ export function termError(term: string, count: number, duplicate: boolean): stri
 /** Texts around removing a stored policy: the button, the confirmation, the toast. */
 export function removalTexts(
   scope: PIIScope,
-  { unreadable, licensed }: { unreadable: boolean; licensed: boolean },
+  {
+    unreadable,
+    licensed,
+    orgUnreadable = false,
+  }: {
+    unreadable: boolean
+    licensed: boolean
+    /** A team policy removed while the organization policy cannot be read. */
+    orgUnreadable?: boolean
+  },
 ) {
   const noun = scope === 'org' ? 'organization' : 'team'
-  const after =
+  let after =
     scope === 'org'
       ? 'The organization then follows the global configuration. Team policies stay in place.'
       : 'The team then follows the organization policy only.'
-  const lost = unreadable
+  let lost = unreadable
     ? 'The stored settings cannot be read and are deleted with it.'
     : 'Its always-mask terms are no longer masked.'
+  // Whether the team policy itself can be read is then not known.
+  if (orgUnreadable) {
+    after = 'The settings and terms of the team policy are deleted.'
+    lost = 'Requests of the team stay refused until the organization policy is replaced or removed.'
+  }
   const unlicensed = licensed ? '' : ' Creating a new policy needs a Pro license.'
   return {
     title: `Remove ${noun} policy`,
@@ -318,7 +332,7 @@ export function removalTexts(
   }
 }
 
-/** Toast after a write that was stored but not loaded. */
+/** Toast after one's own write that is stored but not enforced yet. */
 export const NOT_IN_FORCE_MESSAGE = 'Change saved, but not in force yet'
 
 /** Message for a failed policy write. */
@@ -331,6 +345,8 @@ export function policyErrorMessage(err: unknown): string {
       return `A team policy can only add protection. ${err.message}`
     case 'pii_policy_invalid':
       return `The policy is not valid. ${err.message}`
+    case 'pii_policy_org_unreadable':
+      return 'The policy was not saved: the organization policy cannot be read. An organization admin has to replace or remove it first. Your changes are kept.'
     case 'feature_unavailable':
       return 'PII governance requires a Pro or Enterprise license. The policy was not changed.'
     default:

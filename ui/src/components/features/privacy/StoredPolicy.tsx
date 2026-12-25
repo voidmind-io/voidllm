@@ -9,7 +9,9 @@ export function StoredPolicy({ data }: { data: PIIPolicyResponse }) {
   const never = data.policy.never_mask ?? []
   return (
     <>
-      <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+      {data.effective && (
+        <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+      )}
       {always.length > 0 && (
         <Section title="Always mask" description="The terms set in this policy.">
           <TermList

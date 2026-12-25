@@ -99,7 +99,7 @@ function stubFetch({ role = 'member', teamRole = 'member', policy = response(), 
         const { active, unreadable, model_detection, effective } = current
         // A team answer also covers the organization; its own is asked for separately.
         const own = url.includes('/orgs/') && current.scope === 'team' ? orgUnreadable : unreadable
-        body = { active, unreadable: own, model_detection, effective }
+        body = { active, unreadable: own, model_detection, effective: own ? undefined : effective }
       } else if (url.endsWith('/pii-policy')) {
         if (method === 'PUT') {
           await putGate
@@ -120,7 +120,7 @@ function stubFetch({ role = 'member', teamRole = 'member', policy = response(), 
             current = { ...current, configured: false, version: 0, revision: 'none', policy: {} }
             status = 204
           }
-        } else body = current
+        } else body = current.unreadable ? { ...current, effective: undefined } : current
       } else if (url.includes('/teams')) {
         body = { data: [], has_more: false }
       }
@@ -903,13 +903,65 @@ describe('an unreadable policy', () => {
     expect(screen.getByRole('button', { name: 'Remove team policy' })).toBeInTheDocument()
   })
 
-  it('of the organization is named on the team page, without team actions', async () => {
-    stubFetch({ role: 'org_admin', policy: brokenTeam })
+  it('of the organization is named on the team page, where the team policy can still be removed', async () => {
+    stubFetch({
+      role: 'org_admin',
+      policy: brokenTeam,
+      del: () => {
+        current = { ...current, configured: false, version: 0, revision: 'none', policy: {} }
+        return { status: 204, body: undefined }
+      },
+    })
     orgUnreadable = true
     renderAt('/teams/t1/privacy')
     expect(await screen.findByText('The stored organization policy cannot be read')).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('in the Privacy tab of the organization')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove team policy' }))
+    expect(screen.queryByRole('button', { name: /Write|Save/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveTextContent('Requests of the team stay refused')
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove policy' }))
+
+    expect(await screen.findByText('Team policy removed')).toBeInTheDocument()
+    expect(sent('DELETE')).toEqual(['"p.3"'])
+    expect(screen.queryByRole('button', { name: 'Remove team policy' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['org_admin', false],
+    ['member', true],
+  ])('of the organization offers no removal (%s, team policy: %s)', async (role, configured) => {
+    stubFetch({ role, teamRole: 'team_admin', policy: { ...brokenTeam, configured } })
+    orgUnreadable = true
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByText('The stored organization policy cannot be read')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Remove|Write|Save/ })).not.toBeInTheDocument()
+  })
+
+  it('of the organization refuses a team save and keeps the edits', async () => {
+    stubFetch({
+      teamRole: 'team_admin',
+      policy: teamResponse(),
+      put: () => {
+        current = { ...current, unreadable: true }
+        orgUnreadable = true
+        return { status: 409, body: { error: { code: 'pii_policy_org_unreadable', message: 'no' } } }
+      },
+    })
+    renderAt('/teams/t1/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await userEvent.click(saveButton())
+
+    expect(await screen.findByText(/The policy was not saved: the organization policy cannot be read/)).toBeInTheDocument()
+    expect(await screen.findByText('The stored organization policy cannot be read')).toBeInTheDocument()
+    expect(screen.queryByText('Someone else saved this policy')).not.toBeInTheDocument()
+
+    current = { ...current, unreadable: false }
+    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+    await loaded()
+    expect(option('Names', /^On$/)).toBeChecked()
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
   })
 
   it('is announced to a member without effective values', async () => {
@@ -920,17 +972,45 @@ describe('an unreadable policy', () => {
   })
 })
 
-describe('a change that is saved but not in force', () => {
-  const notice = 'Change saved, but not in force yet'
+describe('settings that are not in force yet', () => {
+  const notice = 'The stored settings are not in force on this instance yet'
+  const toast = 'Change saved, but not in force yet'
 
-  it('is said after a 202 save, also after the refetch', async () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const policyReads = () => requests.filter((r) => r.method === 'GET' && r.url.endsWith('/pii-policy')).length
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+  it('are said on a plain visit and asked for again only until they apply', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    stubFetch({ role: 'org_admin', policy: response({ active: false }) })
+    renderAt('/org/privacy')
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    expect(screen.queryByText(toast)).not.toBeInTheDocument()
+
+    await pass(10_000)
+    expect(policyReads()).toBe(2)
+    current = { ...current, active: true }
+    await pass(10_000)
+    await waitFor(() => expect(screen.queryByText(notice)).not.toBeInTheDocument())
+    await pass(60_000)
+    expect(policyReads()).toBe(3)
+  })
+
+  it('are said to a member', async () => {
+    stubFetch({ policy: teamResponse({ active: false }) })
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+  })
+
+  it('follow a 202 save with the message that it is saved', async () => {
     stubFetch({
       role: 'org_admin',
       put: () => {
-        const saved = { ...current, configured: true, version: 1, revision: 'p.1', policy: requests.at(-1)!.body! }
-        // Reading the database again says nothing about what is in force.
-        current = saved
-        return { status: 202, body: { ...saved, active: false } }
+        current = { ...current, active: false, configured: true, version: 1, revision: 'p.1', policy: requests.at(-1)!.body! }
+        return { status: 202, body: current }
       },
     })
     renderAt('/org/privacy')
@@ -938,32 +1018,27 @@ describe('a change that is saved but not in force', () => {
     await userEvent.click(option('Names', /^On$/))
     await userEvent.click(saveButton())
 
-    expect(await screen.findAllByText(notice)).toHaveLength(2)
+    expect(await screen.findByText(toast)).toBeInTheDocument()
+    expect(screen.getByText(notice)).toBeInTheDocument()
     expect(screen.queryByText('Privacy policy saved')).not.toBeInTheDocument()
-    expect(requests.filter((r) => r.method === 'GET' && r.url.endsWith('/pii-policy')).length).toBeGreaterThan(1)
     expect(option('Names', /^On$/)).toBeChecked()
   })
 
-  it.each([true, false])('is said after a 202 removal (licensed: %s)', async (hasLicense) => {
+  it.each([true, false])('follow a 202 removal (licensed: %s)', async (hasLicense) => {
     stubFetch({
       role: 'org_admin',
       licensed: hasLicense,
       policy: storedOrg,
       del: () => {
-        current = response()
+        current = response({ active: false })
         return { status: 202, body: undefined }
       },
     })
     renderAt('/org/privacy')
     await confirmRemoval('Remove organization policy')
-    expect(await screen.findAllByText(notice)).toHaveLength(2)
+    expect(await screen.findByText(toast)).toBeInTheDocument()
+    expect(screen.getByText(notice)).toBeInTheDocument()
     expect(screen.queryByText('Organization policy removed')).not.toBeInTheDocument()
-  })
-
-  it('is said for a response with active false', async () => {
-    stubFetch({ role: 'org_admin', policy: response({ active: false }) })
-    renderAt('/org/privacy')
-    expect(await screen.findByText(notice)).toBeInTheDocument()
   })
 })
 

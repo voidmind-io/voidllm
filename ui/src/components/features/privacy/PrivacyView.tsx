@@ -24,13 +24,12 @@ export function PrivacySkeleton() {
   )
 }
 
-function NotInForceNotice({ onDismiss }: { onDismiss?: () => void }) {
+function NotInForceNotice() {
   return (
     <Banner
       variant="warning"
-      title="Change saved, but not in force yet"
-      description="This instance could not load the change, so the previous settings may still apply. It is picked up with the next periodic reload."
-      onDismiss={onDismiss}
+      title="The stored settings are not in force on this instance yet"
+      description="Requests may still be handled with earlier settings. This notice disappears once the instance has loaded the stored ones."
     />
   )
 }
@@ -101,9 +100,6 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const [generation, setGeneration] = useState(0)
   const [replacing, setReplacing] = useState(false)
   const [editsHeld, setEditsHeld] = useState(false)
-  // The server reads the policy from the database, so only the write tells
-  // whether it is in force: kept here, across refetches.
-  const [notApplied, setNotApplied] = useState(false)
   const onDirtyChange = useCallback((dirty: boolean) => setEditsHeld(dirty), [])
 
   if (replacing && data && !unreadable) setReplacing(false)
@@ -125,6 +121,10 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const ownUnreadable = source === 'org' || source === 'team'
   const settings = view === 'settings'
   const storedReadOnly = !licensed && data.configured && !unreadable
+  // Only an unreadable policy comes without effective settings.
+  const effective = data.effective && (
+    <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+  )
   const formHidden = !editable || !settings
   const reload = async () => {
     const result = await refetch()
@@ -137,10 +137,10 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
       revision={data.revision}
       unreadable={unreadable}
       licensed={licensed}
+      orgUnreadable={source === 'parent'}
       editsHeld={editsHeld}
       reload={reload}
-      onRemoved={(applied) => {
-        setNotApplied(!applied)
+      onRemoved={() => {
         setReplacing(false)
         setFormShown(false)
         setGeneration((n) => n + 1)
@@ -151,9 +151,7 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   return (
     <div className="max-w-3xl space-y-6">
       <ViewSwitcher view={view} />
-      {(notApplied || !data.active) && (
-        <NotInForceNotice onDismiss={data.active ? () => setNotApplied(false) : undefined} />
-      )}
+      {!data.active && <NotInForceNotice />}
       {unreadable && (
         <div className="space-y-3">
           <UnreadableNotice source={source} remedy={unreadableRemedy(source, isOrgAdmin, licensed)} />
@@ -162,9 +160,9 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
               Retry
             </Button>
           )}
-          {settings && isOrgAdmin && ownUnreadable && data.configured && (
+          {settings && isOrgAdmin && source !== 'unknown' && data.configured && (
             <div className="flex flex-wrap gap-3">
-              {licensed && !replacing && (
+              {ownUnreadable && licensed && !replacing && (
                 <Button onClick={() => setReplacing(true)}>Write a new policy</Button>
               )}
               {removePolicy}
@@ -189,7 +187,6 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
             hidden={formHidden}
             isOrgAdmin={isOrgAdmin}
             reload={reload}
-            onApplied={(applied) => setNotApplied(!applied)}
             onUnlicensed={() => void license.refetch()}
             onDirtyChange={onDirtyChange}
           />
@@ -222,7 +219,7 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
       {!licensed && settings && !data.configured && !unreadable && (
         <>
           <Upgrade />
-          <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+          {effective}
         </>
       )}
     </div>
@@ -250,7 +247,9 @@ export function PrivacyReadOnly({ scope, id }: { scope: PIIScope; id: string }) 
       ) : (
         <>
           {licensed === false && <Upgrade />}
-          <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+          {data.effective && (
+            <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+          )}
         </>
       )}
     </div>
