@@ -10,7 +10,7 @@ import { StatCard } from '../components/ui/StatCard'
 import { Card, Section } from '../components/ui/Card'
 import { FeatureGroups } from '../components/features/license/FeatureGroups'
 import { useMe } from '../hooks/useMe'
-import { useLicense, useActivateLicense } from '../hooks/useLicense'
+import { END_NOTICE_MS, useLicense, useActivateLicense } from '../hooks/useLicense'
 import type { LicenseFeature, LicenseInfo } from '../hooks/useLicense'
 import { useLicenseClock } from '../hooks/useLicenseClock'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
@@ -360,7 +360,8 @@ function LicenseLifecycleBanner({ license, remainingMs }: { license: LicenseInfo
     )
   }
   const timeLeft = timeLeftText(license, remainingMs)
-  if (license.trial === true && timeLeft !== null && timeLeft !== 'expired') {
+  if (timeLeft === null || timeLeft === 'expired') return null
+  if (license.trial === true) {
     return (
       <div className="mb-6 flex items-center gap-3">
         <div className="flex-1">
@@ -377,6 +378,27 @@ function LicenseLifecycleBanner({ license, remainingMs }: { license: LicenseInfo
         >
           View pricing
         </a>
+      </div>
+    )
+  }
+  // Only a paid license gets here: community and dev have no expiry. The answer
+  // itself has to be that close to the end: an older one may predate a renewal.
+  const answeredSeconds = license.expires_in_seconds
+  if (license.expires_at != null && answeredSeconds !== undefined && answeredSeconds * 1000 < END_NOTICE_MS) {
+    const helper =
+      license.entitled_features?.includes('pii_ner_service') === true &&
+      license.pii_ner !== undefined &&
+      license.pii_ner.mode !== 'managed'
+    return (
+      <div className="mb-6">
+        <Banner
+          variant="warning"
+          title={`Your license ${timeLeft} (${formatDate(license.expires_at)}).`}
+          description={[
+            'If your license renews automatically, check that VoidLLM can reach license.voidllm.ai. Otherwise enter a new key on this page before the end.',
+            helper ? 'A key entered for the voidllm-ner container separately must be replaced there too.' : '',
+          ].join(' ').trim()}
+        />
       </div>
     )
   }
