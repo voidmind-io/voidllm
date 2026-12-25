@@ -2,10 +2,11 @@ import { Link, Navigate } from 'react-router-dom'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Badge } from '../components/ui/Badge'
 import { UpgradePrompt } from '../components/ui/UpgradePrompt'
+import { LoadError } from '../components/features/privacy/LoadError'
 import { useMe } from '../hooks/useMe'
 import { useLicense } from '../hooks/useLicense'
 import { useGlobalSSO } from '../hooks/useOrgSSO'
-import { useOrgs } from '../hooks/useOrgs'
+import { useAllOrgs } from '../hooks/useOrgs'
 
 // ---------------------------------------------------------------------------
 // ReadOnlyField
@@ -142,7 +143,7 @@ function GlobalSSOCard() {
 // ---------------------------------------------------------------------------
 
 function OrgSSOLinksCard() {
-  const { data, isLoading } = useOrgs()
+  const { data, isLoading, isError, refetch } = useAllOrgs()
   const orgs = data?.data ?? []
 
   return (
@@ -163,7 +164,11 @@ function OrgSSOLinksCard() {
           </div>
         )}
 
-        {!isLoading && orgs.length === 0 && (
+        {isError && !data && (
+          <LoadError message="Failed to load the organizations." onRetry={() => void refetch()} />
+        )}
+
+        {data && orgs.length === 0 && (
           <p className="px-6 py-4 text-sm text-text-tertiary">No organizations found.</p>
         )}
 

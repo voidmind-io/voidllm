@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { fetchAllPages } from '../api/allPages'
 
 export interface OrgListItem {
   id: string
@@ -43,6 +44,14 @@ export function useOrgs(cursor?: string, opts?: { summary?: boolean }) {
   return useQuery({
     queryKey: ['orgs', cursor, summary],
     queryFn: ({ signal }) => apiClient<PaginatedOrgs>(`/orgs?${params}`, { signal }),
+  })
+}
+
+/** Every organization, for pickers and lists without paging. */
+export function useAllOrgs() {
+  return useQuery({
+    queryKey: ['orgs', 'all'],
+    queryFn: async ({ signal }) => ({ data: await fetchAllPages<OrgListItem>('/orgs', signal) }),
   })
 }
 

@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { fetchAllPages } from '../api/allPages'
 
 export interface ServiceAccountResponse {
   id: string
@@ -39,6 +40,17 @@ export function useServiceAccounts(orgId: string, cursor?: string, opts?: { summ
     queryKey: ['service-accounts', orgId, cursor, summary],
     queryFn: ({ signal }) =>
       apiClient<PaginatedServiceAccounts>(`/orgs/${orgId}/service-accounts?${params}`, { signal }),
+    enabled: !!orgId,
+  })
+}
+
+/** Every service account of the organization, for pickers. */
+export function useAllServiceAccounts(orgId: string) {
+  return useQuery({
+    queryKey: ['service-accounts', orgId, 'all'],
+    queryFn: async ({ signal }) => ({
+      data: await fetchAllPages<ServiceAccountResponse>(`/orgs/${orgId}/service-accounts`, signal),
+    }),
     enabled: !!orgId,
   })
 }

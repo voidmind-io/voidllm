@@ -6,7 +6,7 @@ import type { SelectOption } from '../../components/ui/Select'
 import { useLicense } from '../../hooks/useLicense'
 import { useModels } from '../../hooks/useModels'
 import { isPatternName } from '../../lib/modelPattern'
-import { cn } from '../../lib/utils'
+import { cn, loadFailure } from '../../lib/utils'
 import { BEDROCK_AUTH_OPTIONS, toBedrockAuth, type BedrockAuth } from './bedrock'
 import {
   DROP_PARAM_OPTIONS,
@@ -184,7 +184,8 @@ interface FallbackModelFieldProps {
 /** Select for the model that requests fail over to, gated by the license. */
 export function FallbackModelField({ value, onChange, modelName, modelType, disabled, dropped }: FallbackModelFieldProps) {
   const { data: license } = useLicense()
-  const { data: modelsData } = useModels()
+  const modelList = useModels()
+  const modelsData = modelList.data
   const hasFallbackFeature = license?.features.includes('fallback_chains') ?? false
 
   const options: SelectOption[] = useMemo(() => {
@@ -205,6 +206,7 @@ export function FallbackModelField({ value, onChange, modelName, modelType, disa
         value={value}
         onChange={onChange}
         disabled={disabled || !hasFallbackFeature}
+        error={loadFailure(modelList, 'Models')}
       />
       {dropped && (
         <p role="status" className="text-xs text-warning mt-1">

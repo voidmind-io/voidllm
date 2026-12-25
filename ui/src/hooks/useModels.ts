@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient, type NetworkMode, type QueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { fetchAllPages } from '../api/allPages'
 
 export interface DeploymentResponse {
   id: string
@@ -61,12 +62,6 @@ export interface ModelResponse {
   is_pattern?: boolean
   match_prefix?: boolean
   probe_model?: string
-}
-
-interface PaginatedModels {
-  data: ModelResponse[]
-  has_more: boolean
-  next_cursor?: string
 }
 
 export interface CreateModelParams {
@@ -175,12 +170,13 @@ function invalidateModelQueries(queryClient: QueryClient): void {
   }
 }
 
-export function useModels(cursor?: string) {
-  const params = new URLSearchParams({ limit: '50', include_inactive: 'true' })
-  if (cursor) params.set('cursor', cursor)
+/** Every model, inactive ones included. */
+export function useModels() {
   return useQuery({
-    queryKey: ['models', cursor],
-    queryFn: ({ signal }) => apiClient<PaginatedModels>(`/models?${params}`, { signal }),
+    queryKey: ['models', 'all'],
+    queryFn: async ({ signal }) => ({
+      data: await fetchAllPages<ModelResponse>('/models', signal, { params: { include_inactive: 'true' } }),
+    }),
   })
 }
 

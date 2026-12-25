@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useParams } from 'react-router-dom'
+import { LoadError } from '../components/features/privacy/LoadError'
 import { useMe } from '../hooks/useMe'
 import { isTeamAdminOf } from '../lib/roles'
 import { useModels } from '../hooks/useModels'
@@ -19,7 +20,7 @@ export default function TeamModelsTab() {
   const orgId = me?.org_id ?? ''
   const canEdit = isTeamAdminOf(me, teamId)
 
-  const { data: models, isLoading: modelsLoading } = useModels()
+  const { data: models, isLoading: modelsLoading, isError: modelsFailed, refetch: refetchModels } = useModels()
   const { data: access, isLoading: accessLoading } = useTeamModelAccess(orgId, teamId)
   const setAccess = useSetTeamModelAccess(orgId, teamId)
   const { toast } = useToast()
@@ -65,6 +66,7 @@ export default function TeamModelsTab() {
   }
 
   const isLoading = modelsLoading || accessLoading
+  const listFailed = modelsFailed && !models
   const allModels = models?.data ?? []
   const allowedValue = selectedModels.size === 0 ? 'All' : String(selectedModels.size)
 
@@ -95,7 +97,7 @@ export default function TeamModelsTab() {
         />
         <StatCard
           label="Available Models"
-          value={allModels.length}
+          value={listFailed ? '-' : allModels.length}
           iconColor="blue"
           icon={
             <svg
@@ -141,7 +143,9 @@ export default function TeamModelsTab() {
                 <div className="h-4 w-40 rounded bg-bg-tertiary animate-pulse" />
               </div>
             ))
-          : allModels.length === 0
+          : listFailed
+            ? <LoadError message="Failed to load the models." onRetry={() => void refetchModels()} />
+            : allModels.length === 0
             ? (
               <div className="py-12 flex flex-col items-center justify-center gap-3">
                 <div className="w-10 h-10 rounded-full bg-bg-tertiary flex items-center justify-center">

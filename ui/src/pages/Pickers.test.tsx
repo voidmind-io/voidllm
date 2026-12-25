@@ -1,0 +1,221 @@
+/** Every picker and unpaged list offers what only a later page of the server holds. */
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactElement } from 'react'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ToastProvider } from '../hooks/useToast'
+import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../lib/constants'
+import KeyCreatePage from './keys/KeyCreatePage'
+import MCPServerCreatePage from './mcp/MCPServerCreatePage'
+import { FallbackModelField } from './models/fields'
+import ModelsListPage from './models/ModelsListPage'
+import ModelsAccessTab from './ModelsAccessTab'
+import ServiceAccountsPage from './ServiceAccountsPage'
+import SSOConfigPage from './SSOConfigPage'
+import SystemUsersPage from './SystemUsersPage'
+import TeamMembersTab from './TeamMembersTab'
+import TeamModelsTab from './TeamModelsTab'
+
+const entry = (id: string, name: string) => ({ id, name, slug: id, created_at: '2026-01-01T00:00:00Z' })
+const member = (id: string, userId: string) => ({
+  id,
+  user_id: userId,
+  role: 'member',
+  created_at: '2026-01-01T00:00:00Z',
+})
+const model = (id: string, name: string) => ({
+  id,
+  name,
+  type: 'chat',
+  provider: 'openai',
+  is_active: true,
+  source: 'api',
+  aliases: [],
+  max_context_tokens: 0,
+})
+
+const LISTS: Record<string, { id: string }[]> = {
+  '/orgs/org-1/teams': [entry('t1', 'Team One'), entry('t2', 'Team Two')],
+  '/orgs/org-1/service-accounts': [entry('s1', 'Robot One'), entry('s2', 'Robot Two')],
+  '/orgs': [entry('org-1', 'Org One'), entry('org-2', 'Org Two')],
+  '/models': [model('m1', 'model-one'), model('m2', 'model-two')],
+  '/orgs/org-1/members': [member('om1', 'u1'), member('om2', 'u2')],
+  '/orgs/org-1/teams/t1/members': [member('tm1', 'admin')],
+}
+
+/** The path of a list whose second page fails. */
+let broken = ''
+
+beforeEach(() => {
+  broken = ''
+  localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_invented')
+  localStorage.setItem(SESSION_EXPIRY_KEY, '2099-01-01T00:00:00Z')
+  // A server that gives one entry per page, so the second is on the second page.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string) => {
+      const [path, search] = input.replace('/api/v1', '').split('?')
+      const cursor = new URLSearchParams(search).get('cursor')
+      const list = LISTS[path]
+      let status = 200
+      let body: unknown = {}
+      if (path === '/me') {
+        body = {
+          id: 'admin',
+          role: 'system_admin',
+          org_id: 'org-1',
+          is_system_admin: true,
+          mcp_personal_servers_enabled: false,
+          teams: [],
+        }
+      } else if (path === '/license') {
+        body = { features: ['sso_oidc', 'fallback_chains'] }
+      } else if (path.startsWith('/users/')) {
+        body = { display_name: `User ${path.slice('/users/'.length)}`, email: 'x@example.com' }
+      } else if (path.endsWith('/model-access')) {
+        body = { models: [] }
+      } else if (list && cursor && path === broken) {
+        status = 500
+        body = { error: { message: 'page two is gone' } }
+      } else if (list) {
+        const from = list.findIndex((e) => e.id === cursor) + 1
+        const more = from + 1 < list.length
+        body = { data: list.slice(from, from + 1), has_more: more, next_cursor: more ? list[from].id : undefined }
+      }
+      return { ok: status < 400, status, statusText: String(status), json: () => Promise.resolve(body) }
+    }),
+  )
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
+
+function show(element: ReactElement, path = '/', url = path) {
+  const router = createMemoryRouter([{ path, element }], { initialEntries: [url] })
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </QueryClientProvider>,
+  )
+}
+
+const button = (name: string | RegExp) => screen.findByRole('button', { name })
+const choose = async (name: string) => userEvent.click(await screen.findByRole('option', { name: new RegExp(name) }))
+const open = async (combobox: HTMLElement) => userEvent.click(combobox)
+
+describe('key creation', () => {
+  it('offers a team from the second page', async () => {
+    show(<KeyCreatePage />)
+    await userEvent.click(await screen.findByRole('tab', { name: 'Team Key' }))
+    await open(screen.getByRole('combobox', { name: 'Team' }))
+    expect(await screen.findByRole('option', { name: 'Team Two' })).toBeInTheDocument()
+  })
+
+  it('offers a service account from the second page', async () => {
+    show(<KeyCreatePage />)
+    await userEvent.click(await screen.findByRole('tab', { name: 'Service Account' }))
+    await open(screen.getByRole('combobox', { name: 'Service Account' }))
+    expect(await screen.findByRole('option', { name: 'Robot Two' })).toBeInTheDocument()
+  })
+
+  it('says that the teams could not be loaded instead of offering some of them', async () => {
+    broken = '/orgs/org-1/teams'
+    show(<KeyCreatePage />)
+    await userEvent.click(await screen.findByRole('tab', { name: 'Team Key' }))
+    expect(await screen.findByText('Teams could not be loaded: page two is gone')).toBeInTheDocument()
+    await open(screen.getByRole('combobox', { name: 'Team' }))
+    expect(screen.queryByRole('option', { name: 'Team One' })).not.toBeInTheDocument()
+  })
+})
+
+describe('team pickers', () => {
+  it('offers a team from the second page for a new MCP server', async () => {
+    show(<MCPServerCreatePage />)
+    await open(await screen.findByRole('combobox', { name: 'Scope' }))
+    await choose('Team')
+    await open(screen.getByRole('combobox', { name: 'Team' }))
+    expect(await screen.findByRole('option', { name: 'Team Two' })).toBeInTheDocument()
+  })
+
+  it('offers a team from the second page for a new service account', async () => {
+    show(<ServiceAccountsPage />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Create Service Account' }))[0])
+    await open(within(screen.getByRole('dialog')).getByRole('combobox'))
+    expect(await screen.findByRole('option', { name: 'Team Two' })).toBeInTheDocument()
+  })
+})
+
+describe('model lists', () => {
+  it('offers a model from the second page for the organization', async () => {
+    show(<ModelsAccessTab />)
+    expect(await screen.findByRole('checkbox', { name: /model-two/ })).toBeInTheDocument()
+  })
+
+  it('offers a model from the second page for a team', async () => {
+    show(<TeamModelsTab />, '/teams/:teamId', '/teams/t1')
+    expect(await screen.findByRole('checkbox', { name: /model-two/ })).toBeInTheDocument()
+  })
+
+  it('lists a model from the second page', async () => {
+    show(<ModelsListPage />)
+    expect(await screen.findByRole('link', { name: 'model-two' })).toBeInTheDocument()
+  })
+
+  it('offers a model from the second page as fallback', async () => {
+    show(<FallbackModelField value="" onChange={vi.fn()} modelName="other" modelType="chat" />)
+    const select = await screen.findByRole('combobox', { name: 'Fallback Model' })
+    await vi.waitFor(() => expect(select).toBeEnabled())
+    await open(select)
+    expect(await screen.findByRole('option', { name: 'model-two' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the model list', <ModelsListPage />],
+    ['the organization allowlist', <ModelsAccessTab />],
+    ['the team allowlist', <TeamModelsTab />],
+  ])('%s shows a failure instead of a part of the models', async (_, element) => {
+    broken = '/models'
+    show(element)
+    expect(await screen.findByText('Failed to load the models.')).toBeInTheDocument()
+    expect(screen.queryByText('model-one')).not.toBeInTheDocument()
+    broken = ''
+    await userEvent.click(await button('Retry'))
+    expect(await screen.findByText('model-two')).toBeInTheDocument()
+  })
+})
+
+describe('organization lists', () => {
+  it('offers an organization from the second page for a new user', async () => {
+    show(<SystemUsersPage />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Create User' }))[0])
+    await open(within(screen.getByRole('dialog')).getByRole('combobox'))
+    expect(await screen.findByRole('option', { name: 'Org Two' })).toBeInTheDocument()
+  })
+
+  it('links the single sign-on settings of an organization from the second page', async () => {
+    show(<SSOConfigPage />)
+    expect(await screen.findByRole('link', { name: /Org Two/ })).toBeInTheDocument()
+  })
+})
+
+describe('team member picker', () => {
+  it('offers an organization member from the second page', async () => {
+    show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+    const add = await button('Add Member')
+    const asked = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/users/u2'))
+    // One request per member, so none before the dialog is wanted.
+    await vi.waitFor(() => expect(screen.getByText('User admin')).toBeInTheDocument())
+    expect(asked()).toHaveLength(0)
+    await userEvent.click(add)
+    const select = within(screen.getByRole('dialog')).getAllByRole('combobox')[0]
+    await vi.waitFor(() => expect(select).toBeEnabled())
+    await open(select)
+    expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+  })
+})

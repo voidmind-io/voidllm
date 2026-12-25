@@ -4,6 +4,7 @@ import { PriceReviewDialog } from '../../components/features/PriceReviewDialog'
 import { Badge } from '../../components/ui/Badge'
 import { Banner } from '../../components/ui/Banner'
 import { Button } from '../../components/ui/Button'
+import { LoadError } from '../../components/features/privacy/LoadError'
 import { ConfirmDialog } from '../../components/ui/Dialog'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { PatternBadge } from '../../components/ui/PatternBadge'
@@ -29,7 +30,7 @@ export default function ModelsListPage() {
   const [expandedModels, setExpandedModels] = useState<Set<string>>(new Set())
   const [deleteDeployment, setDeleteDeployment] = useState<{ modelId: string; deploymentId: string } | null>(null)
 
-  const { data: models, isLoading } = useModels()
+  const { data: models, isLoading, isError, refetch } = useModels()
   const healthByName = useHealthByName()
   const navigate = useNavigate()
   const { data: me } = useMe()
@@ -43,6 +44,7 @@ export default function ModelsListPage() {
   const { toast } = useToast()
 
   const allModels = models?.data ?? []
+  const listFailed = isError && !models
   const activeCount = allModels.filter((m) => m.is_active).length
   const inactiveCount = allModels.length - activeCount
 
@@ -295,128 +297,134 @@ export default function ModelsListPage() {
         </div>
       )}
 
-      {/* Stat cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-        <StatCard
-          label="Total Models"
-          value={isLoading ? '-' : allModels.length}
-          icon={<IconLayers />}
-          iconColor="purple"
-        />
-        <StatCard
-          label="Active"
-          value={isLoading ? '-' : activeCount}
-          icon={<IconActivity />}
-          iconColor="green"
-        />
-        <StatCard
-          label="Inactive"
-          value={isLoading ? '-' : inactiveCount}
-          icon={<IconPauseCircle />}
-          iconColor="yellow"
-        />
-      </div>
+      {listFailed ? (
+        <LoadError message="Failed to load the models." onRetry={() => void refetch()} />
+      ) : (
+        <>
+        {/* Stat cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+          <StatCard
+            label="Total Models"
+            value={isLoading ? '-' : allModels.length}
+            icon={<IconLayers />}
+            iconColor="purple"
+          />
+          <StatCard
+            label="Active"
+            value={isLoading ? '-' : activeCount}
+            icon={<IconActivity />}
+            iconColor="green"
+          />
+          <StatCard
+            label="Inactive"
+            value={isLoading ? '-' : inactiveCount}
+            icon={<IconPauseCircle />}
+            iconColor="yellow"
+          />
+        </div>
 
-      <Table<ModelResponse>
-        columns={columns}
-        data={allModels}
-        keyExtractor={(row) => row.id}
-        loading={isLoading}
-        emptyMessage="No models configured"
-        expandedKeys={expandedModels}
-        onToggleExpand={(key) => {
-          setExpandedModels((prev) => {
-            const next = new Set(prev)
-            if (next.has(key)) next.delete(key)
-            else next.add(key)
-            return next
-          })
-        }}
-        renderExpandedRow={(row) => {
-          if (!row.deployments?.length) return null
-          const isApi = row.source === 'api'
-          return (
-            <div className="py-3" style={{ paddingLeft: 'calc(2rem + 1rem + 1rem)' }}>
-              {row.deployments?.length ? (
-                <table className="min-w-full">
-                  <thead>
-                    <tr className="border-b border-border/40">
-                      <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Deployment</th>
-                      <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Provider</th>
-                      <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Health</th>
-                      <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Base URL</th>
-                      <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Weight</th>
-                      <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Priority</th>
-                      {isApi && (
-                        <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-right">Actions</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {row.deployments.map((dep: DeploymentResponse) => (
-                      <tr key={dep.id} className="border-b border-border/20 last:border-b-0">
-                        <td className="px-3 py-2 text-sm">
-                          <span className="font-mono text-text-secondary">{dep.name}</span>
-                        </td>
-                        <td className="px-3 py-2 text-sm">
-                          <Badge
-                            variant={providerBadgeVariant[dep.provider as keyof typeof providerBadgeVariant] ?? 'muted'}
-                          >
-                            {providerLabels[dep.provider as keyof typeof providerLabels] ?? dep.provider}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2 text-sm">
-                          <HealthBadge info={healthByName.get(`${row.name}/${dep.name}`)} />
-                        </td>
-                        <td className="px-3 py-2 text-sm">
-                          <span className="text-xs text-text-tertiary font-mono">{dep.base_url}</span>
-                        </td>
-                        <td className="px-3 py-2 text-sm text-text-secondary">{dep.weight}</td>
-                        <td className="px-3 py-2 text-sm text-text-secondary">{dep.priority}</td>
+        <Table<ModelResponse>
+          columns={columns}
+          data={allModels}
+          keyExtractor={(row) => row.id}
+          loading={isLoading}
+          emptyMessage="No models configured"
+          expandedKeys={expandedModels}
+          onToggleExpand={(key) => {
+            setExpandedModels((prev) => {
+              const next = new Set(prev)
+              if (next.has(key)) next.delete(key)
+              else next.add(key)
+              return next
+            })
+          }}
+          renderExpandedRow={(row) => {
+            if (!row.deployments?.length) return null
+            const isApi = row.source === 'api'
+            return (
+              <div className="py-3" style={{ paddingLeft: 'calc(2rem + 1rem + 1rem)' }}>
+                {row.deployments?.length ? (
+                  <table className="min-w-full">
+                    <thead>
+                      <tr className="border-b border-border/40">
+                        <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Deployment</th>
+                        <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Provider</th>
+                        <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Health</th>
+                        <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Base URL</th>
+                        <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Weight</th>
+                        <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-left">Priority</th>
                         {isApi && (
-                          <td className="px-3 py-2 text-sm text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <Link
-                                to={`/models/${row.id}#deployments`}
-                                state={{ editDeployment: dep.id }}
-                                title="Edit deployment"
-                                aria-label="Edit deployment"
-                                className="p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                              >
-                                <IconPencil />
-                              </Link>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteDeployment({ modelId: row.id, deploymentId: dep.id })}
-                                title="Delete deployment"
-                                aria-label="Delete deployment"
-                                className="p-1 rounded text-text-tertiary hover:text-error hover:bg-error/10 transition-colors"
-                              >
-                                <IconTrash />
-                              </button>
-                            </div>
-                          </td>
+                          <th className="px-3 py-2 text-[10px] font-medium text-text-tertiary uppercase tracking-wider text-right">Actions</th>
                         )}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : null}
-              {isApi && (
-                <div className="mt-2">
-                  <Link
-                    to={`/models/${row.id}#deployments`}
-                    state={{ addDeployment: true }}
-                    className="text-xs text-accent hover:text-accent/80 transition-colors"
-                  >
-                    + Add Deployment
-                  </Link>
-                </div>
-              )}
-            </div>
-          )
-        }}
-      />
+                    </thead>
+                    <tbody>
+                      {row.deployments.map((dep: DeploymentResponse) => (
+                        <tr key={dep.id} className="border-b border-border/20 last:border-b-0">
+                          <td className="px-3 py-2 text-sm">
+                            <span className="font-mono text-text-secondary">{dep.name}</span>
+                          </td>
+                          <td className="px-3 py-2 text-sm">
+                            <Badge
+                              variant={providerBadgeVariant[dep.provider as keyof typeof providerBadgeVariant] ?? 'muted'}
+                            >
+                              {providerLabels[dep.provider as keyof typeof providerLabels] ?? dep.provider}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2 text-sm">
+                            <HealthBadge info={healthByName.get(`${row.name}/${dep.name}`)} />
+                          </td>
+                          <td className="px-3 py-2 text-sm">
+                            <span className="text-xs text-text-tertiary font-mono">{dep.base_url}</span>
+                          </td>
+                          <td className="px-3 py-2 text-sm text-text-secondary">{dep.weight}</td>
+                          <td className="px-3 py-2 text-sm text-text-secondary">{dep.priority}</td>
+                          {isApi && (
+                            <td className="px-3 py-2 text-sm text-right">
+                              <div className="flex items-center justify-end gap-1">
+                                <Link
+                                  to={`/models/${row.id}#deployments`}
+                                  state={{ editDeployment: dep.id }}
+                                  title="Edit deployment"
+                                  aria-label="Edit deployment"
+                                  className="p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
+                                >
+                                  <IconPencil />
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteDeployment({ modelId: row.id, deploymentId: dep.id })}
+                                  title="Delete deployment"
+                                  aria-label="Delete deployment"
+                                  className="p-1 rounded text-text-tertiary hover:text-error hover:bg-error/10 transition-colors"
+                                >
+                                  <IconTrash />
+                                </button>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : null}
+                {isApi && (
+                  <div className="mt-2">
+                    <Link
+                      to={`/models/${row.id}#deployments`}
+                      state={{ addDeployment: true }}
+                      className="text-xs text-accent hover:text-accent/80 transition-colors"
+                    >
+                      + Add Deployment
+                    </Link>
+                  </div>
+                )}
+              </div>
+            )
+          }}
+        />
+        </>
+      )}
 
       {showPriceReview && (
         <PriceReviewDialog
