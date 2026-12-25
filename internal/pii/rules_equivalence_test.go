@@ -37,7 +37,7 @@ func referenceExpr(t *testing.T, p specPattern) string {
 		t.Fatalf("unknown token shape %q", p.shapeKey)
 	case scanAnchored:
 		return p.expr
-	case scanWhole, scanWindows, scanAtWindows:
+	case scanWhole, scanWindows:
 		return p.expr
 	}
 	t.Fatalf("unknown scan kind %d", p.scan)
@@ -77,9 +77,18 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 	for i, sp := range specs {
 		rec := sp.recognizer()
 		for _, p := range sp.patterns {
-			re := referenceRegexp(referenceExpr(t, p))
+			var re *regexp.Regexp
+			if p.scan != scanEmail {
+				re = referenceRegexp(referenceExpr(t, p))
+			}
 			var locs [][]int
-			if p.scan == scanAnchored {
+			if p.scan == scanEmail {
+				// Address search has no single expression and its own tests
+				// against the one it replaced.
+				for _, w := range findEmails(text) {
+					locs = append(locs, []int{w.start, w.end})
+				}
+			} else if p.scan == scanAnchored {
 				// The phone scan deliberately skips zeros inside a word or
 				// digit run, which a plain FindAll would match and then
 				// reject, hiding the real number behind it. The reference

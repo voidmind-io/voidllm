@@ -3,7 +3,6 @@ package pii
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -171,9 +170,6 @@ var cuePhrases = []cuePhrase{
 	{words: []string{"sincerely"}, kind: cueWeak, newline: true},
 	{words: []string{"cheers"}, kind: cueWeak, newline: true},
 }
-
-// emailRe matches an email address.
-var emailRe = regexp.MustCompile(emailExpr)
 
 // genericLocalParts are email local part words that carry no person name.
 var genericLocalParts = map[string]struct{}{
@@ -380,12 +376,9 @@ func (d *NameDetector) findChunk(text string, learned map[string]bool) []Span {
 // scanEmails records email address ranges and seeds name words from local
 // parts like "jens.schwarzkopf@".
 func (st *nameState) scanEmails() {
-	if strings.IndexByte(st.text, '@') < 0 {
-		return
-	}
-	for _, loc := range emailRe.FindAllStringIndex(st.text, -1) {
-		st.emails = append(st.emails, window{loc[0], loc[1]})
-		local, _, _ := strings.Cut(st.text[loc[0]:loc[1]], "@")
+	st.emails = findEmails(st.text)
+	for _, w := range st.emails {
+		local, _, _ := strings.Cut(st.text[w.start:w.end], "@")
 		st.seedEmailLocal(local)
 	}
 }

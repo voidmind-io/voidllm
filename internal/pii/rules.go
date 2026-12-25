@@ -54,9 +54,6 @@ type RulesOptions struct {
 	Inherited piipolicy.RuleSets
 }
 
-// emailExpr matches an email address.
-const emailExpr = `\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`
-
 // recognizer detects one PII type. The confidence model follows the common
 // pattern-recognizer design: a pattern gives a base score, an optional
 // validator can confirm (passScore), reject (failScore, 0 drops) or abstain,
@@ -601,7 +598,7 @@ func (s recSpec) recognizer() recognizer {
 func baseSpecs() []recSpec {
 	return []recSpec{
 		{typ: "EMAIL", patterns: []specPattern{{
-			expr: emailExpr, score: 1, scan: scanAtWindows,
+			score: 1, scan: scanEmail,
 		}}},
 		{
 			// The recognizer of the plain German forms. It is kept as it
