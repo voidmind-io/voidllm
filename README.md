@@ -8,7 +8,7 @@
 [![Snyk](https://snyk.io/test/github/voidmind-io/voidllm/badge.svg)](https://snyk.io/test/github/voidmind-io/voidllm)
 [![Release](https://img.shields.io/github/v/release/voidmind-io/voidllm)](https://github.com/voidmind-io/voidllm/releases/latest)
 [![Go](https://img.shields.io/github/go-mod/go-version/voidmind-io/voidllm)](go.mod)
-[![License: BSL 1.1](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
+[![License: Apache 2.0 + Enterprise](https://img.shields.io/badge/License-Apache_2.0_%2B_Enterprise-blue.svg)](#license)
 
 **A privacy-first LLM proxy and AI gateway for teams that take control seriously.**
 
@@ -405,8 +405,16 @@ voidllm license verify < license.jwt
 
 ## License
 
-[Business Source License 1.1](LICENSE) - source available, self-hosting permitted,
-competing hosted services prohibited. Converts to Apache 2.0 four years after each release.
+VoidLLM is open core:
+
+- The core is licensed under the [Apache License 2.0](LICENSE).
+- The files that carry the line `SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise` are under the [VoidLLM Enterprise License](LICENSE-ENTERPRISE). They hold the license check and code of the paid features, and are listed in [scripts/commercial-files.txt](scripts/commercial-files.txt).
+
+You may run VoidLLM as published, also in production, without a license key and with the features it makes available without one. Using the features that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. The license texts are what counts.
+
+Versions published under the Business Source License 1.1 stay under that license.
+
+Neither license lets you use the names and logos "VoidLLM" and "VoidMind" for your own product; you may use them to say truthfully where the software comes from.
 
 ---
 

@@ -49,7 +49,12 @@ air
 
 ## Licensing of Contributions
 
-Contributions are submitted under the repository [LICENSE](LICENSE). By submitting a contribution, you grant the maintainer the right to also distribute it under other license terms, for example commercial licenses. A contributor license agreement will be introduced; until then, this section applies.
+VoidLLM has two licenses. The files that carry the line `SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise` are under the [VoidLLM Enterprise License](LICENSE-ENTERPRISE); they are listed in [scripts/commercial-files.txt](scripts/commercial-files.txt). All other files are under the [Apache License 2.0](LICENSE).
+
+- **Apache 2.0 files:** contributions are accepted under the Apache License 2.0. Sign off every commit (`git commit -s`). With the `Signed-off-by` line you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org): that you wrote the change or otherwise have the right to submit it under that license.
+- **Enterprise files:** we do not accept outside changes to these files for now, because there is no contributor license agreement yet. Please open an issue instead.
+
+CI runs `scripts/check-license-headers.sh`, which fails when the headers and the list do not match.
 
 ## Refreshing the Price Catalog
 
@@ -138,7 +143,7 @@ ui/                   - Frontend SPA (React, TypeScript, Vite)
 
 ## What NOT to Contribute
 
-- Load balancing / fallback between providers (premium feature)
+- Changes to files under the VoidLLM Enterprise License (see [Licensing of Contributions](#licensing-of-contributions))
 - Per-model rate limits (premium feature)
 - Prompt caching or storage
 - Any code that stores or logs prompt/response content

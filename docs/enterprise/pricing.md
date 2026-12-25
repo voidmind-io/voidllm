@@ -33,7 +33,7 @@ Everything you need to run an LLM proxy in production:
 - MCP gateway + Code Mode
 - Prometheus metrics
 - Usage export (CSV / JSON)
-- BSL 1.1 - free to self-host
+- Free to self-host, core under the Apache License 2.0
 
 No feature is time-limited or artificially crippled.
 
