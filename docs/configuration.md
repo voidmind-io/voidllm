@@ -274,7 +274,8 @@ name that matches only itself.
 - **Untyped model lists.** For `openai`, `anthropic`, `vllm`, `ollama` and `custom` the provider list carries no model type, so ids missing from the price catalog are classified by name: a chat entry drops ids with a token such as `tts`, `transcribe`, `audio`, `realtime`, `image`, `whisper`, `embedding`, `moderation` or `translate`, and an embedding entry keeps only embedding ids.
 - **Requested ids.** A pattern is only applied to ids of 1 to 128 characters from
   `A-Z a-z 0-9 . _ : / @ -` in which no part between slashes is `.` or `..`. Any other id gets
-  `404 model_not_found`, and so does asking for the pattern name itself.
+  `404 model_not_found`, and so does asking for the pattern name itself. The rule covers only ids
+  served through a pattern; an exact configured name or alias is not affected.
 - **Providers.** `openai`, `anthropic`, `gemini`, `vertex`, `vllm`, `ollama` and `custom`.
   `bedrock` and `azure` are rejected (their upstream id comes from `bedrock_model_id` or
   `azure_deployment`), also on a deployment of a pattern entry. All deployments of a

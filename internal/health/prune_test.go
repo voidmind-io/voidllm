@@ -110,6 +110,11 @@ func TestChecker_NoProbeForRemovedTarget(t *testing.T) {
 				{Name: "new", Provider: "openai", BaseURL: url},
 			}})
 		}},
+		{"model got a deployment of its own name", false, func(reg *proxy.Registry, victim, url string) {
+			reg.AddModel(proxy.Model{Name: victim, Deployments: []proxy.Deployment{
+				{Name: victim, Provider: "openai", BaseURL: url},
+			}})
+		}},
 		{"deployment removed", true, func(reg *proxy.Registry, victim, _ string) {
 			m, _ := reg.Entry("noprobe-balanced")
 			m.Deployments = slices.DeleteFunc(m.Deployments, func(d proxy.Deployment) bool { return d.Name == victim })

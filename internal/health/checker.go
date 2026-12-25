@@ -72,9 +72,10 @@ type probeTarget struct {
 	// this target is false. The functional probe is then skipped with
 	// ErrProbeNotApplicable so no billable request is sent.
 	functionalDisabled bool
-	// deploymentName is the deployment within a multi-deployment model, empty
-	// for a single-deployment model. It lets runOne re-resolve the live
-	// functional_probe flag right before a functional probe is sent.
+	// deployment is true for a deployment of a multi-deployment model.
+	deployment bool
+	// deploymentName is the name of that deployment, which can be empty. It
+	// lets runOne find the live target again.
 	deploymentName string
 }
 
@@ -328,6 +329,7 @@ func (c *Checker) runAll(level probeLevel) {
 		for _, d := range m.Deployments {
 			t := probeTarget{
 				key:             deploymentKey(m.Name, d.Name),
+				deployment:      true,
 				deploymentName:  d.Name,
 				modelName:       m.Name,
 				provider:        d.Provider,
@@ -387,12 +389,11 @@ func (c *Checker) registered(t probeTarget) bool {
 	if !ok {
 		return false
 	}
-	// Keys are compared because a deployment name can be empty.
-	if len(m.Deployments) == 0 {
-		return t.key == m.Name
+	if !t.deployment {
+		return len(m.Deployments) == 0
 	}
 	return slices.ContainsFunc(m.Deployments, func(d proxy.Deployment) bool {
-		return t.key == deploymentKey(m.Name, d.Name)
+		return d.Name == t.deploymentName
 	})
 }
 
@@ -405,7 +406,7 @@ func (c *Checker) functionalDisabledNow(t probeTarget) bool {
 	if !ok {
 		return false
 	}
-	if t.deploymentName == "" {
+	if !t.deployment {
 		return functionalProbeDisabled(m.FunctionalProbe, nil)
 	}
 	for _, d := range m.Deployments {
