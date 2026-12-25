@@ -138,6 +138,8 @@ function stubFetch({ role = 'org_admin', isSystemAdmin = false, report: rep, csv
       let reply: Reply = { status: 200, body: {} }
       if (url.endsWith('/me')) {
         reply.body = { id: 'u1', role, org_id: 'org-1', is_system_admin: isSystemAdmin, teams: [] }
+      } else if (url.endsWith('/license')) {
+        reply.body = { valid: true, features: ['pii_governance'] }
       } else if (url.includes('/pii/report.csv')) {
         duringCsv?.()
         reply = csv?.() ?? { status: 200, body: 'day,team,model,type,count\n' }
@@ -290,6 +292,37 @@ describe('report content', () => {
     expect(first).toHaveTextContent('Warning: stored policies differ or could not be read.')
     expect(first).toHaveTextContent('This report shows what is enforced. Check the server log')
     expect(first.closest('[class*="print:hidden"]')).toBeNull()
+  })
+
+  it('says that the organization policy cannot be read, also for print', async () => {
+    const base = report()
+    const { container } = await show({
+      stored_policies_match: false,
+      policy: { ...base.policy, configured: false, unreadable: true },
+    })
+    const article = container.querySelector('article')!
+    expect(article).toHaveTextContent('Warning: a stored policy cannot be read.')
+    expect(part('Summary')).toHaveTextContent('requests that need the filter are refused')
+    expect(part('Summary')).not.toHaveTextContent('Pseudonymization is on')
+    expect(part('Effective settings')).toHaveTextContent('A policy is stored but cannot be read.')
+    expect(part('Effective settings')).not.toHaveTextContent('No policy is stored')
+    expect(part('Teams with their own policy')).toHaveTextContent('cannot be shown')
+    expect(part('Teams with their own policy')).not.toHaveTextContent('Every team follows')
+    expect(screen.getByText('Warning: a stored policy cannot be read.').closest('[class*="print:hidden"]')).toBeNull()
+  })
+
+  it('lists the teams whose policy cannot be read', async () => {
+    const base = report()
+    await show({
+      teams: { ...base.teams, total: 2, unreadable_team_ids: ['t-named', 't-other'] },
+      detections: { ...base.detections, total: 1, by_team: [{ team_id: 't-named', name: 'Sales', deleted: false, count: 1 }] },
+    })
+    expect(screen.getByText(/2 teams have a policy that cannot be read/)).toBeInTheDocument()
+    const teams = part('Teams with their own policy')
+    expect(teams).toHaveTextContent('Sales (t-named)')
+    expect(teams).toHaveTextContent('t-other')
+    expect(teams).not.toHaveTextContent('Every team follows')
+    expect(within(teams).queryByRole('table')).not.toBeInTheDocument()
   })
 
   it('keeps the server order and explains every state without claiming more', async () => {
@@ -737,6 +770,7 @@ function everything(): PIIReport {
       total: 18432,
       enabling_pii: 2,
       truncated: true,
+      unreadable_team_ids: ['t7', 't6'],
       items: [
         {
           team_id: 't1',
@@ -878,7 +912,18 @@ describe('report language', () => {
     expect(document.title).toBe('Datenschutzbericht - Zeta - 01.11.2026 bis 30.11.2026')
   })
 
-  it('leaves no English on the German page', async () => {
+  // An unreadable organization policy hides what an unreadable team policy shows.
+  it.each([
+    ['team policies', everything, 'Teams mit nicht lesbarer Richtlinie:'],
+    [
+      'the organization policy',
+      () => {
+        const full = everything()
+        return { ...full, policy: { ...full.policy, configured: false, unreadable: true } }
+      },
+      'Die Richtlinie der Organisation kann nicht gelesen werden.',
+    ],
+  ])('leaves no English on the German page, with %s unreadable', async (_, fixture, expected) => {
     // Word by word of each text node: adjacent elements must not run into one word.
     const words = () => {
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
@@ -889,12 +934,12 @@ describe('report language', () => {
       return found
     }
 
-    const english = await show('/org/privacy/report?lang=en', everything())
+    const english = await show('/org/privacy/report?lang=en', fixture())
     screen.getByTestId('location').textContent = ''
     const englishWords = words()
     english.unmount()
 
-    await show('/org/privacy/report?lang=de', everything())
+    await show('/org/privacy/report?lang=de', fixture())
     screen.getByTestId('location').textContent = ''
     const found = words()
     // The switch names each language in itself, and the address holds `lang=de`.
@@ -904,7 +949,7 @@ describe('report language', () => {
     const shared = [
       // Also German words.
       'deutsch', 'was', 'version', 'text', 'private', 'installation', 'pseudonym', 'last', 'export', 'uploads',
-      'tool', 'software',
+      'tool', 'software', 'filter',
       'voidllm', 'proxy', 'server', 'status', 'team', 'teams', 'name', 'pro', 'enterprise', 'utc', 'csv', 'pdf',
       'ibans', 'mcp', 'alias', 'prompts', 'chat', 'completions', 'embeddings', 'rerank', 'reranking', 'score',
       'anthropic', 'messages', 'responses', 'token', 'dns', 'url', 'reasoning', 'digest',
@@ -916,6 +961,8 @@ describe('report language', () => {
     const german = document.body.textContent!
     expect(german).not.toMatch(/\bPII\b|anonym|konform|compliant|—/i)
     expect(german).toContain('soll die Einhaltung der DSGVO unterstützen')
+    expect(german).toContain('Warnung: Eine gespeicherte Richtlinie kann nicht gelesen werden.')
+    expect(german).toContain(expected)
   })
 
   it('words the states, the download and its failures in German', async () => {

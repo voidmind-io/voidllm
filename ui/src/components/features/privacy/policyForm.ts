@@ -169,7 +169,11 @@ export function validateScores(
     if (data.scope !== 'team') return {}
     if (value > limit) {
       return value === saved
-        ? { hint: `The stricter organization value ${limit} applies.` }
+        ? {
+            hint: data.active
+              ? `The stricter organization value ${limit} applies.`
+              : `The organization value ${limit} is stricter than this one.`,
+          }
         : { error: `A team cannot be above the organization value ${limit}.` }
     }
     if (kept !== undefined && value > kept) {
@@ -203,10 +207,30 @@ export function overLimit(count: number): string | undefined {
   return `The list has ${count} entries, at most ${MAX_TERMS} are allowed. Remove ${excess} to save.`
 }
 
-export const sameTerm = (a: PIITerm, b: PIITerm) =>
-  a.type === b.type && a.term.toLowerCase() === b.term.toLowerCase()
+/**
+ * A term as the server compares it: NFC, one space for every run of white space,
+ * none at the ends. The classes of \s and trim() are not the server's: they also
+ * take U+FEFF, which is part of a term there.
+ */
+const canonicalTerm = (term: string) =>
+  term.normalize('NFC').replace(/\p{White_Space}+/gu, ' ').replace(/^ | $/g, '')
 
-export const sameWord = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+// Equal for all strings that fold alike, and for some more. It spares a
+// regular expression for nearly every pair that differs.
+const roughFold = (s: string) => s.toLowerCase().toUpperCase().toLowerCase()
+
+/** Equality under Unicode simple case folding, as the flags i and u compare. */
+function foldsAlike(a: string, b: string): boolean {
+  const x = canonicalTerm(a)
+  const y = canonicalTerm(b)
+  if (x === y) return true
+  if (roughFold(x) !== roughFold(y)) return false
+  return new RegExp(`^${x.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}$`, 'iu').test(y)
+}
+
+export const sameTerm = (a: PIITerm, b: PIITerm) => a.type === b.type && foldsAlike(a.term, b.term)
+
+export const sameWord = (a: string, b: string) => foldsAlike(a, b)
 
 function rebaseList<T>(before: T[], mine: T[], theirs: T[], same: (a: T, b: T) => boolean): T[] {
   const has = (list: T[], item: T) => list.some((other) => same(other, item))
@@ -296,6 +320,48 @@ export function termError(term: string, count: number, duplicate: boolean): stri
   return undefined
 }
 
+/** Texts around removing a stored policy: the button, the confirmation, the toast. */
+export function removalTexts(
+  scope: PIIScope,
+  {
+    unreadable,
+    licensed,
+    orgPolicy,
+  }: {
+    unreadable: boolean
+    licensed: boolean
+    /**
+     * Set for a team policy removed while the organization policy cannot be
+     * read, or while it is not known whether it can.
+     */
+    orgPolicy?: 'unreadable' | 'unknown'
+  },
+) {
+  const noun = scope === 'org' ? 'organization' : 'team'
+  let after =
+    scope === 'org'
+      ? 'The organization then follows the global configuration. Team policies stay in place.'
+      : 'The team then follows the organization policy only.'
+  let lost = unreadable
+    ? 'The stored settings cannot be read and are deleted with it.'
+    : 'Its always-mask terms are no longer masked.'
+  // Whether the team policy itself can be read is then not known.
+  if (orgPolicy) {
+    after = 'The settings and terms of the team policy are deleted.'
+    lost = orgPolicy === 'unreadable' ? 'The organization policy still has to be replaced or removed.' : ''
+  }
+  const unlicensed = licensed ? '' : ' Creating a new policy needs a Pro license.'
+  return {
+    title: `Remove ${noun} policy`,
+    description: `${[after, lost].filter(Boolean).join(' ')}${unlicensed}`,
+    removed: `${scope === 'org' ? 'Organization' : 'Team'} policy removed`,
+    notRemoved: `The ${noun} policy was not removed. Someone else had changed it; the latest version is loaded.`,
+  }
+}
+
+/** Toast after one's own write that is stored but not enforced yet. */
+export const NOT_IN_FORCE_MESSAGE = 'Change saved, but not in force yet'
+
 /** Message for a failed policy write. */
 export function policyErrorMessage(err: unknown): string {
   if (!(err instanceof ApiError)) return 'Failed to save the privacy policy.'
@@ -306,6 +372,8 @@ export function policyErrorMessage(err: unknown): string {
       return `A team policy can only add protection. ${err.message}`
     case 'pii_policy_invalid':
       return `The policy is not valid. ${err.message}`
+    case 'pii_policy_org_unreadable':
+      return 'The policy was not saved: the organization policy cannot be read. An organization admin has to replace or remove it first. Your changes are kept.'
     case 'feature_unavailable':
       return 'PII governance requires a Pro or Enterprise license. The policy was not changed.'
     default:

@@ -14,9 +14,14 @@ import (
 // middleware. before is the policy the write replaced and after the stored
 // result, nil for none. teamID is empty for an organization policy, and org is
 // the organization policy a team policy adds to, as the write saw it. It does
-// nothing while audit logging is off.
+// nothing while audit logging is off. A replaced policy that could not be read
+// is recorded like the removal of one, without direction and field changes.
 func (h *Handler) auditPIIPolicy(c fiber.Ctx, orgID, teamID string, org db.PIIOrgRead, before, after *db.PIIPolicy) {
 	if h.AuditLogger == nil {
+		return
+	}
+	if before != nil && before.Unreadable {
+		recordUnreadablePIIPolicyChange(c, orgID, teamID, revisionOf(after))
 		return
 	}
 	g := h.piiGlobal()
@@ -59,6 +64,12 @@ func (h *Handler) auditPIIPolicyDelete(c fiber.Ctx, orgID, teamID string, org db
 		h.auditPIIPolicy(c, orgID, teamID, org, previous, nil)
 		return
 	}
+	recordUnreadablePIIPolicyChange(c, orgID, teamID, piiRevisionNone)
+}
+
+// recordUnreadablePIIPolicyChange records a change of a policy that could not
+// be read.
+func recordUnreadablePIIPolicyChange(c fiber.Ctx, orgID, teamID, revisionAfter string) {
 	scope := db.PIIScopeOrg
 	if teamID != "" {
 		scope = db.PIIScopeTeam
@@ -68,7 +79,7 @@ func (h *Handler) auditPIIPolicyDelete(c fiber.Ctx, orgID, teamID string, org db
 		OrgID:          orgID,
 		TeamID:         teamID,
 		RevisionBefore: piiRevisionUnreadable,
-		RevisionAfter:  piiRevisionNone,
+		RevisionAfter:  revisionAfter,
 		Direction:      piipolicy.DirectionUnknown,
 	})
 }

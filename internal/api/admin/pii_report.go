@@ -109,7 +109,8 @@ type piiReportResponse struct {
 	GeneratedAt string          `json:"generated_at"`
 	Version     string          `json:"version"`
 	// StoredPoliciesMatch is false when the stored policies differ from those
-	// this instance enforces, which the report describes.
+	// this instance enforces, which the report describes, or when one of them
+	// cannot be read.
 	StoredPoliciesMatch bool                     `json:"stored_policies_match"`
 	Policy              piiReportPolicy          `json:"policy"`
 	Detectors           piiReportDetectors       `json:"detectors"`
@@ -174,6 +175,10 @@ type piiReportPolicy struct {
 	Configured bool   `json:"configured"`
 	Version    int    `json:"version"`
 	UpdatedAt  string `json:"updated_at,omitempty"`
+	// Unreadable is set when this instance has loaded an organization policy
+	// that cannot be read: it refuses the requests of the organization that
+	// need the filter, and the other fields describe the global configuration.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // piiReportFormatOnly is a detector that matches a format without any check.
@@ -226,12 +231,18 @@ type piiReportTeam struct {
 }
 
 type piiReportTeams struct {
-	// Total and EnablingPII count every team policy, also those cut from
-	// Items.
+	// Total counts the team policies this instance has loaded, also those cut
+	// from Items and those that cannot be read. While the organization policy
+	// cannot be read, no team is listed and Total counts the stored team
+	// policies. EnablingPII counts the listed ones that switch PII on, also
+	// those cut from Items.
 	Total       int             `json:"total"`
 	EnablingPII int             `json:"enabling_pii"`
 	Truncated   bool            `json:"truncated"`
 	Items       []piiReportTeam `json:"items"`
+	// Unreadable lists the teams whose policy this instance has loaded and
+	// cannot read, so that it refuses their requests that need the filter.
+	Unreadable []string `json:"unreadable_team_ids,omitempty"`
 }
 
 // piiReportModel is the protection of requests to one model.
@@ -377,7 +388,7 @@ func (h *Handler) piiReportRequest(c fiber.Ctx) (org *db.Org, f db.PIIUsageFilte
 // GetOrgPIIReport handles GET /api/v1/orgs/:org_id/pii/report.
 //
 // @Summary      Get the data protection report
-// @Description  Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model the PII filter applies to (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
+// @Description  Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model the PII filter applies to (fallbacks included), the detection counts of the period and the configured name recognition model. It describes what the instance has loaded: teams.total counts the team policies it holds, or the stored ones while the organization policy cannot be read. stored_policies_match is false when that differs from what is stored or a policy cannot be read. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true   "Organization ID"
@@ -408,12 +419,7 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	// An unreadable stored copy does not hide what is enforced: the report
 	// then says that the stored policies differ.
 	stored, err := h.DB.ListOrgPIIPolicies(c.Context(), h.EncryptionKey, org.ID)
-	unreadable := errors.Is(err, db.ErrPIIPolicyUnreadable)
-	if unreadable {
-		h.Log.LogAttrs(c.Context(), slog.LevelWarn, "pii report: stored policy unreadable",
-			slog.String("org_id", org.ID), slog.String("error", err.Error()))
-		stored = db.OrgPIIPolicies{}
-	} else if err != nil {
+	if err != nil {
 		h.Log.ErrorContext(c.Context(), "pii report: policies", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
@@ -431,18 +437,24 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	g := enforced.Global
 	orgEff := enforced.OrgEffective
 	teams := piiReportTeamsOf(enforced, labels, h.piiReportMaxList())
+	// An unreadable organization policy leaves no team policy in force; the
+	// stored ones still count.
+	if enforced.OrgUnreadable {
+		teams.Total = len(stored.Teams)
+	}
 	now := h.piiReportNow().UTC()
 	policy := piiReportPolicyOf(g, orgEff, enforced.Org)
 	if stored.Org != nil && enforced.Org != nil && stored.Org.Version == enforced.Org.Version {
 		policy.UpdatedAt = stored.Org.UpdatedAt
 	}
+	policy.Unreadable = enforced.OrgUnreadable
 	policy.NeverMaskActive = g.ModelDetection && policy.NeverMaskCount > 0 && (orgEff.Enabled || teams.EnablingPII > 0)
 	return c.JSON(piiReportResponse{
 		Org:                 piiReportOrg{ID: org.ID, Name: org.Name},
 		Period:              piiReportPeriod{From: f.From.Format(time.RFC3339), To: f.To.Format(time.RFC3339)},
 		GeneratedAt:         now.Format(time.RFC3339),
 		Version:             apihealth.Version,
-		StoredPoliciesMatch: !unreadable && piiPoliciesMatch(enforced, stored),
+		StoredPoliciesMatch: !hasUnreadablePIIPolicy(stored) && piiPoliciesMatch(enforced, stored),
 		Policy:              policy,
 		Detectors:           piiReportDetectorsOf(orgEff, enforced.Detectors),
 		Limits:              piiReportLimitsValue(),
@@ -454,11 +466,27 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	})
 }
 
+// hasUnreadablePIIPolicy reports whether a stored policy could not be read, so
+// that it cannot be compared with what is enforced.
+func hasUnreadablePIIPolicy(stored db.OrgPIIPolicies) bool {
+	if stored.Org != nil && stored.Org.Unreadable {
+		return true
+	}
+	for _, p := range stored.Teams {
+		if p.Unreadable {
+			return true
+		}
+	}
+	return false
+}
+
 // piiPoliciesMatch reports whether the stored policies are the ones in force.
 func piiPoliciesMatch(enforced proxy.PIIEnforcement, stored db.OrgPIIPolicies) bool {
 	teams := make(map[string]piipolicy.Layer, len(stored.Teams))
 	for teamID, p := range stored.Teams {
-		teams[teamID] = *layerOf(p)
+		if layer := layerOf(p); layer != nil {
+			teams[teamID] = *layer
+		}
 	}
 	return enforced.Matches(layerOf(stored.Org), teams)
 }
@@ -563,7 +591,11 @@ func piiReportPolicyOf(g piipolicy.Global, eff piipolicy.View, org *proxy.PIIApp
 // piiReportTeamsOf renders what each team policy in force adds to the
 // organization, teams that turn anonymization on first.
 func piiReportTeamsOf(enforced proxy.PIIEnforcement, labels map[string]db.TeamLabel, limit int) piiReportTeams {
-	out := piiReportTeams{Total: len(enforced.Teams), Items: []piiReportTeam{}}
+	out := piiReportTeams{Total: len(enforced.Teams) + len(enforced.UnreadableTeams), Items: []piiReportTeam{}}
+	out.Unreadable = enforced.UnreadableTeams
+	if len(out.Unreadable) > limit {
+		out.Unreadable, out.Truncated = out.Unreadable[:limit], true
+	}
 	orgEff := enforced.OrgEffective
 	for teamID, team := range enforced.Teams {
 		eff := team.Effective

@@ -218,27 +218,27 @@ func TestPIIPolicyCache_ReloadOrderedByDatabaseMark(t *testing.T) {
 	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return off, nil }); err != nil {
 		t.Fatalf("B: %v", err)
 	}
-	if c.Resolve("o1", "", true).Enabled {
+	if c.Resolve("o1", "").Enabled {
 		t.Fatal("B installed the state it read")
 	}
 	close(bDone)
 	if err := <-aDone; err != nil {
 		t.Fatalf("A: %v", err)
 	}
-	if !c.Resolve("o1", "", true).Enabled {
+	if !c.Resolve("o1", "").Enabled {
 		t.Error("the newer snapshot of reader A must win")
 	}
 
 	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return off, nil }); err != nil {
 		t.Fatalf("stale: %v", err)
 	}
-	if !c.Resolve("o1", "", true).Enabled {
+	if !c.Resolve("o1", "").Enabled {
 		t.Error("an older snapshot replaced a newer one")
 	}
 	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return on, nil }); err != nil {
 		t.Fatalf("equal: %v", err)
 	}
-	if !c.Resolve("o1", "", true).Enabled {
+	if !c.Resolve("o1", "").Enabled {
 		t.Error("an equal snapshot is idempotent")
 	}
 
@@ -246,7 +246,7 @@ func TestPIIPolicyCache_ReloadOrderedByDatabaseMark(t *testing.T) {
 	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return piipolicy.Snapshot{}, failing }); !errors.Is(err, failing) {
 		t.Errorf("err = %v, want the fetch error", err)
 	}
-	if !c.Resolve("o1", "", true).Enabled {
+	if !c.Resolve("o1", "").Enabled {
 		t.Error("a failed reload must keep the installed snapshot")
 	}
 }
@@ -270,7 +270,7 @@ func TestPIIPolicyCache_EqualMarkDeletedOwnerWins(t *testing.T) {
 	if err := c.Reload(context.Background(), fetch(both)); err != nil {
 		t.Fatal(err)
 	}
-	if c.Resolve("o2", "", true).Enabled {
+	if c.Resolve("o2", "").Enabled {
 		t.Error("a snapshot from before the owner was deleted replaced the newer one")
 	}
 }

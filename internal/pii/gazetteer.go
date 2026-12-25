@@ -89,6 +89,11 @@ type GazetteerOptions struct {
 	// terms, so every term matches in any case. It is for operator and policy
 	// terms; the shipped packs keep the rule they were designed with.
 	FullyCaseInsensitive bool
+	// AnySpelling also matches a term where the text spells it differently
+	// without reading differently: in decomposed Unicode form, with other
+	// Unicode spaces, or with several spaces or line breaks between its words.
+	// Spans cover the text as written. It is for policy terms.
+	AnySpelling bool
 }
 
 // GazetteerDetector finds PII spans using a set of gazetteer term lists.
@@ -98,9 +103,9 @@ type GazetteerOptions struct {
 // Case folding: when GazetteerOptions.CaseInsensitive is true, matching
 // uses simple per-rune unicode.ToLower folding (see foldRunes). This does
 // not perform Unicode full case folding, so variants such as "ß" vs "ss",
-// Greek final sigma, and NFC/NFD-different accented forms are not matched.
-// Operators should add spelling and case variants to their gazetteer lists
-// for full coverage.
+// Greek final sigma, and, without GazetteerOptions.AnySpelling,
+// NFC/NFD-different accented forms are not matched. Operators should add
+// spelling and case variants to their gazetteer lists for full coverage.
 type GazetteerDetector struct {
 	matcher *acMatcher
 	opts    GazetteerOptions
@@ -108,6 +113,9 @@ type GazetteerDetector struct {
 	lex *Lexicon
 	// customLists is the number of word lists that are not shipped packs.
 	customLists int
+	// spacedTerms is set when a term holds a space, so that the spacing of a
+	// text matters under GazetteerOptions.AnySpelling.
+	spacedTerms bool
 }
 
 // CustomLists returns the number of the operator's own word lists the
@@ -207,6 +215,7 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 	seen := make(map[termKey]struct{})
 	var terms []acTerm
 	lex := newLexicon()
+	spaced := false
 
 	for _, g := range gazes {
 		if g.Role != "" {
@@ -222,6 +231,10 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 			raw = strings.TrimSpace(raw)
 			if raw == "" {
 				continue
+			}
+			if opts.AnySpelling {
+				raw = piipolicy.CanonicalTerm(raw)
+				spaced = spaced || strings.ContainsRune(raw, ' ')
 			}
 			norm := raw
 			if opts.CaseInsensitive {
@@ -245,7 +258,7 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 		return nil, err
 	}
 
-	return &GazetteerDetector{matcher: matcher, opts: opts, lex: lex}, nil
+	return &GazetteerDetector{matcher: matcher, opts: opts, lex: lex, spacedTerms: spaced}, nil
 }
 
 // Find returns all non-overlapping PII spans in text where a gazetteer term
@@ -315,39 +328,46 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 		return nil, nil
 	}
 
-	// Build rune slice of the original text and a parallel slice for scanning.
-	// When case-insensitive, the scan slice is lowercased via foldRunes — the
-	// same function used for dictionary normalization — guaranteeing a strict
-	// 1:1 rune correspondence between origRunes and scanRunes so that rune
-	// indices computed from automaton output map correctly back to origRunes.
+	// Build the rune slice to scan and, per rune, the byte offset in text it
+	// starts at, followed by len(text). A rune ends where the next one starts,
+	// so matches map back to the text as written. In the canonical form the
+	// runes of one composed character share their offset and a run of white
+	// space is one rune.
 	//
 	// Note: Find assumes valid UTF-8 input. The proxy guarantees this via
 	// Sonic ConfigStd JSON parsing before detection. If the input contains
 	// invalid UTF-8, []rune yields U+FFFD replacement characters whose byte
-	// lengths differ from the original sequences, causing runeByteStart
-	// offsets to be incorrect for the affected positions.
-	origRunes := []rune(text)
+	// lengths differ from the original sequences, causing the offsets to be
+	// incorrect for the affected positions.
+	var origRunes []rune
+	var runeByteStart []int
+	// scanned is origRunes as a string.
+	scanned := text
+	if d.opts.AnySpelling && spelledDifferently(text, d.spacedTerms) {
+		origRunes, runeByteStart = piipolicy.CanonicalRunes(text)
+		scanned = string(origRunes)
+	} else {
+		origRunes = []rune(text)
+		runeByteStart = make([]int, len(origRunes)+1)
+		byteOff := 0
+		for i, r := range origRunes {
+			runeByteStart[i] = byteOff
+			n := utf8.RuneLen(r)
+			if n < 0 {
+				// origRunes comes from []rune(text) so all runes are valid;
+				// treat the impossible case as 1 to avoid corrupting byteOff.
+				n = 1
+			}
+			byteOff += n
+		}
+		runeByteStart[len(origRunes)] = len(text)
+	}
+	// The scan slice is folded by the function used for the dictionary, which
+	// keeps one rune for every rune.
 	scanRunes := origRunes
 	if d.opts.CaseInsensitive {
-		scanRunes = []rune(foldWith(d.opts, text))
+		scanRunes = []rune(foldWith(d.opts, scanned))
 	}
-
-	// Build a rune-index → byte-offset mapping so matches can be converted
-	// back to original byte offsets. runeByteStart[i] is the byte offset of
-	// origRunes[i] in text.
-	runeByteStart := make([]int, len(origRunes)+1)
-	byteOff := 0
-	for i, r := range origRunes {
-		runeByteStart[i] = byteOff
-		n := utf8.RuneLen(r)
-		if n < 0 {
-			// origRunes comes from []rune(text) so all runes are valid;
-			// treat the impossible case as 1 to avoid corrupting byteOff.
-			n = 1
-		}
-		byteOff += n
-	}
-	runeByteStart[len(origRunes)] = len(text)
 
 	// Run the automaton over the (possibly folded) rune slice, applying the
 	// word-boundary filter inline to avoid materializing all raw hits before
@@ -387,7 +407,7 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 			}
 			// Apply word-boundary filter inline so only whole-token hits
 			// are kept; this avoids a separate allocation for all raw hits.
-			if isWordBoundary(origRunes, startRune, pos+1) {
+			if isWordBoundary(origRunes, runeByteStart, startRune, pos+1) {
 				filtered = append(filtered, acMatch{
 					startRune: startRune,
 					endRune:   pos + 1,
@@ -435,18 +455,26 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 }
 
 // isWordBoundary reports whether a match at [startRune, endRune) in runes is
-// at a whole-token boundary. The rune before startRune and the rune after
-// endRune-1 must not be a Unicode letter or digit.
-func isWordBoundary(runes []rune, startRune, endRune int) bool {
+// at a whole-token boundary. The character before startRune and the one after
+// endRune-1 must not start with a Unicode letter or digit. Runes that share a
+// start offset are one character of the text (a letter with marks that do not
+// compose), which a match must not cut.
+func isWordBoundary(runes []rune, starts []int, startRune, endRune int) bool {
 	if startRune > 0 {
-		prev := runes[startRune-1]
-		if unicode.IsLetter(prev) || unicode.IsDigit(prev) {
+		i := startRune - 1
+		if starts[i] == starts[startRune] {
+			return false
+		}
+		for i > 0 && starts[i-1] == starts[i] {
+			i--
+		}
+		if unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]) {
 			return false
 		}
 	}
 	if endRune < len(runes) {
 		next := runes[endRune]
-		if unicode.IsLetter(next) || unicode.IsDigit(next) {
+		if starts[endRune] == starts[endRune-1] || unicode.IsLetter(next) || unicode.IsDigit(next) {
 			return false
 		}
 	}

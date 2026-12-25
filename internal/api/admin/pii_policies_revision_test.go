@@ -187,10 +187,8 @@ func TestPIIPolicy_IfMatchAfterAuthorizationAndValidation(t *testing.T) {
 	}
 
 	unlicensed := newPIIFixture(t, "pii-revision-unlicensed", false, false)
-	for _, method := range []string{"PUT", "DELETE"} {
-		if status, _, _ := unlicensed.callIfMatch(t, method, unlicensed.orgPath(""), unlicensed.orgAdmin, body, ""); status != http.StatusForbidden {
-			t.Errorf("unlicensed %s: status %d, want 403", method, status)
-		}
+	if status, _, _ := unlicensed.callIfMatch(t, "PUT", unlicensed.orgPath(""), unlicensed.orgAdmin, body, ""); status != http.StatusForbidden {
+		t.Errorf("unlicensed PUT: status %d, want 403", status)
 	}
 }
 

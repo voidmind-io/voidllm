@@ -217,6 +217,18 @@ export const de: ReportMessages = {
     text: 'Die in der Datenbank gespeicherten Richtlinien weichen von denen ab, die diese Serverinstanz durchsetzt, oder sie konnten nicht gelesen werden. Dieser Bericht zeigt, was durchgesetzt wird. Zuerst das Serverprotokoll prüfen, dann den Bericht erneut erstellen.',
   },
 
+  unreadable: {
+    title: 'Warnung: Eine gespeicherte Richtlinie kann nicht gelesen werden.',
+    org: 'Die Richtlinie der Organisation kann nicht gelesen werden. Anfragen der Organisation und ihrer Teams, die den Filter benötigen, werden abgelehnt, bis die Richtlinie ersetzt oder entfernt wird. Die Angaben zu Einstellungen und Modellen in diesem Bericht beschreiben nur die Serverkonfiguration.',
+    teams: (n: number) =>
+      `${count(n, 'Team hat eine Richtlinie, die', 'Teams haben eine Richtlinie, die')} nicht gelesen werden kann. Anfragen ${n === 1 ? 'dieses Teams' : 'dieser Teams'}, die den Filter benötigen, werden abgelehnt, bis die Richtlinie ersetzt oder entfernt wird.`,
+    protection: 'Die Richtlinie der Organisation kann nicht gelesen werden, daher werden Anfragen abgelehnt, die den Filter benötigen.',
+    settings: 'Eine Richtlinie ist gespeichert, kann aber nicht gelesen werden.',
+    teamList: 'Teams mit nicht lesbarer Richtlinie:',
+    teamsHidden: 'Die Richtlinien der Teams können nicht angezeigt werden, solange die Richtlinie der Organisation nicht lesbar ist.',
+    incomplete: 'Diese Liste ist möglicherweise unvollständig.',
+  },
+
   head: {
     title: 'Datenschutzbericht',
     intro:
