@@ -3338,7 +3338,8 @@ const unknownPath = "{path}"
 // everything else is only the placeholder.
 func endpointLabel(p string) string {
 	switch p {
-	case "chat/completions", "completions", "embeddings", "models", "rerank", "score",
+	case "chat/completions", "completions", "embeddings", "models",
+		"rerank", "score",
 		"messages", messagesCountTokensPath, "responses",
 		"images/generations", "images/edits", "images/variations",
 		"audio/transcriptions", "audio/translations", "audio/speech":
