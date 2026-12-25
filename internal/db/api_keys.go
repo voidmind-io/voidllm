@@ -93,6 +93,92 @@ func (d *DB) CreateAPIKey(ctx context.Context, params CreateAPIKeyParams) (*APIK
 		return nil, fmt.Errorf("create api key: generate id: %w", err)
 	}
 
+	var key *APIKey
+	err = d.WithTx(ctx, func(q Querier) error {
+		// A session key must never outlive its user.
+		if params.KeyType == "session_key" && params.UserID != nil {
+			if err := d.lockSessionOwner(ctx, q, *params.UserID, ""); err != nil {
+				return err
+			}
+		}
+		var err error
+		key, err = d.insertAPIKey(ctx, q, id.String(), params)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create api key: %w", err)
+	}
+	return key, nil
+}
+
+// CreateSession stores the session key of a sign-in and ends the other sessions
+// of the user, in one transaction. params.UserID names the user.
+// checkedPasswordHash is the stored hash the sign-in verified the password
+// against, or empty for a sign-in without a password. It returns the new key and
+// the key hashes of the ended sessions for cache eviction. It returns
+// ErrNotFound, changing nothing, when the user or the organization is deleted or
+// the stored password is no longer the verified one.
+func (d *DB) CreateSession(ctx context.Context, params CreateAPIKeyParams, checkedPasswordHash string) (*APIKey, []string, error) {
+	if params.UserID == nil {
+		return nil, nil, fmt.Errorf("create session: no user: %w", ErrNotFound)
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, nil, fmt.Errorf("create session: generate id: %w", err)
+	}
+
+	p := d.dialect.Placeholder
+	var key *APIKey
+	var revoked []string
+	err = d.WithTx(ctx, func(q Querier) error {
+		// Organization before user: the lock order of mcp_user_oauth.go.
+		if err := d.lockLiveParent(ctx, q, "organizations", params.OrgID); err != nil {
+			return err
+		}
+		if err := d.lockSessionOwner(ctx, q, *params.UserID, checkedPasswordHash); err != nil {
+			return err
+		}
+		var err error
+		revoked, err = d.deleteSessionKeys(ctx, q, "user_id = "+p(1)+" AND key_type = "+p(2), *params.UserID, "session_key")
+		if err != nil {
+			return err
+		}
+		key, err = d.insertAPIKey(ctx, q, id.String(), params)
+		return err
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("create session: %w", err)
+	}
+	return key, revoked, nil
+}
+
+// lockSessionOwner touches the row of the user who gets a session, which takes
+// its row lock until the transaction ends: a concurrent deletion or password
+// change either waits, and then ends the new session, or has committed, and this
+// update matches nothing. With a passwordHash the stored hash must still be that
+// one.
+func (d *DB) lockSessionOwner(ctx context.Context, q Querier, userID, passwordHash string) error {
+	args := d.newQueryArgs()
+	query := "UPDATE users SET updated_at = updated_at WHERE id = " + args.bind(userID) + " AND deleted_at IS NULL"
+	if passwordHash != "" {
+		query += " AND password_hash = " + args.bind(passwordHash)
+	}
+	result, err := q.ExecContext(ctx, query, args.args...)
+	if err != nil {
+		return translateError(err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("lock session owner rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// insertAPIKey inserts an api_keys row using q and returns it.
+func (d *DB) insertAPIKey(ctx context.Context, q Querier, id string, params CreateAPIKeyParams) (*APIKey, error) {
 	p := d.dialect.Placeholder
 	insertQuery := "INSERT INTO api_keys " +
 		"(id, key_hash, key_hint, key_type, name, " +
@@ -109,63 +195,29 @@ func (d *DB) CreateAPIKey(ctx context.Context, params CreateAPIKeyParams) (*APIK
 	selectQuery := "SELECT " + apiKeySelectColumns +
 		" FROM api_keys WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
-	var key *APIKey
-	err = d.WithTx(ctx, func(q Querier) error {
-		// A session key must never outlive its user. Touching the owning
-		// user row first takes its row lock, so a concurrent
-		// DeleteUserAndCleanup either waits for this transaction (and then
-		// deletes the new session) or has already committed (and this
-		// update matches nothing). Either way no live session row is left
-		// behind for a soft-deleted user.
-		if params.KeyType == "session_key" && params.UserID != nil {
-			result, lockErr := q.ExecContext(ctx,
-				"UPDATE users SET updated_at = updated_at WHERE id = "+p(1)+" AND deleted_at IS NULL",
-				*params.UserID)
-			if lockErr != nil {
-				return translateError(lockErr)
-			}
-			n, rowsErr := result.RowsAffected()
-			if rowsErr != nil {
-				return fmt.Errorf("lock session owner rows affected: %w", rowsErr)
-			}
-			if n == 0 {
-				return ErrNotFound
-			}
-		}
-
-		_, execErr := q.ExecContext(ctx, insertQuery,
-			id.String(),
-			params.KeyHash,
-			params.KeyHint,
-			params.KeyType,
-			params.Name,
-			params.OrgID,
-			params.TeamID,
-			params.UserID,
-			params.ServiceAccountID,
-			params.DailyTokenLimit,
-			params.MonthlyTokenLimit,
-			params.RequestsPerMinute,
-			params.RequestsPerDay,
-			params.DailyCostLimit,
-			params.MonthlyCostLimit,
-			params.ExpiresAt,
-			params.CreatedBy,
-			params.TokensPerMinute,
-		)
-		if execErr != nil {
-			return translateError(execErr)
-		}
-
-		row := q.QueryRowContext(ctx, selectQuery, id.String())
-		var scanErr error
-		key, scanErr = scanAPIKey(row)
-		return scanErr
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create api key: %w", err)
+	if _, err := q.ExecContext(ctx, insertQuery,
+		id,
+		params.KeyHash,
+		params.KeyHint,
+		params.KeyType,
+		params.Name,
+		params.OrgID,
+		params.TeamID,
+		params.UserID,
+		params.ServiceAccountID,
+		params.DailyTokenLimit,
+		params.MonthlyTokenLimit,
+		params.RequestsPerMinute,
+		params.RequestsPerDay,
+		params.DailyCostLimit,
+		params.MonthlyCostLimit,
+		params.ExpiresAt,
+		params.CreatedBy,
+		params.TokensPerMinute,
+	); err != nil {
+		return nil, translateError(err)
 	}
-	return key, nil
+	return scanAPIKey(q.QueryRowContext(ctx, selectQuery, id))
 }
 
 // GetAPIKey retrieves an active API key by its ID.
@@ -478,46 +530,25 @@ func (d *DB) RevokeSessionKey(ctx context.Context, keyID string) ([]string, erro
 	return hashes, nil
 }
 
-// RevokeUserSessions hard-deletes all session keys for a user, including their
-// model and MCP access rows, in one transaction. Called during login and OIDC
-// callback to ensure only one session exists per user. Session keys are
-// ephemeral, so no audit trail is needed and a hard delete keeps the api_keys
-// table from filling up with dead sessions. It returns the deleted key hashes
-// so the caller can evict them from caches.
-func (d *DB) RevokeUserSessions(ctx context.Context, userID string) ([]string, error) {
-	p := d.dialect.Placeholder
-	where := "user_id = " + p(1) + " AND key_type = " + p(2)
-
-	var hashes []string
-	err := d.WithTx(ctx, func(q Querier) error {
-		var err error
-		hashes, err = d.deleteSessionKeys(ctx, q, where, userID, "session_key")
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("revoke user sessions %s: %w", userID, err)
-	}
-	return hashes, nil
-}
-
 // ChangePasswordAndRevokeOtherSessions atomically updates a user's password hash
 // and hard-deletes all session keys for that user except the one identified by
 // exceptKeyID. Both operations run in a single transaction: if either fails the
 // whole operation is rolled back so the DB is never left in a partially-updated
 // state. It returns the key hashes of the revoked sessions so the caller can
 // evict them from caches, or ErrNotFound if the user does not exist or has been
-// soft-deleted.
-func (d *DB) ChangePasswordAndRevokeOtherSessions(ctx context.Context, userID, newPasswordHash, exceptKeyID string) ([]string, error) {
+// soft-deleted, or when the stored password is no longer checkedPasswordHash,
+// the one the current password was verified against.
+func (d *DB) ChangePasswordAndRevokeOtherSessions(ctx context.Context, userID, checkedPasswordHash, newPasswordHash, exceptKeyID string) ([]string, error) {
 	p := d.dialect.Placeholder
 
 	updateQuery := "UPDATE users SET password_hash = " + p(1) +
 		", updated_at = CURRENT_TIMESTAMP" +
-		" WHERE id = " + p(2) + " AND deleted_at IS NULL"
+		" WHERE id = " + p(2) + " AND deleted_at IS NULL AND password_hash = " + p(3)
 	where := "user_id = " + p(1) + " AND key_type = " + p(2) + " AND id != " + p(3)
 
 	var hashes []string
 	err := d.WithTx(ctx, func(q Querier) error {
-		result, err := q.ExecContext(ctx, updateQuery, newPasswordHash, userID)
+		result, err := q.ExecContext(ctx, updateQuery, newPasswordHash, userID, checkedPasswordHash)
 		if err != nil {
 			return fmt.Errorf("update password hash: %w", translateError(err))
 		}

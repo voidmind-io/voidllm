@@ -134,18 +134,6 @@ func (a *Application) playgroundTunnel() fiber.Handler {
 	}
 }
 
-// warnIfSinglePortTLS emits one WARN when admin TLS is configured but the
-// admin port is sharing the proxy port (TLS termination unsupported there).
-func (a *Application) warnIfSinglePortTLS(adminPort int) {
-	if a.cfg.Server.Admin.TLS.Enabled {
-		a.log.LogAttrs(context.Background(), slog.LevelWarn,
-			"admin TLS configured but ignored in single-port mode",
-			slog.Int("admin_port", adminPort),
-			slog.Int("proxy_port", a.cfg.Server.Proxy.Port),
-		)
-	}
-}
-
 // warnIfMCPWriteTimeoutFinite emits one WARN at startup when the MCP gateway
 // is active and writeTimeout — the effective WriteTimeout of whichever Fiber
 // app serves the MCP routes (a.proxyApp in single-port mode, a.adminApp in
@@ -370,7 +358,15 @@ func (a *Application) setupRoutes() {
 
 	if adminPort == 0 || adminPort == a.cfg.Server.Proxy.Port {
 		// Single-port mode: admin routes share the proxy app.
-		a.warnIfSinglePortTLS(adminPort)
+		// TLS is only supported on a separate admin port, so say so instead of
+		// silently serving plain HTTP.
+		if a.cfg.Server.Admin.TLS.Enabled {
+			a.log.LogAttrs(context.Background(), slog.LevelWarn,
+				"admin TLS configured but ignored in single-port mode",
+				slog.Int("admin_port", adminPort),
+				slog.Int("proxy_port", a.cfg.Server.Proxy.Port),
+			)
+		}
 		admin.RegisterRoutes(a.proxyApp, a.adminHandler, a.keyCache, a.hmacSecret, a.auditLogger)
 
 		// MCP routes live on a.proxyApp in single-port mode, so its
@@ -498,8 +494,9 @@ func (a *Application) setupRoutes() {
 }
 
 // startListening launches goroutines that call Listen on the Fiber app(s).
-// Errors are logged via the instance logger. startListening must be called
-// after setupRoutes.
+// In dual-port mode the admin app serves TLS when server.admin.tls.enabled is
+// set; the proxy app always serves plain HTTP. Errors are logged via the
+// instance logger. startListening must be called after setupRoutes.
 func (a *Application) startListening() {
 	proxyAddr := fmt.Sprintf(":%d", a.cfg.Server.Proxy.Port)
 
@@ -521,12 +518,12 @@ func (a *Application) startListening() {
 
 	// Dual-port mode.
 	adminAddr := fmt.Sprintf(":%d", a.cfg.Server.Admin.Port)
-	adminTLS := a.cfg.Server.Admin.TLS.Enabled
+	adminTLS := a.cfg.Server.Admin.TLS
 	a.log.LogAttrs(context.Background(), slog.LevelInfo, "starting servers",
 		slog.String("proxy_addr", proxyAddr),
 		slog.String("admin_addr", adminAddr),
 		slog.String("mode", "split"),
-		slog.Bool("admin_tls", adminTLS),
+		slog.Bool("admin_tls", adminTLS.Enabled),
 	)
 	go func() {
 		if err := a.proxyApp.Listen(proxyAddr); err != nil {
@@ -536,27 +533,26 @@ func (a *Application) startListening() {
 		}
 	}()
 	go func() {
-		if adminTLS {
-			certFile := a.cfg.Server.Admin.TLS.Cert
-			keyFile := a.cfg.Server.Admin.TLS.Key
-			if err := a.adminApp.Listen(adminAddr, fiber.ListenConfig{
-				CertFile:    certFile,
-				CertKeyFile: keyFile,
-			}); err != nil {
-				a.log.LogAttrs(context.Background(), slog.LevelError, "admin server stopped",
-					slog.String("error", err.Error()),
-					slog.Bool("tls", true),
-					slog.String("cert", certFile),
-					slog.String("key", keyFile),
-				)
-			}
+		// Without certificate paths Fiber serves plain HTTP. With them it
+		// serves TLS only and fails if the key pair cannot be loaded.
+		var listenCfg fiber.ListenConfig
+		if adminTLS.Enabled {
+			listenCfg.CertFile = adminTLS.Cert
+			listenCfg.CertKeyFile = adminTLS.Key
+		}
+		err := a.adminApp.Listen(adminAddr, listenCfg)
+		if err == nil {
 			return
 		}
-		if err := a.adminApp.Listen(adminAddr); err != nil {
-			a.log.LogAttrs(context.Background(), slog.LevelError, "admin server stopped",
-				slog.String("error", err.Error()),
+		attrs := []slog.Attr{slog.String("error", err.Error())}
+		if adminTLS.Enabled {
+			attrs = append(attrs,
+				slog.Bool("tls", true),
+				slog.String("cert", adminTLS.Cert),
+				slog.String("key", adminTLS.Key),
 			)
 		}
+		a.log.LogAttrs(context.Background(), slog.LevelError, "admin server stopped", attrs...)
 	}()
 }
 

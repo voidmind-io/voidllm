@@ -29,12 +29,12 @@ server:
   proxy:
     port: 8080              # Proxy port — LLM clients connect here
     read_timeout: 30s
-    write_timeout: 120s     # Absolute response write deadline; raise for longer streams - see MCP "Write timeout and long-lived streams" below for why this also caps MCP subscriptions/listen
+    write_timeout: 120s     # Fixed deadline for writing a whole response; raise it for long streams. See MCP "Write timeout and long-lived streams" below
     idle_timeout: 60s
     drain_timeout: 25s      # Graceful shutdown drain window (5s–120s)
-    # Hard cap on a single streaming response, used when the model sets no
-    # timeout of its own. Default 5m; accepted range 10s–1h inclusive.
-    max_stream_duration: 5m
+    max_stream_duration: 5m # Longest a streaming response may last when its model has no timeout.
+                            # 10s to 1h inclusive, other positive values stop startup;
+                            # 0s, a negative value or unset = 5m
     max_request_body: 20971520  # Largest accepted request body in bytes. Default 20 MB, maximum 100 MB
 
   # Optional: separate admin port for UI + Admin API
@@ -69,33 +69,49 @@ endpoints, so it stays low by default. Dual-port operators who want larger Playg
 raise `server.admin.max_request_body` deliberately, up to `server.proxy.max_request_body`. A request
 over the limit is answered with `413` and the JSON error `request_too_large`.
 
-**Streaming and timeouts.** Several independent settings can end a streaming response, and
-whichever is reached first wins.
+### Time limits of streaming responses
 
-`max_stream_duration` is a hard wall-clock cap on a single streaming response, measured from
-when VoidLLM begins streaming the upstream response to the client. It is not reset by
-activity: a stream still producing tokens is aborted once the cap is reached. When it fires,
-VoidLLM cancels the upstream request and logs `stream timeout exceeded, aborting upstream
-connection`. Depending on the provider, the upstream's own logs may then show only a client
-cancellation, or no error at all, which can make the cutoff look like a model failure.
+**Stream duration limit** (`server.proxy.max_stream_duration`). It limits the total time from the
+moment VoidLLM starts passing the upstream response to the client. The wait for the upstream's first
+response does not count, and data that keeps flowing does not extend the limit. When it is reached,
+VoidLLM cancels the upstream request and logs this warning, without a model name or request ID:
 
-A per-model `timeout` **replaces** this global value rather than combining with it. A model
-with `timeout: 30s` is capped at 30 seconds even when `max_stream_duration` is an hour, and a
-model with `timeout: 10m` streams for ten minutes despite a 5m global cap.
+```
+stream timeout exceeded, aborting upstream connection
+```
 
-`write_timeout` is a separate absolute deadline on writing the response, and it is likewise
-not refreshed by streaming activity, so it can truncate a stream on its own. Raising it does
-not extend a stream beyond the effective duration cap, and raising that cap does not help
-while `write_timeout` is shorter, so a long stream needs both to be large enough.
+A client that is still connected normally gets a final error event in the stream instead of the end
+marker, and the usage record has status 502; a stream that has already ended successfully counts as
+complete. The upstream only sees its client go away. Its logs show that or nothing at all, so the
+cut is easily mistaken for a fault of the model.
 
-`idle_timeout` governs idle keep-alive connections, not the duration of an active streaming
-response.
+**Model timeout** (`timeout` on a model entry). It replaces the global limit for that model; the two
+are not combined, and the smaller one does not win. With a global limit of 5m, `timeout: 30m` lets
+that model stream for 30 minutes, and `timeout: 1m` cuts it after one minute. The range of 10s to 1h
+is not enforced for it. With fallback, the timeout of the model that finally answers counts.
 
-Reasoning-heavy models and long agentic completions can exceed the 5m default. When serving
-them, raise `max_stream_duration` (or set a per-model `timeout`) together with `write_timeout`.
-Requests issued through the admin UI's playground are tunneled in-process, and they may be
-capped slightly below the hosting server's `write_timeout` no matter how the settings above
-are configured.
+**Write deadline** (`server.proxy.write_timeout`, default 120s, at least 1s; a negative value is
+accepted and means no deadline on the proxy port). A separate, fixed deadline for writing the
+response. Successful writes do not renew it, so it can cut a healthy stream on its own. The stream
+is cut as soon as a write fails at or after the deadline, so a silent stream can stay open longer.
+The connection then simply breaks: the client gets neither the end marker nor an error event.
+Whichever of the two limits is reached first ends the stream, so raising only one does not help when
+the other is shorter. With the defaults (120s and 5m) the write deadline comes first, and raising
+only the stream limit has no effect.
+
+`idle_timeout` (default 60s) concerns kept-alive connections waiting for their next request, not a
+response in progress.
+
+Reasoning models and long agent runs can need more than the defaults. Raise `write_timeout` together
+with either `max_stream_duration` or the model's `timeout`.
+
+**Playground.** Its requests run through VoidLLM itself, inside the process that serves the UI. They
+get an additional limit below the write deadline of the port that serves the UI, so that the stream
+ends in an orderly way before the connection is cut: 15 seconds below it, or half of it when the
+deadline is 15 seconds or less. This limit only ever shortens a stream. With a separate admin port,
+that port's write deadline follows `server.proxy.write_timeout` but stays between 30s and 120s, so a
+Playground stream there ends after at most 105 seconds whatever is configured. Clients on the proxy
+port are not affected.
 
 ## Database
 
@@ -133,9 +149,11 @@ models:
     provider: ollama              # openai, anthropic, azure, gemini, vertex, bedrock, vllm, ollama, custom
     base_url: http://localhost:11434/v1
     api_key: ${OLLAMA_KEY}        # Optional, depends on provider
-    # timeout: 10m                # Optional. Replaces server.proxy.max_stream_duration
-                                  # for this model, for both streaming and non-streaming
-                                  # requests. Omit to use the global cap.
+    # timeout: 10m                # Optional duration. Streaming: replaces server.proxy.max_stream_duration
+                                  # for this model. Non-streaming: limits the whole upstream call.
+                                  # Unset: streams use the global limit; non-streaming requests get no total
+                                  # limit from either setting, only a wait of at most 10 minutes per
+                                  # attempt, after the request is sent, for the upstream to begin its response.
     # drop_params: [temperature, top_p]  # Optional. Request parameters removed from the body
                                   # before it is forwarded to this model's upstream.
     aliases:                      # Alternative names clients can use
@@ -762,7 +780,7 @@ settings:
 | `settings.pii.gazetteer.dirs[]` | none | Directories of `*.txt` term files. The file format, including the optional `# role:` and `# match:` headers, is described in [PII Pseudonymization](security/pii.md#extending-the-lists). |
 | `settings.pii.gazetteer.terms[]` | none | Inline term sets with a required `type` and a list of `values`. |
 | `settings.pii.gazetteer.options.case_insensitive` | `true` | Case folding for the term lists. The word-level packs always require a capitalized word. |
-| `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. With `model_dir`, VoidLLM does not start when the helper cannot start. With a catalog `model` the download and the helper start run in the background. While the helper is unavailable (this includes the time of the first download), no request is sent to a destination the PII filter applies to: a destination without the filter, for example a fallback, can still serve it with the text unchanged, otherwise the answer is `503`, and `/readyz` reports not ready. |
+| `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. With `model_dir`, VoidLLM does not start when the helper cannot start. With a catalog `model` the download and the helper start run in the background. While the helper is unavailable (this includes the time of the first download), no request is sent to a destination the PII filter applies to: a destination without the filter, for example a fallback, can still serve it with the text unchanged, otherwise the answer is `503`, and `/readyz` reports not ready (not in `mode: remote`, see [Helper as its own service](#helper-as-its-own-service)). |
 | `settings.pii.ner.mode` | `managed` | Where the helper runs. `managed`: VoidLLM starts it (all editions). `sidecar`: it runs next to VoidLLM and is reached over a Unix socket. `remote`: it runs as its own service and is reached over HTTPS. `sidecar` and `remote` need an Enterprise license. See [Helper as its own service](#helper-as-its-own-service). |
 | `settings.pii.ner.socket` | none | Only `sidecar`, required: absolute path of the helper's Unix socket, at most 104 bytes. Keep it in a directory that only VoidLLM and the helper can enter: whoever listens there receives the texts and the token. VoidLLM warns at startup when the directory is writable by its group or by others. |
 | `settings.pii.ner.url` | none | Only `remote`, required: `https` URL of the helper, without user info, query or fragment, with a port from 1 to 65535 if it names one. A path is kept as a prefix. Proxy environment variables are not used and redirects are not followed. It must lead to one helper, or to helpers with the same token and model; spreading load over differently configured helpers is not supported. |
@@ -786,7 +804,7 @@ settings:
 | `settings.pii.ner.timeout` | `2s` | Deadline of the whole model call of one request, up to `1m`, including the time the request [waits for a busy helper](security/pii.md#busy-helper). A first request with a long history can need more, and so do several long texts at once, also on a [GPU](pii-ner.md#gpu) (`5s` is a good start there); see [Latency](security/pii.md#latency). |
 | `settings.pii.ner.socket_dir` | empty | Directory for the helper socket and token file, created with mode `0700`, at most 60 bytes long. Empty: a `voidllm-ner` directory in `$XDG_RUNTIME_DIR` when that is a directory owned by you with mode `0700`, otherwise a `ner` directory next to the SQLite file, otherwise a new directory with a random name below the system temp directory. |
 | `settings.pii.ner.cache.enabled` | `true` | Cache of checked texts: span offsets only, per organization, memory only. See [Cache](security/pii.md#cache). |
-| `settings.pii.ner.cache.ttl` | `10m` | How long a cache entry is served. Validated only when the cache is enabled. |
+| `settings.pii.ner.cache.ttl` | `10m` | How long a cache entry is served after its last use, at most six times this counted from when it was stored. Validated only when the cache is enabled. |
 | `settings.pii.ner.cache.max_entries` | `100000` | Entry cap; the least recently used entry is evicted first. Validated only when the cache is enabled. |
 | `settings.pii.ner.never_mask[]` | none | Words or phrases that never count as model hits, matched case-insensitively as whole words. Applies to model spans only, never to rule or checksum spans. At most 1,000 entries of at most 100 characters, none empty. See [Tuning](security/pii.md#tuning). |
 | `settings.pii.ner.context_rule` | `true` | Switches the determiner context rule of the [common word filter](security/pii.md#common-word-filter). |
@@ -807,7 +825,10 @@ VoidLLM starts whether or not the helper is reachable or licensed. It asks the h
 | Helper ready, license includes the service | `200` | `"pii_detector":"ok"` |
 | Helper ready or without its own license, the license of VoidLLM does not include the service | `200` | `"pii_detector":"license_required"` |
 | Helper without a valid license, the license of VoidLLM includes the service | `200` | `"pii_detector":"helper_license_required"` |
-| Helper not ready for any other reason, whatever the license of VoidLLM | `503` | `"pii_detector":"down"` and `"pii_detector_reason"`: `loading`, `unreachable`, `unauthorized`, `wrong_model`, `unsupported_labels` or `invalid_response` |
+| Helper not ready for any other reason, whatever the license of VoidLLM, `mode: sidecar` (and `managed`) | `503` | `"pii_detector":"down"` and `"pii_detector_reason"`: `loading`, `unreachable`, `unauthorized`, `wrong_model`, `unsupported_labels` or `invalid_response` |
+| The same in `mode: remote` | `200` | `"status":"ok"`, `"pii_detector":"down"` and `"pii_detector_reason"` as above |
+
+In `mode: sidecar`, as with the managed helper, every instance has a helper of its own, so a load balancer can send requests to an instance whose helper works. A central helper (`mode: remote`) is shared: its outage would take every instance out of the load balancer at once, with the API, the UI and the models without the PII filter. VoidLLM therefore stays ready, and only the requests that need detection are refused with `503`. Watch `pii_detector` in `/readyz` or the metric `voidllm_pii_ner_up` to notice the outage. A database error and a shutdown answer `503` in every mode.
 
 A missing license never makes VoidLLM unready, so the license page stays reachable to enter a key. Requests that need detection are still refused. A helper without a license does not report anything else, so a wrong token or model only shows once it is licensed.
 

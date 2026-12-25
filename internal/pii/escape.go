@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -328,6 +329,34 @@ type escapeHit struct {
 	start, end int
 	level      int
 	typ        string
+	// read is the readings of the text the finding belongs to, see
+	// separatingDetector. A deeper finding explains an escape sequence only
+	// for findings of the same reading.
+	read reading
+}
+
+// reading is a way of searching a text for addresses.
+type reading uint8
+
+const (
+	// readNow is what the detectors report.
+	readNow reading = 1 << iota
+	// readBefore is what they would report with addresses searched as ASCII
+	// only and overlapping matches not joined.
+	readBefore
+	// readBoth is a finding of a detector that does not tell the two apart.
+	readBoth = readNow | readBefore
+)
+
+// separatingDetector is implemented by the rules detector, whose findings
+// linked to an email address are wider than what its recognizers find one by
+// one. An escaped text is searched in both readings and each is aligned with
+// the escape sequences on its own: what the narrower one takes in of them is
+// not lost because a wider finding lies next to it, and the wider one adds no
+// escaped white space to it.
+type separatingDetector interface {
+	separately(text string) (asBefore, besideAddresses []Span)
+	readings(text string) (now, before []Span, differ bool)
 }
 
 // hitIndex answers whether any hit of one level or deeper overlaps a range.
@@ -351,26 +380,34 @@ func compareHits(a, b escapeHit) int {
 		return b.end - a.end
 	case a.typ != b.typ:
 		return strings.Compare(a.typ, b.typ)
+	case a.level != b.level:
+		return b.level - a.level
 	}
-	return b.level - a.level
+	return int(a.read) - int(b.read)
 }
 
-// newHitIndexes returns, for every level, the index of the hits of that level
+// levelIndex holds the hit index of each reading, by reading value: the hits
+// that share a reading with it.
+type levelIndex [readBoth + 1]hitIndex
+
+// newHitIndexes returns, for every level, the indexes of the hits of that level
 // and deeper. sorted must be ordered by start.
-func newHitIndexes(sorted []escapeHit, levels int) []hitIndex {
-	out := make([]hitIndex, levels)
+func newHitIndexes(sorted []escapeHit, levels int) []levelIndex {
+	out := make([]levelIndex, levels)
 	for level := 1; level < levels; level++ {
-		x := &out[level]
-		for _, h := range sorted {
-			if h.level < level {
-				continue
+		for read := readNow; read <= readBoth; read++ {
+			x := &out[level][read]
+			for _, h := range sorted {
+				if h.level < level || h.read&read == 0 {
+					continue
+				}
+				end := h.end
+				if n := len(x.maxEnd); n > 0 {
+					end = max(end, x.maxEnd[n-1])
+				}
+				x.starts = append(x.starts, h.start)
+				x.maxEnd = append(x.maxEnd, end)
 			}
-			end := h.end
-			if n := len(x.maxEnd); n > 0 {
-				end = max(end, x.maxEnd[n-1])
-			}
-			x.starts = append(x.starts, h.start)
-			x.maxEnd = append(x.maxEnd, end)
 		}
 	}
 	return out
@@ -420,24 +457,31 @@ func cuts(views []textView, j, pos int) (escapeUnit, bool) {
 // as the "n" of "\n" read as the first letter of a word. When a deeper view
 // finds something in the same place, the sequence is not part of the value and
 // is left out; otherwise the whole sequence is taken in.
-func alignHit(h *escapeHit, views []textView, deeper []hitIndex) {
+func alignHit(h *escapeHit, views []textView, deeper []levelIndex) {
 	for j := h.level + 1; j < len(views); j++ {
-		explained := deeper[j].overlaps(h.start, h.end)
+		explained := deeper[j][h.read].overlaps(h.start, h.end)
 		if u, cut := cuts(views, j, h.start); cut {
-			if explained {
+			if explained || h.read == readNow && blank(views[j], u) {
 				h.start = int(u.srcEnd)
 			} else {
 				h.start = int(u.srcStart)
 			}
 		}
 		if u, cut := cuts(views, j, h.end); cut {
-			if explained {
+			if explained || h.read == readNow && blank(views[j], u) {
 				h.end = int(u.srcStart)
 			} else {
 				h.end = int(u.srcEnd)
 			}
 		}
 	}
+}
+
+// blank reports whether the unit u of v stands for white space or a control
+// character, which is no part of a value.
+func blank(v textView, u escapeUnit) bool {
+	r, _ := utf8.DecodeRuneInString(v.text[u.viewStart:u.viewEnd])
+	return unicode.IsSpace(r) || unicode.IsControl(r)
 }
 
 // valueSpan is a span of a source text together with the value it stands for,
@@ -451,12 +495,13 @@ type valueSpan struct {
 // spans in offsets of the text, sorted and without overlaps.
 func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 	var hits []escapeHit
-	add := func(level int, found []Span) {
+	// add records the spans found in the part of a view that starts at off.
+	add := func(level, off int, found []Span, read reading) {
 		view := &views[level]
 		hits = slices.Grow(hits, len(found))
 		for _, s := range found {
 			if s.Start < s.End {
-				hits = append(hits, escapeHit{start: view.srcStart(s.Start), end: view.srcEnd(s.End), level: level, typ: s.Type})
+				hits = append(hits, escapeHit{start: view.srcStart(off + s.Start), end: view.srcEnd(off + s.End), level: level, typ: s.Type, read: read})
 			}
 		}
 	}
@@ -464,10 +509,26 @@ func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 	// of them: a name may be introduced where only one view can read it.
 	learned := make(map[string]bool)
 	ranges := make([][][2]int, len(views))
+	// split is set when the two readings of separatingDetector differ anywhere.
+	// Until that is known, the findings they share have no reading.
+	split := false
 	for level := range views {
 		view := &views[level]
 		ranges[level] = scanRanges(view, level)
 		for _, d := range detectors {
+			if sep, ok := d.(separatingDetector); ok {
+				for _, r := range ranges[level] {
+					now, before, differ := sep.readings(view.text[r[0]:r[1]])
+					if !differ {
+						add(level, r[0], now, 0)
+						continue
+					}
+					split = true
+					add(level, r[0], now, readNow)
+					add(level, r[0], before, readBefore)
+				}
+				continue
+			}
 			var found []Span
 			var err error
 			if _, only := d.(decodedOnly); only {
@@ -484,7 +545,7 @@ func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 			if err != nil {
 				return nil, err
 			}
-			add(level, found)
+			add(level, 0, found, readBoth)
 		}
 	}
 	for _, d := range detectors {
@@ -499,11 +560,26 @@ func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 			if err != nil {
 				return nil, err
 			}
-			add(level, found)
+			add(level, 0, found, readBoth)
 		}
 	}
 	if len(hits) == 0 {
 		return nil, nil
+	}
+
+	// Where the readings are the same everywhere, one hit stands for both.
+	// Otherwise each is aligned on its own.
+	for i, n := 0, len(hits); i < n; i++ {
+		if hits[i].read != 0 {
+			continue
+		}
+		if !split {
+			hits[i].read = readBoth
+			continue
+		}
+		hits[i].read = readNow
+		hits = append(hits, hits[i])
+		hits[len(hits)-1].read = readBefore
 	}
 
 	// The same hit is often found twice, by a detector and again by the pass

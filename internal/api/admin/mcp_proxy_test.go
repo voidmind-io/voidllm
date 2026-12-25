@@ -117,7 +117,11 @@ func proxyGet(t *testing.T, app *fiber.App, alias, key string) *http.Response {
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	timeout := testTimeout
+	if alias == "voidllm" {
+		timeout = sseReadTimeout // the built-in server answers with an SSE stream
+	}
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: timeout})
 	if err != nil {
 		t.Fatalf("app.Test GET /api/v1/mcp/%s: %v", alias, err)
 	}

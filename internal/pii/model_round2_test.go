@@ -235,7 +235,7 @@ func TestModel_PropagationAddsNoDuplicateSpans(t *testing.T) {
 	t.Parallel()
 	m := &fakeModel{rules: []rule{{"Friedhelm Quast", "NAME", 0.95}}}
 	f := modelEngine(t, m, ModelOptions{}).NewFilter("org")
-	md, err := f.modelSpans(context.Background(), []string{"Friedhelm Quast ruft an", "Danke Friedhelm Quast, alles gut"})
+	md, err := f.modelSpans(context.Background(), f.detectors, []string{"Friedhelm Quast ruft an", "Danke Friedhelm Quast, alles gut"})
 	if err != nil {
 		t.Fatal(err)
 	}

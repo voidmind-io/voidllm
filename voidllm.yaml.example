@@ -220,8 +220,6 @@ models:
     type: chat
     strategy: round-robin            # round-robin, least-latency, weighted, priority
     max_retries: 2                   # Retry across deployments on failure
-    aliases:
-      - smart
     max_context_tokens: 128000
     pricing:
       input_per_1m:  2.50

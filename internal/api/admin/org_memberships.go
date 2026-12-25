@@ -350,7 +350,7 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 		return err
 	}
 
-	m, err := h.DB.UpdateOrgMembership(c.Context(), membershipID, db.UpdateOrgMembershipParams{
+	m, roleChanged, err := h.DB.ChangeOrgMembership(c.Context(), membershipID, db.UpdateOrgMembershipParams{
 		Role:              req.Role,
 		DailyTokenLimit:   req.DailyTokenLimit,
 		MonthlyTokenLimit: req.MonthlyTokenLimit,
@@ -372,7 +372,11 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 	// enforced immediately, here and on other instances. A full reload (rather
 	// than patching entries in place) cannot lose a race with the periodic
 	// reload: it always reflects the DB state as of when it ran.
-	h.refreshKeyCaches(c.Context(), "update org membership", auth.KeyInvalidationReload)
+	if roleChanged {
+		h.refreshKeyCachesForRole(c.Context(), "update org membership", existing.UserID, existing.OrgID)
+	} else {
+		h.refreshKeyCaches(c.Context(), "update org membership", auth.KeyInvalidationReload)
+	}
 
 	return c.JSON(orgMembershipToResponse(m))
 }
@@ -387,7 +391,7 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 // user owns in other organizations are unaffected.
 //
 // @Summary      Remove an org member
-// @Description  Removes a user from the organization by deleting their membership record. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.
+// @Description  Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin, or when concurrent changes of system admins keep interfering with the removal (send it again). Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.
 // @Tags         org-members
 // @Produce      json
 // @Param        org_id         path  string  true  "Organization ID"
@@ -436,6 +440,12 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "org membership not found")
+		}
+		if errors.Is(err, db.ErrSystemAdminsChanged) {
+			return apierror.Conflict(c, adminsChangedMsg)
+		}
+		if errors.Is(err, db.ErrSoleOrgOfSystemAdmin) {
+			return apierror.Conflict(c, "a system admin belongs only to this organization; add them to another organization first")
 		}
 		h.Log.ErrorContext(c.Context(), "delete org membership", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete org membership")

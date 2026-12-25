@@ -701,7 +701,12 @@ func TestChangePasswordAndRevokeOtherSessions(t *testing.T) {
 		otherUserSession := makeSessionKey(otherUser, "otherU00")
 
 		newHash := "$2a$10$newhashnewhashnewhashnewhashnewhashnewhashnewhashne"
-		revokedHashes, err := d.ChangePasswordAndRevokeOtherSessions(ctx, user.ID, newHash, currentSession.ID)
+		const oldHash = "$2a$10$initialhashinitialhashinitialhashinitialhashinitialh"
+		// A hash that is no longer the stored one changes nothing.
+		if _, err := d.ChangePasswordAndRevokeOtherSessions(ctx, user.ID, "outdated", newHash, currentSession.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("ChangePasswordAndRevokeOtherSessions() with an outdated hash = %v, want ErrNotFound", err)
+		}
+		revokedHashes, err := d.ChangePasswordAndRevokeOtherSessions(ctx, user.ID, oldHash, newHash, currentSession.ID)
 		if err != nil {
 			t.Fatalf("ChangePasswordAndRevokeOtherSessions() error = %v", err)
 		}
@@ -778,7 +783,7 @@ func TestChangePasswordAndRevokeOtherSessions_NotFound(t *testing.T) {
 		session2 := makeSessionKey("nf-sess2")
 
 		const nonExistentUserID = "00000000-0000-0000-0000-000000000000"
-		_, err := d.ChangePasswordAndRevokeOtherSessions(ctx, nonExistentUserID, "somehash", session1.ID)
+		_, err := d.ChangePasswordAndRevokeOtherSessions(ctx, nonExistentUserID, "oldhash", "somehash", session1.ID)
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("ChangePasswordAndRevokeOtherSessions() error = %v, want ErrNotFound", err)
 		}
@@ -873,10 +878,10 @@ func TestGetUserOrgRole(t *testing.T) {
 	}
 }
 
-// TestRevokeSessions_DeletesExactlyReturnedKeys verifies that the returned
+// TestCreateSession_EndsExactlyTheOtherSessions verifies that the returned
 // hashes match the deleted rows, and that other users' sessions and the same
 // user's non-session keys survive.
-func TestRevokeSessions_DeletesExactlyReturnedKeys(t *testing.T) {
+func TestCreateSession_EndsExactlyTheOtherSessions(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, d *DB) {
 		ctx := context.Background()
 
@@ -900,14 +905,24 @@ func TestRevokeSessions_DeletesExactlyReturnedKeys(t *testing.T) {
 			t.Fatalf("SetKeyModelAccess: %v", err)
 		}
 
-		empty, err := d.RevokeUserSessions(ctx, "00000000-0000-0000-0000-000000000000")
-		if err != nil || len(empty) != 0 {
-			t.Fatalf("RevokeUserSessions(unknown user) = %v, %v; want no hashes, nil", empty, err)
+		params := func(userID *string, name string) CreateAPIKeyParams {
+			plain := "vl_sk_" + name + strings.Repeat("0", 48-len(name))
+			return CreateAPIKeyParams{
+				KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+				KeyType: "session_key", Name: name, OrgID: org.ID, UserID: userID, CreatedBy: user.ID,
+			}
+		}
+		unknown := "00000000-0000-0000-0000-000000000000"
+		if _, _, err := d.CreateSession(ctx, params(&unknown, "unknown0"), ""); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("CreateSession(unknown user) = %v, want ErrNotFound", err)
+		}
+		if _, _, err := d.CreateSession(ctx, params(ptr(user.ID), "outdated"), "not-the-hash"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("CreateSession(outdated password) = %v, want ErrNotFound", err)
 		}
 
-		hashes, err := d.RevokeUserSessions(ctx, user.ID)
+		_, hashes, err := d.CreateSession(ctx, params(ptr(user.ID), "sess0003"), "")
 		if err != nil {
-			t.Fatalf("RevokeUserSessions: %v", err)
+			t.Fatalf("CreateSession: %v", err)
 		}
 		got := map[string]bool{}
 		for _, h := range hashes {

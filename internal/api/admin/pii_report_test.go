@@ -91,7 +91,7 @@ func (f *piiFixture) rawGet(t *testing.T, path, token string) (int, map[string][
 	t.Helper()
 	req := httptest.NewRequest("GET", path, nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

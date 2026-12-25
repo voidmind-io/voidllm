@@ -74,7 +74,8 @@ type paginatedUsersResponse struct {
 type usersSummaryResponse struct {
 	// Total is the number of users in scope.
 	Total int `json:"total"`
-	// SystemAdmins is the number of users flagged as system admin.
+	// SystemAdmins is the number of system admins who can sign in: not deleted
+	// and member of an organization that is not deleted.
 	SystemAdmins int `json:"system_admins"`
 	// SSO is the number of users authenticated through OIDC.
 	SSO int `json:"sso"`
@@ -210,7 +211,7 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "email already in use")
 		}
-		if errors.Is(err, db.ErrForeignKey) {
+		if errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrForeignKey) {
 			return apierror.BadRequest(c, "organization not found")
 		}
 		if errors.Is(err, db.ErrReservedValue) {
@@ -220,6 +221,7 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to create user")
 	}
 
+	audit.SetOrg(c, req.OrgID)
 	if h.AuditLogger != nil {
 		h.AuditLogger.Log(audit.Event{
 			Timestamp:    time.Now().UTC(),
@@ -374,7 +376,7 @@ func (h *Handler) ListUsers(c fiber.Ctx) error {
 // Only system admins may change is_system_admin.
 //
 // @Summary      Update a user
-// @Description  Updates user profile fields. Only system admins may change is_system_admin.
+// @Description  Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). 409 is also the answer when concurrent changes of system admins or memberships keep interfering with the request; send it again. Setting a password ends all sessions of the user; a user who sets their own keeps the current one.
 // @Tags         users
 // @Accept       json
 // @Produce      json
@@ -449,6 +451,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 		IsSystemAdmin: req.IsSystemAdmin,
 	}
 
+	var newPasswordHash string
 	if req.Password != nil {
 		target, err := h.DB.GetUser(c.Context(), id)
 		if err != nil {
@@ -475,11 +478,19 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 			h.Log.ErrorContext(c.Context(), "update user: bcrypt", slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to hash password")
 		}
-		hashStr := string(hash)
-		params.PasswordHash = &hashStr
+		newPasswordHash = string(hash)
 	}
 
-	user, err := h.DB.UpdateUser(c.Context(), id, params)
+	var change *db.PasswordChange
+	if newPasswordHash != "" {
+		// A new password ends the sessions of the user, except the one of a
+		// user who changes their own.
+		change = &db.PasswordChange{Hash: newPasswordHash}
+		if keyInfo.UserID == id {
+			change.KeepSessionKeyID = keyInfo.ID
+		}
+	}
+	update, err := h.DB.ApplyUserUpdate(c.Context(), id, params, change)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "user not found")
@@ -490,10 +501,28 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `email must not contain ":deleted:"`)
 		}
+		if errors.Is(err, db.ErrLastSystemAdmin) {
+			return apierror.Conflict(c, "cannot demote the last system admin; make another user system admin first")
+		}
+		if errors.Is(err, db.ErrNoOrganization) {
+			return apierror.Conflict(c, "a system admin needs an organization; add the user to one first")
+		}
+		if errors.Is(err, db.ErrSystemAdminsChanged) {
+			return apierror.Conflict(c, adminsChangedMsg)
+		}
 		h.Log.ErrorContext(c.Context(), "update user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update user")
 	}
-	return c.JSON(userToResponse(user))
+
+	h.evictRevokedSessions(c.Context(), update.RevokedSessions)
+	// The role is part of every cached key of the user: reload here and on
+	// other instances so it applies at once.
+	if update.SystemAdminChanged {
+		h.refreshKeyCachesForRole(c.Context(), "update user", id, "")
+	} else if req.IsSystemAdmin != nil {
+		h.refreshKeyCaches(c.Context(), "update user", auth.KeyInvalidationReload)
+	}
+	return c.JSON(userToResponse(update.User))
 }
 
 // DeleteUser handles DELETE /api/v1/users/:user_id.
@@ -504,7 +533,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 // next periodic cache reload.
 //
 // @Summary      Delete a user
-// @Description  Soft-deletes a user and immediately revokes every API key they own. Requires system admin.
+// @Description  Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409). 409 is also the answer when concurrent changes of system admins keep interfering with the deletion; send it again.
 // @Tags         users
 // @Produce      json
 // @Param        user_id  path  string  true  "User ID"
@@ -512,6 +541,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 // @Failure      401      {object}  swaggerErrorResponse
 // @Failure      403      {object}  swaggerErrorResponse
 // @Failure      404      {object}  swaggerErrorResponse
+// @Failure      409      {object}  swaggerErrorResponse
 // @Failure      500      {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /users/{user_id} [delete]
@@ -533,6 +563,12 @@ func (h *Handler) DeleteUser(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "delete blocked: another row occupies the reserved deleted-name for this record; rename it and retry")
+		}
+		if errors.Is(err, db.ErrSystemAdminsChanged) {
+			return apierror.Conflict(c, adminsChangedMsg)
+		}
+		if errors.Is(err, db.ErrLastSystemAdmin) {
+			return apierror.Conflict(c, "cannot delete the last system admin; make another user system admin first")
 		}
 		h.Log.ErrorContext(c.Context(), "delete user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete user")

@@ -114,7 +114,7 @@ func TestDeleteTeam_RemovesTeamMCPServers(t *testing.T) {
 		t.Fatalf("entries: team %+v, servers %+v, want 1 and %d", teamEntries, serverEntries, len(servers))
 	}
 	gotTeam := teamEntries[0]
-	if gotTeam.action != "delete" || gotTeam.resourceID != team.ID || gotTeam.orgID != actorOrg.ID ||
+	if gotTeam.action != "delete" || gotTeam.resourceID != team.ID || gotTeam.orgID != org.ID ||
 		gotTeam.requestID == "" || gotTeam.actorKeyID == "" {
 		t.Errorf("team entry = %+v", gotTeam)
 	}

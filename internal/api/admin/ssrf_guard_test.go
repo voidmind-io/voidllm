@@ -172,7 +172,7 @@ func postSSOTest(t *testing.T, app *fiber.App, key, issuer string) (int, string)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/org-sso/sso/test", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
