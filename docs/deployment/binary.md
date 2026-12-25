@@ -12,6 +12,8 @@ VoidLLM ships as a single binary (~15 MB) with the web UI embedded. No runtime d
 
 Download the latest binary for your platform from the [releases page](https://github.com/voidmind-io/voidllm/releases/latest) or from [voidllm.ai/download](https://voidllm.ai/download).
 
+Each archive holds the binary and the files `LICENSE` and `NOTICE`. Extracting it overwrites files of those names in the target directory, so use a directory of its own for VoidLLM.
+
 ### Linux
 
     curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-amd64.tar.gz | tar xz

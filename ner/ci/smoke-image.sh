@@ -117,6 +117,10 @@ if ! grep -Eq 'PII_(LO|CT)_[0-9a-f]{8,}' "$work/received.jsonl"; then
   exit 1
 fi
 
+# The image has no shell, so the license texts are checked by copying them out.
+for file in LICENSE NOTICE; do
+  docker cp "$name:/usr/share/doc/voidllm/$file" - >/dev/null
+done
 docker exec "$name" /usr/local/bin/voidllm healthcheck
 docker exec "$name" /usr/local/bin/voidllm-ner -check-runtime 2>/dev/null | grep -qx ok
 
