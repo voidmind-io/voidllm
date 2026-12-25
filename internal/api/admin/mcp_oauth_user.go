@@ -11,7 +11,6 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
-	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
@@ -698,7 +697,7 @@ func (h *Handler) OAuthCallback(c fiber.Ctx) error {
 	// The public callback is limited per client address like the login: a
 	// forged response storm cannot burn states or probe the exchange.
 	if h.OAuthCallbackThrottle != nil {
-		if err := h.OAuthCallbackThrottle.Allow(audit.ClientIP(c), ""); err != nil {
+		if err := h.OAuthCallbackThrottle.Allow(auth.ClientIP(c), ""); err != nil {
 			return c.Redirect().Status(fiber.StatusFound).To(h.OAuthUser.PublicURL() + oauthUIPath + "?oauth=error&code=rate_limited")
 		}
 	}

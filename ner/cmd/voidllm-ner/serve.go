@@ -40,10 +40,6 @@ const (
 	// modelsDirName is the model cache below the data directory.
 	modelsDirName = "models"
 
-	defaultChunkTokens     = 400
-	defaultOverlapTokens   = 64
-	defaultGLiNERThreshold = 0.05
-
 	// loadDrainTimeout bounds the wait for the model loader at shutdown.
 	loadDrainTimeout = 10 * time.Second
 	maxModelBackoff  = 5 * time.Minute

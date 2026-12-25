@@ -75,6 +75,12 @@ const stuckLogTimeout = time.Second
 // shutdownTimeout bounds the wait for running requests at shutdown.
 const shutdownTimeout = 10 * time.Second
 
+const (
+	defaultChunkTokens     = 400
+	defaultOverlapTokens   = 64
+	defaultGLiNERThreshold = 0.05
+)
+
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	// First of all, before any thread of a C library reads the environment. The
