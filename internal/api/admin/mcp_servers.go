@@ -1862,7 +1862,7 @@ func (h *Handler) auditServersDeleted(c fiber.Ctx, reason, reasonID string, serv
 			ResourceType: "mcp_server",
 			ResourceID:   servers[i].ID,
 			Description:  marshalDescription(map[string]string{reason: reasonID}),
-			IPAddress:    audit.ClientIP(c),
+			IPAddress:    auth.ClientIP(c),
 			StatusCode:   fiber.StatusNoContent,
 			RequestID:    apierror.RequestIDFromCtx(c),
 		})

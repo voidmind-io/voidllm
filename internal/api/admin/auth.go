@@ -43,7 +43,7 @@ func (h *Handler) auditLoginFailed(c fiber.Ctx, email string, statusCode int) {
 		Action:       "login_failed",
 		ResourceType: "session",
 		Description:  marshalDescription(map[string]string{"email": email}),
-		IPAddress:    audit.ClientIP(c),
+		IPAddress:    auth.ClientIP(c),
 		StatusCode:   statusCode,
 		RequestID:    apierror.RequestIDFromCtx(c),
 	})
@@ -142,7 +142,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	// Brute-force protection: per-IP rate limit and per-account lockout.
 	// Called after field validation so that missing-field 400s are not throttled.
 	if h.LoginThrottle != nil {
-		clientIP := audit.ClientIP(c)
+		clientIP := auth.ClientIP(c)
 		if err := h.LoginThrottle.Allow(clientIP, req.Email); err != nil {
 			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "login throttled",
 				slog.String("ip", clientIP),
@@ -289,7 +289,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			ResourceType: "session",
 			ResourceID:   apiKey.ID,
 			Description:  marshalDescription(map[string]string{"email": req.Email}),
-			IPAddress:    audit.ClientIP(c),
+			IPAddress:    auth.ClientIP(c),
 			StatusCode:   fiber.StatusOK,
 			RequestID:    apierror.RequestIDFromCtx(c),
 		})
@@ -434,7 +434,7 @@ func (h *Handler) Logout(c fiber.Ctx) error {
 			Action:       "logout",
 			ResourceType: "session",
 			ResourceID:   keyInfo.ID,
-			IPAddress:    audit.ClientIP(c),
+			IPAddress:    auth.ClientIP(c),
 			StatusCode:   fiber.StatusNoContent,
 			RequestID:    apierror.RequestIDFromCtx(c),
 		})
@@ -550,7 +550,7 @@ func (h *Handler) ChangeOwnPassword(c fiber.Ctx) error {
 			Action:       "password_change",
 			ResourceType: "user",
 			ResourceID:   keyInfo.UserID,
-			IPAddress:    audit.ClientIP(c),
+			IPAddress:    auth.ClientIP(c),
 			StatusCode:   fiber.StatusOK,
 			RequestID:    apierror.RequestIDFromCtx(c),
 		})

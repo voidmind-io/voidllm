@@ -12,7 +12,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/voidmind-io/voidllm/internal/apierror"
-	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/pii"
 )
@@ -149,26 +148,6 @@ func (p *ProxyHandler) endpointUsableModel(m Model, f apiFormat, upstreamPath st
 	return m, nativeUsable
 }
 
-// fallbackServes reports whether the fallback chain behind m reaches a model
-// that can serve the endpoint, using the same skip, access and depth rules as
-// the request loop: incompatible hops are skipped without consuming depth, a
-// target denied to keyInfo ends the chain, and no hop is possible when
-// maxDepth is zero.
-func (p *ProxyHandler) fallbackServes(m Model, f apiFormat, upstreamPath string, keyInfo *auth.KeyInfo, maxDepth int) bool {
-	if maxDepth <= 0 {
-		return false
-	}
-	visited := map[string]bool{m.Name: true}
-	next, ok := p.nextFallback(m.Name, visited, f, upstreamPath, keyInfo)
-	if !ok {
-		return false
-	}
-	if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.ConcreteID(), next.Name) {
-		return false
-	}
-	return true
-}
-
 // nativeBlock explains why a model cannot serve a native endpoint.
 type nativeBlock int
 
@@ -229,32 +208,6 @@ func (p *ProxyHandler) nativeUsableModel(m Model, f apiFormat) (Model, nativeBlo
 	}
 	m.Deployments = kept
 	return m, nativeUsable
-}
-
-// nextFallback returns the next fallback model for currentName. Fallback
-// targets without a deployment that can serve the endpoint are skipped (and
-// marked visited) rather than ending the chain, and the returned model is
-// narrowed to its usable deployments. Access is checked before skipping: a
-// target denied to keyInfo is returned as-is so the chain stops there.
-func (p *ProxyHandler) nextFallback(currentName string, visited map[string]bool, f apiFormat, upstreamPath string, keyInfo *auth.KeyInfo) (Model, bool) {
-	for {
-		next, ok := p.Registry.FallbackFor(currentName, visited)
-		if !ok {
-			return Model{}, false
-		}
-		// A target the key may not use ends the chain exactly like in the chat
-		// loop: it is returned unchanged so the caller's access check stops
-		// there. Only provider-incompatible targets the key may use are skipped.
-		if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.ConcreteID(), next.Name) {
-			return next, true
-		}
-		usable, block := p.endpointUsableModel(next, f, upstreamPath)
-		if block == nativeUsable {
-			return usable, true
-		}
-		visited[next.Name] = true
-		currentName = next.Name
-	}
 }
 
 // nativeUpstreamURL builds the upstream URL of a native endpoint. Anthropic

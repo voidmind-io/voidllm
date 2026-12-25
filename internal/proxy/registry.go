@@ -702,16 +702,6 @@ func (r *Registry) RemoveModel(name string) {
 	r.rebuildSorted()
 }
 
-// SetFallbackGate makes FallbackFor report no fallback while allowed returns
-// false. It is asked at every lookup, so a change of the license applies at
-// once and the configured fallbacks stay in the registry. allowed must be safe
-// for concurrent use and cheap, and must not call back into the Registry.
-func (r *Registry) SetFallbackGate(allowed func() bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.fallbackAllowed = allowed
-}
-
 // AllModels returns copies of every model currently in the registry. The order
 // is unspecified. Use this for batch operations such as license-gating rather
 // than for serving hot-path requests.
@@ -724,44 +714,6 @@ func (r *Registry) AllModels() []Model {
 		result = append(result, copyModel(m))
 	}
 	return result
-}
-
-// FallbackFor returns the resolved fallback Model for the given current
-// model name (or alias). Returns false if the fallback gate is closed (see
-// SetFallbackGate), no fallback is configured, the target does not exist, or
-// the target has been visited already in this chain (cycle protection at
-// runtime). Every fallback decision goes through it.
-func (r *Registry) FallbackFor(currentName string, visited map[string]bool) (Model, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if r.fallbackAllowed != nil && !r.fallbackAllowed() {
-		return Model{}, false
-	}
-
-	// Resolve current to its canonical entry (handles aliases).
-	canonical := currentName
-	if alias, ok := r.aliases[currentName]; ok {
-		canonical = alias
-	}
-	m, ok := r.models[canonical]
-	if !ok || m.FallbackModelName == "" {
-		return Model{}, false
-	}
-
-	// Resolve the fallback target.
-	targetCanonical := m.FallbackModelName
-	if alias, ok := r.aliases[targetCanonical]; ok {
-		targetCanonical = alias
-	}
-	target, ok := r.models[targetCanonical]
-	if !ok || target.IsPattern() {
-		return Model{}, false
-	}
-	if visited[target.Name] {
-		return Model{}, false // cycle
-	}
-	return copyModel(target), true
 }
 
 // copyModel returns a deep copy of m so callers cannot mutate the registry's
