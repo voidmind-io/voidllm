@@ -15,8 +15,18 @@ type teamPolicy struct {
 	orgID string
 	eff   *piipolicy.Effective
 	layer piipolicy.Layer
-	// unreadable is set when the team's own stored policy cannot be read.
-	unreadable bool
+	// row is the stored row of the team policy.
+	row PIIStored
+}
+
+// PIIStored identifies the state of one stored policy row.
+type PIIStored struct {
+	// ID is the id of the row.
+	ID string
+	// Version is its write counter.
+	Version int
+	// Unreadable is set when the row cannot be read.
+	Unreadable bool
 }
 
 // PIIPolicyCache holds the effective PII policy of every org and team that has
@@ -42,6 +52,8 @@ type PIIPolicyCache struct {
 	// orgLayers are the stored organization policies orgs was built from. An
 	// organization whose policy cannot be read has none.
 	orgLayers map[string]*piipolicy.Layer
+	// orgRows are the stored rows of the organization policies.
+	orgRows map[string]PIIStored
 	// unreadable holds the ids of the rows that could not be read.
 	unreadable []string
 }
@@ -88,6 +100,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 	entries := snap.Entries
 	orgs := make(map[string]*piipolicy.Effective)
 	orgLayers := make(map[string]*piipolicy.Layer)
+	orgRows := make(map[string]PIIStored)
 	var unreadable []piipolicy.Entry
 	for _, e := range entries {
 		if e.Unreadable {
@@ -96,6 +109,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 		if e.TeamID != "" {
 			continue
 		}
+		orgRows[e.OrgID] = PIIStored{ID: e.ID, Version: e.Version, Unreadable: e.Unreadable}
 		if e.Unreadable {
 			orgs[e.OrgID] = piipolicy.Refused(piipolicy.ScopeOrg)
 			continue
@@ -109,7 +123,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 		if e.TeamID == "" {
 			continue
 		}
-		t := teamPolicy{orgID: e.OrgID, layer: e.Layer, unreadable: e.Unreadable}
+		t := teamPolicy{orgID: e.OrgID, layer: e.Layer, row: PIIStored{ID: e.ID, Version: e.Version, Unreadable: e.Unreadable}}
 		orgEff := orgs[e.OrgID]
 		switch {
 		case orgEff != nil && orgEff.Unreadable:
@@ -140,6 +154,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 		c.orgs = orgs
 		c.team = teams
 		c.orgLayers = orgLayers
+		c.orgRows = orgRows
 		c.unreadable = ids
 	}
 	c.mu.Unlock()
@@ -170,6 +185,25 @@ func (c *PIIPolicyCache) Resolve(orgID, teamID string) *piipolicy.Effective {
 		return eff
 	}
 	return c.globalEff
+}
+
+// Enforces reports whether the cache holds exactly the given stored rows: org
+// as the policy of orgID and, when teamID is not empty, team as the policy of
+// that team. A nil row means none is stored. It is false while this instance
+// has not loaded the stored state.
+func (c *PIIPolicyCache) Enforces(orgID, teamID string, org, team *PIIStored) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	cached, ok := c.orgRows[orgID]
+	if ok != (org != nil) || (ok && cached != *org) {
+		return false
+	}
+	if teamID == "" {
+		return true
+	}
+	t, ok := c.team[teamID]
+	ok = ok && t.orgID == orgID
+	return ok == (team != nil) && (!ok || t.row == *team)
 }
 
 // PIIAppliedPolicy is one stored policy as the proxy enforces it, without its
@@ -223,7 +257,7 @@ func (c *PIIPolicyCache) Enforcement(orgID string) PIIEnforcement {
 	for teamID, t := range c.team {
 		switch {
 		case t.orgID != orgID:
-		case t.unreadable:
+		case t.row.Unreadable:
 			out.UnreadableTeams = append(out.UnreadableTeams, teamID)
 		default:
 			out.Teams[teamID] = applied(t.layer, t.eff)

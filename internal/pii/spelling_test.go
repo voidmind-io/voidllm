@@ -98,16 +98,84 @@ func TestPolicyTermSpellingsRestoreExactly(t *testing.T) {
 	if err := jsonx.Unmarshal(anon, &out); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	// The escaped spellings stand for the decoded value, like every other
-	// value in escaped text.
+	// The answer of the model repeats the pseudonyms and goes through the
+	// restorer of the proxy. An escaped spelling comes back as the decoded
+	// value, like every value found in escaped text.
 	want := "A Projekt Möwe B Projekt Mo\u0308we C Projekt\u00a0Möwe D Projekt\n  Möwe " +
 		"E {\"note\":\"Projekt\nMöwe\"} F Projekt\u00a0Möwe G Projekt Mo\u0308we"
-	restored := out.Messages[0].Content
-	for _, r := range replacements {
-		restored = strings.ReplaceAll(restored, r.Pseudonym, r.Original)
+	resp, err := jsonx.Marshal(map[string]any{"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": out.Messages[0].Content}}}})
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
 	}
-	if restored != want {
-		t.Errorf("restored %q\nwant     %q", restored, want)
+	var back struct {
+		Choices []struct{ Message struct{ Content string } }
+	}
+	if err := jsonx.Unmarshal(f.RestoreChat(resp), &back); err != nil {
+		t.Fatalf("unmarshal restored: %v", err)
+	}
+	if got := back.Choices[0].Message.Content; got != want {
+		t.Errorf("restored %q\nwant     %q", got, want)
+	}
+}
+
+// TestPolicyTermIdentity generates spellings of a few words and checks that two
+// terms have the same identity exactly when they match the same of them.
+func TestPolicyTermIdentity(t *testing.T) {
+	t.Parallel()
+	words := [][]string{
+		{"m\u00fcller", "M\u00dcLLER", "mu\u0308ller", "Mu\u0308ller", "muller"},
+		{"\u0130lker", "I\u0307lker", "i\u0307lker", "ilker", "Ilker"},
+		{"bau amt", "Bau  Amt", "bau\u00a0amt", "bau\r\namt", " bau amt ", "bauamt", "bau\u200bamt"},
+		{"\u212bke", "\u00c5ke", "A\u030ake", "ake"},
+		{"\u03a3\u03b1\u03c2", "\u03c3\u03b1\u03c3", "\u017fas", "SAS"},
+		{"q\u0307\u0323", "q\u0323\u0307", "q\u0307"},
+	}
+	var spellings []string
+	for _, group := range words {
+		spellings = append(spellings, group...)
+	}
+	matches := make([]string, len(spellings))
+	fingerprints := make([]string, len(spellings))
+	for i, term := range spellings {
+		eff := piipolicy.Merge(piipolicy.Global{}, &piipolicy.Layer{Policy: piipolicy.Policy{
+			AlwaysMask: []piipolicy.Term{{Term: term, Type: piipolicy.TypeName}},
+		}}, nil)
+		fingerprints[i] = eff.Fingerprint()
+		d, err := newPolicyGazetteer(eff.AlwaysMask)
+		if err != nil {
+			t.Fatalf("newPolicyGazetteer(%+q): %v", term, err)
+		}
+		for _, text := range spellings {
+			spans, err := d.Find(text)
+			if err != nil {
+				t.Fatalf("Find: %v", err)
+			}
+			if len(spans) > 0 {
+				matches[i] += "1"
+			} else {
+				matches[i] += "0"
+			}
+		}
+	}
+	for i, a := range spellings {
+		for j, b := range spellings[:i] {
+			sameKey, sameText := fingerprints[i] == fingerprints[j], matches[i] == matches[j]
+			if sameKey != sameText {
+				t.Errorf("%+q and %+q: same identity %v, same matches %v", a, b, sameKey, sameText)
+			}
+			added, removed := piipolicy.DiffTerms(
+				[]piipolicy.Term{{Term: a, Type: piipolicy.TypeName}},
+				[]piipolicy.Term{{Term: b, Type: piipolicy.TypeName}})
+			if (added+removed == 0) != sameText {
+				t.Errorf("%+q to %+q: audit counts %d added, %d removed, same matches %v", a, b, added, removed, sameText)
+			}
+			err := piipolicy.ValidateTeamNotLooser(
+				piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: a, Type: piipolicy.TypeName}}},
+				piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: b, Type: piipolicy.TypeName}}})
+			if (err == nil) != sameText {
+				t.Errorf("%+q to %+q: tighten-only check %v, same matches %v", a, b, err, sameText)
+			}
+		}
 	}
 }
 

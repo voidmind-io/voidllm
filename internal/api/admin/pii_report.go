@@ -230,8 +230,8 @@ type piiReportTeam struct {
 }
 
 type piiReportTeams struct {
-	// Total and EnablingPII count every team policy, also those cut from
-	// Items.
+	// Total counts every team policy, also those cut from Items and those that
+	// cannot be read; EnablingPII counts the readable ones that switch PII on.
 	Total       int             `json:"total"`
 	EnablingPII int             `json:"enabling_pii"`
 	Truncated   bool            `json:"truncated"`
@@ -582,7 +582,7 @@ func piiReportPolicyOf(g piipolicy.Global, eff piipolicy.View, org *proxy.PIIApp
 // piiReportTeamsOf renders what each team policy in force adds to the
 // organization, teams that turn anonymization on first.
 func piiReportTeamsOf(enforced proxy.PIIEnforcement, labels map[string]db.TeamLabel, limit int) piiReportTeams {
-	out := piiReportTeams{Total: len(enforced.Teams), Items: []piiReportTeam{}}
+	out := piiReportTeams{Total: len(enforced.Teams) + len(enforced.UnreadableTeams), Items: []piiReportTeam{}}
 	out.Unreadable = enforced.UnreadableTeams
 	if len(out.Unreadable) > limit {
 		out.Unreadable, out.Truncated = out.Unreadable[:limit], true

@@ -455,16 +455,17 @@ func appendStrings(dst, add []string) []string {
 	return dst
 }
 
-// termKey is the identity of an always_mask term.
-func termKey(t Term) string { return t.Type + "\x00" + Fold(t.Term) }
+// termKey is the identity of an always_mask term: its type and the form the
+// policy matcher compares, so that two terms are the same exactly when they
+// match the same text.
+func termKey(t Term) string { return t.Type + "\x00" + Fold(CanonicalTerm(t.Term)) }
 
 // Fold maps every rune of s to the smallest member of its simple case folding
 // orbit, so that all case variants of a letter, including final sigma and the
-// long s, fold to the same rune. It keeps one output rune per input rune. It is
-// the one canonical form of an always_mask term: the policy matcher scans with
-// it, and term identity (merging, de-duplication, the tighten-only check and
-// the policy fingerprint) compares with it, so two terms are the same exactly
-// when they match the same text.
+// long s, fold to the same rune. It keeps one output rune per input rune. The
+// policy matcher and term identity (merging, de-duplication, the tighten-only
+// check, the audit comparison and the policy fingerprint) both apply it to the
+// canonical form (CanonicalRunes).
 func Fold(s string) string {
 	runes := []rune(s)
 	for i, r := range runes {

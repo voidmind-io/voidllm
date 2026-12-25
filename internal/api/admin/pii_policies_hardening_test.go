@@ -179,3 +179,120 @@ func TestPIIPolicy_WriteNotLoaded(t *testing.T) {
 		t.Error("the cache keeps what it had")
 	}
 }
+
+// TestPIIPolicyActive checks that active says whether this instance enforces
+// the stored state, and that effective is left out while no policy applies.
+func TestPIIPolicyActive(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-active", true, true)
+	check := func(path string, active, effective bool) {
+		t.Helper()
+		status, out, raw := f.call(t, "GET", path, f.orgAdmin, nil)
+		if status != http.StatusOK || out["active"] != active || (out["effective"] != nil) != effective {
+			t.Errorf("GET %s: %d %s, want active %v, effective %v", path, status, raw, active, effective)
+		}
+	}
+	paths := []string{f.orgPath(""), f.orgPath("/effective"), f.teamPath(f.team, ""), f.teamPath(f.team, "/effective")}
+	for _, path := range paths {
+		check(path, true, true)
+	}
+	f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true})
+	for _, path := range paths {
+		check(path, true, true)
+	}
+
+	// Stored by another instance and not loaded here.
+	if _, err := f.database.SQL().Exec("UPDATE pii_policies SET version = version + 1"); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	for _, path := range paths {
+		check(path, false, true)
+	}
+
+	// A write of another instance follows before the answer is built.
+	f.handler.OnPIIPolicyRefresh = func() {
+		f.handler.OnPIIPolicyRefresh = nil
+		if _, err := f.database.SQL().Exec("UPDATE pii_policies SET version = version + 1"); err != nil {
+			t.Errorf("update: %v", err)
+		}
+	}
+	status, out, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true})
+	if status != http.StatusAccepted || out["active"] != false {
+		t.Errorf("overtaken write: %d %s, want 202 and active false", status, raw)
+	}
+
+	// An unreadable row: not in force until this instance has loaded it and
+	// refuses the requests.
+	f.breakPolicy(t, "scope = 'org' AND org_id", f.org.ID)
+	for _, path := range paths {
+		check(path, false, false)
+	}
+	if err := f.cache.Reload(context.Background(), func(ctx context.Context) (piipolicy.Snapshot, error) {
+		return f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
+	}); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	for _, path := range paths {
+		check(path, true, false)
+	}
+}
+
+// TestPIITeamWriteUnderUnreadableOrg checks that no team policy is written
+// while the organization policy cannot be read, and that it can be removed.
+func TestPIITeamWriteUnderUnreadableOrg(t *testing.T) {
+	t.Parallel()
+	f, _ := newReportFixture(t, "pii-org-unreadable", piiGlobalConfig(true))
+	f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true})
+	f.call(t, "PUT", f.teamPath(f.team, ""), f.teamAdmin, map[string]any{"ner": map[string]any{"min_score": 0.45}})
+	f.breakPolicy(t, "scope = 'org' AND org_id", f.org.ID)
+	for _, token := range []string{f.teamAdmin, f.orgAdmin} {
+		status, out, raw := f.call(t, "PUT", f.teamPath(f.team, ""), token, map[string]any{"ner": map[string]any{"min_score": 0.4}})
+		if status != http.StatusConflict || piiErrorCode(out) != "pii_policy_org_unreadable" {
+			t.Errorf("team write: %d %s, want 409 pii_policy_org_unreadable", status, raw)
+		}
+	}
+	if status, _, raw := f.call(t, "DELETE", f.teamPath(f.team, ""), f.orgAdmin, nil); status != http.StatusNoContent {
+		t.Errorf("delete team policy: %d %s", status, raw)
+	}
+
+	// Unreadable teams count as teams.
+	f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true})
+	f.call(t, "PUT", f.teamPath(f.team, ""), f.orgAdmin, map[string]any{"enabled": true})
+	f.call(t, "PUT", f.teamPath(f.team2, ""), f.orgAdmin, map[string]any{"enabled": true})
+	f.breakPolicy(t, "team_id", f.team2.ID)
+	_, report, raw := f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil)
+	teams, ok := report["teams"].(map[string]any)
+	if !ok || teams["total"] != float64(2) {
+		t.Errorf("teams = %v (%s), want total 2", report["teams"], raw)
+	}
+}
+
+// TestPIIPolicyEqualTerms checks that a stored policy holding two spellings of
+// one term still loads, reads and saves.
+func TestPIIPolicyEqualTerms(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-equal-terms", true, true)
+	terms := []piipolicy.Term{
+		{Term: "M\u00fcller", Type: piipolicy.TypeName},
+		{Term: "Mu\u0308ller", Type: piipolicy.TypeName},
+	}
+	for _, p := range []db.PutPIIPolicyParams{
+		{Scope: db.PIIScopeOrg, OrgID: f.org.ID},
+		{Scope: db.PIIScopeTeam, OrgID: f.org.ID, TeamID: f.team.ID},
+	} {
+		p.Policy = piipolicy.Policy{AlwaysMask: terms}
+		if _, err := f.database.PutPIIPolicy(context.Background(), piiTestKey, p); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	for _, path := range []string{f.orgPath(""), f.teamPath(f.team, "")} {
+		body := map[string]any{"always_mask": terms}
+		if status, _, raw := f.call(t, "GET", path, f.orgAdmin, nil); status != http.StatusOK {
+			t.Errorf("GET %s: %d %s", path, status, raw)
+		}
+		status, out, raw := f.call(t, "PUT", path, f.orgAdmin, body)
+		if status != http.StatusOK || out["active"] != true {
+			t.Errorf("PUT %s: %d %s", path, status, raw)
+		}
+	}
+}

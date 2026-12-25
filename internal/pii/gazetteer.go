@@ -233,8 +233,7 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 				continue
 			}
 			if opts.AnySpelling {
-				canon, _ := canonicalRunes(raw)
-				raw = string(canon)
+				raw = piipolicy.CanonicalTerm(raw)
 				spaced = spaced || strings.ContainsRune(raw, ' ')
 			}
 			norm := raw
@@ -345,7 +344,7 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 	// scanned is origRunes as a string.
 	scanned := text
 	if d.opts.AnySpelling && spelledDifferently(text, d.spacedTerms) {
-		origRunes, runeByteStart = canonicalRunes(text)
+		origRunes, runeByteStart = piipolicy.CanonicalRunes(text)
 		scanned = string(origRunes)
 	} else {
 		origRunes = []rune(text)

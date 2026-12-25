@@ -18,6 +18,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 )
 
@@ -36,9 +37,10 @@ type piiPolicyResponse struct {
 	OrgID string `json:"org_id"`
 	// TeamID is set for a team policy.
 	TeamID string `json:"team_id,omitempty"`
-	// Active reports whether the stored state shown is in force on this
-	// instance. Stored policies apply with and without a license. It is false
-	// only in the 202 answer to a write that was saved but could not be loaded.
+	// Active reports whether this instance enforces exactly the stored state
+	// shown, the organization policy and for a team also the team policy. It is
+	// false while a change has not been loaded here or has been overtaken by
+	// another write. The license plays no part.
 	Active bool `json:"active"`
 	// Unreadable is set when a stored policy that applies to this scope cannot
 	// be read: its requests that need the PII filter are refused until the
@@ -64,8 +66,9 @@ type piiPolicyResponse struct {
 	// Inherited is the effective policy of the level above: the global
 	// configuration for an org, global merged with the org policy for a team.
 	Inherited piipolicy.View `json:"inherited"`
-	// Effective is the policy that applies to requests of this scope.
-	Effective piipolicy.View `json:"effective"`
+	// Effective is the policy that applies to requests of this scope. It is
+	// left out while unreadable is set: no policy applies then.
+	Effective *piipolicy.View `json:"effective,omitempty"`
 	// LockedBy maps a field path to the level that fixes it ("global" or
 	// "org"), so a client can show which settings this scope cannot change.
 	LockedBy map[string]string `json:"locked_by"`
@@ -73,15 +76,16 @@ type piiPolicyResponse struct {
 
 // piiEffectiveResponse is the body of the effective policy endpoints.
 type piiEffectiveResponse struct {
-	// Active reports whether stored policies are in force. It is true: they
-	// apply with and without a license.
+	// Active reports whether this instance enforces exactly the stored state of
+	// the scope.
 	Active bool `json:"active"`
 	// Unreadable is set when a stored policy that applies to this scope cannot
 	// be read, so that its requests that need the PII filter are refused.
 	Unreadable bool `json:"unreadable,omitempty"`
 	// Effective is the policy that applies to requests of the scope. Term
-	// lists are shown as counts unless the caller may manage them.
-	Effective piipolicy.View `json:"effective"`
+	// lists are shown as counts unless the caller may manage them. It is left
+	// out while unreadable is set.
+	Effective *piipolicy.View `json:"effective,omitempty"`
 	// ModelDetection reports whether model based name recognition is
 	// configured on this instance, so the sensitivity settings have an effect.
 	ModelDetection bool `json:"model_detection"`
@@ -153,11 +157,10 @@ func sendPIIPolicyError(c fiber.Ctx, err error) {
 // cache and tells the other instances to do the same. A nil cache is a no-op.
 // A failed local reload is logged and does not stop the invalidation: the write
 // is committed, so peers must hear about it, and the periodic reload retries
-// the local cache. It reports false after a failed reload: the write is then
-// not in force on this instance.
-func (h *Handler) refreshPIIPolicies(c fiber.Ctx) bool {
+// the local cache.
+func (h *Handler) refreshPIIPolicies(c fiber.Ctx) {
 	if h.PIIPolicies == nil {
-		return true
+		return
 	}
 	if h.OnPIIPolicyRefresh != nil {
 		h.OnPIIPolicyRefresh()
@@ -165,12 +168,11 @@ func (h *Handler) refreshPIIPolicies(c fiber.Ctx) bool {
 	err := h.PIIPolicies.Reload(c.Context(), func(ctx context.Context) (piipolicy.Snapshot, error) {
 		return h.DB.LoadPIIPolicySnapshot(ctx, h.EncryptionKey)
 	})
-	applied := err == nil
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "refresh pii policy cache", slog.String("error", err.Error()))
 	}
 	if h.Redis == nil {
-		return applied
+		return
 	}
 	// The publish gets its own context: the write is committed, so peers must
 	// hear about it even when the client has gone away.
@@ -181,18 +183,30 @@ func (h *Handler) refreshPIIPolicies(c fiber.Ctx) bool {
 			slog.String("error", err.Error()),
 		)
 	}
-	return applied
 }
 
-// sendWrittenPIIPolicy answers a committed policy write. A write that could
-// not be loaded is answered with 202 and active false. It stays a 2xx status
-// because the change is stored and belongs in the audit log.
-func sendWrittenPIIPolicy(c fiber.Ctx, resp piiPolicyResponse, applied bool) error {
-	if !applied {
-		resp.Active = false
+// sendWrittenPIIPolicy answers a committed policy write. A write whose state
+// this instance does not enforce is answered with 202 and active false. It
+// stays a 2xx status because the change is stored and belongs in the audit log.
+func sendWrittenPIIPolicy(c fiber.Ctx, resp piiPolicyResponse) error {
+	if !resp.Active {
 		c.Status(fiber.StatusAccepted)
 	}
 	return c.JSON(resp)
+}
+
+// piiStored is the row state of a stored policy, nil for none.
+func piiStored(p *db.PIIPolicy) *proxy.PIIStored {
+	if p == nil {
+		return nil
+	}
+	return &proxy.PIIStored{ID: p.ID, Version: p.Version, Unreadable: p.Unreadable}
+}
+
+// piiInForce reports whether this instance enforces exactly the stored state:
+// org for orgID and, when teamID is not empty, team for that team.
+func (h *Handler) piiInForce(orgID, teamID string, org, team *db.PIIPolicy) bool {
+	return h.PIIPolicies == nil || h.PIIPolicies.Enforces(orgID, teamID, piiStored(org), piiStored(team))
 }
 
 // versionOf returns the version of a stored policy, 0 for none.
@@ -339,13 +353,16 @@ func (h *Handler) orgPIIResponse(orgID string, stored *db.PIIPolicy) piiPolicyRe
 	resp := piiPolicyResponse{
 		Scope:      db.PIIScopeOrg,
 		OrgID:      orgID,
-		Active:     true,
+		Active:     h.piiInForce(orgID, "", stored, nil),
 		Unreadable: stored != nil && stored.Unreadable,
 		Inherited:  piipolicy.GlobalEffective(g).View(true),
-		Effective:  piipolicy.Merge(g, layerOf(stored), nil).View(true),
 		LockedBy:   piipolicy.OrgLocks(g),
 
 		ModelDetection: g.ModelDetection,
+	}
+	if !resp.Unreadable {
+		eff := piipolicy.Merge(g, layerOf(stored), nil).View(true)
+		resp.Effective = &eff
 	}
 	fillStoredPII(&resp, stored)
 	return resp
@@ -361,13 +378,16 @@ func (h *Handler) teamPIIResponse(orgID, teamID string, orgStored, teamStored *d
 		Scope:      db.PIIScopeTeam,
 		OrgID:      orgID,
 		TeamID:     teamID,
-		Active:     true,
-		Unreadable: orgStored != nil && orgStored.Unreadable || teamStored != nil && teamStored.Unreadable,
+		Active:     h.piiInForce(orgID, teamID, orgStored, teamStored),
+		Unreadable: (orgStored != nil && orgStored.Unreadable) || (teamStored != nil && teamStored.Unreadable),
 		Inherited:  orgEff.View(withOrgTerms),
-		Effective:  piipolicy.Merge(g, orgLayer, teamLayer).View(withOrgTerms),
 		LockedBy:   piipolicy.TeamLocks(g, orgEff),
 
 		ModelDetection: g.ModelDetection,
+	}
+	if !resp.Unreadable {
+		eff := piipolicy.Merge(g, orgLayer, teamLayer).View(withOrgTerms)
+		resp.Effective = &eff
 	}
 	fillStoredPII(&resp, teamStored)
 	return resp
@@ -404,7 +424,7 @@ func (h *Handler) requireOrgForPII(c fiber.Ctx, orgID string) bool {
 // GetOrgPIIPolicy handles GET /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Get organization PII policy
-// @Description  Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused.
+// @Description  Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused and effective is left out.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
@@ -434,7 +454,7 @@ func (h *Handler) GetOrgPIIPolicy(c fiber.Ctx) error {
 // PutOrgPIIPolicy handles PUT /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Set organization PII policy
-// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted. A policy the PII filter cannot be built from is refused, also together with the terms of a team policy. 202 with active false means the policy is saved but not yet in force on this instance.
+// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted. A policy the PII filter cannot be built from is refused, also together with the terms of a team policy. 202 with active false means the policy is saved but this instance does not enforce the stored state.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
@@ -485,7 +505,8 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 		sendPIIPolicyError(c, err)
 		return nil
 	}
-	if err := h.checkOrgPIIPolicyBuilds(c, orgID, current, policy); err != nil {
+	builtWith, err := h.checkOrgPIIPolicyBuilds(c, orgID, current, policy)
+	if err != nil {
 		if errors.Is(err, errPIIPolicyUnbuildable) {
 			sendPIIPolicyError(c, err)
 			return nil
@@ -502,20 +523,21 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 		UpdatedBy:       keyInfo.UserID,
 		ExpectedVersion: versionOf(current),
 		ExpectedID:      idOf(current),
+		BuiltWith:       builtWith,
 	})
 	if err != nil {
 		status, code, msg := h.piiWriteFailure(c, "put org pii policy", orgID, err)
 		return apierror.Send(c, status, code, msg)
 	}
 	h.auditPIIPolicy(c, orgID, "", db.PIIOrgRead{}, current, stored)
-	applied := h.refreshPIIPolicies(c)
-	return sendWrittenPIIPolicy(c, h.orgPIIResponse(orgID, stored), applied)
+	h.refreshPIIPolicies(c)
+	return sendWrittenPIIPolicy(c, h.orgPIIResponse(orgID, stored))
 }
 
 // DeleteOrgPIIPolicy handles DELETE /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Delete organization PII policy
-// @Description  Removes the PII policy of the organization, its term lists and author included. It needs no license. The global configuration applies afterwards. 202 means the policy is removed but this instance could not load the change yet.
+// @Description  Removes the PII policy of the organization, its term lists and author included. It needs no license. Team policies stay and then apply on top of the global configuration. 202 means the policy is removed but this instance does not enforce the stored state yet.
 // @Tags         pii
 // @Param        org_id  path  string  true  "Organization ID"
 // @Param        If-Match  header  string  false  "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins."
@@ -543,6 +565,7 @@ func (h *Handler) DeleteOrgPIIPolicy(c fiber.Ctx) error {
 	}
 	return h.deletePIIPolicy(c, ifMatch, "delete org pii policy", orgID,
 		func() (*db.PIIPolicy, error) { return h.storedOrgPIIPolicy(c, orgID) },
+		func() bool { return h.piiInForce(orgID, "", nil, nil) },
 		func(expected *db.PIIPolicyRow) (db.PIIPolicyRemoval, error) {
 			if h.AuditLogger == nil {
 				return db.PIIPolicyRemoval{}, h.DB.DeleteOrgPIIPolicy(c.Context(), orgID, expected)
@@ -558,9 +581,12 @@ func (h *Handler) DeleteOrgPIIPolicy(c fiber.Ctx) error {
 // writes the response. For a specific revision the policy is loaded and the
 // matched row is passed to remove, so a write in between makes the delete
 // fail. Without the header and with "*" nothing is read before the delete, so
-// the last write wins. deleted receives what remove reports as removed.
+// the last write wins. deleted receives what remove reports as removed. The
+// answer is 204, or 202 when inForce reports that this instance does not
+// enforce the stored state after the removal.
 func (h *Handler) deletePIIPolicy(c fiber.Ctx, ifMatch piiIfMatch, op, id string,
 	load func() (*db.PIIPolicy, error),
+	inForce func() bool,
 	remove func(*db.PIIPolicyRow) (db.PIIPolicyRemoval, error),
 	deleted func(db.PIIPolicyRemoval),
 ) error {
@@ -583,7 +609,8 @@ func (h *Handler) deletePIIPolicy(c fiber.Ctx, ifMatch piiIfMatch, op, id string
 	switch {
 	case err == nil:
 		deleted(removed)
-		if !h.refreshPIIPolicies(c) {
+		h.refreshPIIPolicies(c)
+		if !inForce() {
 			return c.Status(fiber.StatusAccepted).Send(nil)
 		}
 		return c.SendStatus(fiber.StatusNoContent)
@@ -625,8 +652,9 @@ func (h *Handler) GetOrgPIIEffective(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
 	resp := h.orgPIIResponse(orgID, stored)
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		resp.Effective = hideTerms(resp.Effective)
+	if resp.Effective != nil && !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		eff := hideTerms(*resp.Effective)
+		resp.Effective = &eff
 	}
 	return c.JSON(effectivePIIResponse(resp))
 }
@@ -651,7 +679,7 @@ func hideTerms(v piipolicy.View) piipolicy.View {
 // GetTeamPIIPolicy handles GET /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Get team PII policy
-// @Description  Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused.
+// @Description  Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused and effective is left out.
 // @Tags         pii
 // @Produce      json
 // @Param        team_id  path      string  true  "Team ID"
@@ -684,7 +712,7 @@ func (h *Handler) GetTeamPIIPolicy(c fiber.Ctx) error {
 // PutTeamPIIPolicy handles PUT /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Set team PII policy
-// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy. A policy the PII filter cannot be built from is refused. Only an organization admin can replace a stored policy that cannot be read. 202 with active false means the policy is saved but not yet in force on this instance.
+// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy. A policy the PII filter cannot be built from is refused. Only an organization admin can replace a stored policy that cannot be read. While the organization policy cannot be read, a team write is refused with 409 pii_policy_org_unreadable. 202 with active false means the policy is saved but this instance does not enforce the stored state.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
@@ -721,6 +749,12 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "put team pii policy: org policy", slog.String("team_id", team.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
+	}
+	// Without the organization policy there is nothing to check a team policy
+	// against.
+	if orgStored != nil && orgStored.Unreadable {
+		return apierror.Send(c, fiber.StatusConflict, "pii_policy_org_unreadable",
+			"the organization PII policy cannot be read; an organization admin must replace or remove it first")
 	}
 	current, curErr := h.storedTeamPIIPolicy(c, team.ID)
 	if curErr != nil {
@@ -771,6 +805,7 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 		UpdatedBy:       keyInfo.UserID,
 		ExpectedVersion: versionOf(current),
 		ExpectedID:      idOf(current),
+		BuiltWith:       builtWithOrg(orgStored, policy),
 	})
 	if err != nil {
 		status, code, msg := h.piiWriteFailure(c, "put team pii policy", team.ID, err)
@@ -779,15 +814,15 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 	if orgRead != nil {
 		h.auditPIIPolicy(c, team.OrgID, team.ID, *orgRead, current, stored)
 	}
-	applied := h.refreshPIIPolicies(c)
+	h.refreshPIIPolicies(c)
 	withOrgTerms := auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin)
-	return sendWrittenPIIPolicy(c, h.teamPIIResponse(team.OrgID, team.ID, orgStored, stored, withOrgTerms), applied)
+	return sendWrittenPIIPolicy(c, h.teamPIIResponse(team.OrgID, team.ID, orgStored, stored, withOrgTerms))
 }
 
 // DeleteTeamPIIPolicy handles DELETE /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Delete team PII policy
-// @Description  Removes the PII policy of the team, its term lists and author included. It needs no license, but an organization admin, because removing a policy loosens it. The organization policy applies afterwards. 202 means the policy is removed but this instance could not load the change yet.
+// @Description  Removes the PII policy of the team, its term lists and author included. It needs no license, but an organization admin, because removing a policy loosens it. The organization policy applies afterwards. 202 means the policy is removed but this instance does not enforce the stored state yet.
 // @Tags         pii
 // @Param        team_id  path  string  true  "Team ID"
 // @Param        If-Match  header  string  false  "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins."
@@ -815,6 +850,14 @@ func (h *Handler) DeleteTeamPIIPolicy(c fiber.Ctx) error {
 	}
 	return h.deletePIIPolicy(c, ifMatch, "delete team pii policy", team.ID,
 		func() (*db.PIIPolicy, error) { return h.storedTeamPIIPolicy(c, team.ID) },
+		func() bool {
+			org, err := h.storedOrgPIIPolicy(c, team.OrgID)
+			if err != nil {
+				h.Log.ErrorContext(c.Context(), "delete team pii policy: org policy", slog.String("team_id", team.ID), slog.String("error", err.Error()))
+				return false
+			}
+			return h.piiInForce(team.OrgID, team.ID, org, nil)
+		},
 		func(expected *db.PIIPolicyRow) (db.PIIPolicyRemoval, error) {
 			if h.AuditLogger == nil {
 				return db.PIIPolicyRemoval{}, h.DB.DeleteTeamPIIPolicy(c.Context(), team.ID, expected)

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
@@ -130,6 +131,115 @@ func TestPIIPolicyUnreadableRow(t *testing.T) {
 		p, err := d.GetOrgPIIPolicy(ctx, piiTestKey(), broken.ID)
 		if !errors.Is(err, ErrPIIPolicyUnreadable) || p == nil || !p.Unreadable || p.ID != ids[broken.ID] || p.Version != 1 {
 			t.Errorf("get = %+v, %v", p, err)
+		}
+	})
+}
+
+// TestPIIPolicyDamagedColumns checks that only NULL means no terms, and that a
+// damaged version column stops neither loading nor replacing the row.
+func TestPIIPolicyDamagedColumns(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Damaged", Slug: "damaged"})
+		policy := piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "Falke", Type: piipolicy.TypeCustom}}}
+		put := func(expected int) error {
+			p := PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: policy, ExpectedVersion: expected}
+			if current, err := d.GetOrgPIIPolicy(ctx, piiTestKey(), org.ID); current != nil {
+				p.ExpectedID = current.ID
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			_, err := d.PutPIIPolicy(ctx, piiTestKey(), p)
+			return err
+		}
+		damage := func(set string) {
+			t.Helper()
+			if _, err := d.sql.ExecContext(ctx, "UPDATE pii_policies SET "+set); err != nil {
+				t.Fatalf("damage: %v", err)
+			}
+		}
+		if err := put(0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+
+		if _, postgres := d.dialect.(PostgresDialect); !postgres {
+			damage("version = 'x'")
+			snap, err := d.LoadPIIPolicySnapshot(ctx, piiTestKey())
+			if err != nil || len(snap.Entries) != 1 {
+				t.Fatalf("load with a damaged version: %v, %d entries", err, len(snap.Entries))
+			}
+			if err := put(0); err != nil {
+				t.Fatalf("replace a row with a damaged version: %v", err)
+			}
+		}
+
+		damage("terms_encrypted = ''")
+		got, err := d.GetOrgPIIPolicy(ctx, piiTestKey(), org.ID)
+		if !errors.Is(err, ErrPIIPolicyUnreadable) || got == nil {
+			t.Errorf("empty terms column: %v, want an unreadable row", err)
+		}
+		damage("terms_encrypted = NULL")
+		got, err = d.GetOrgPIIPolicy(ctx, piiTestKey(), org.ID)
+		if err != nil || len(got.Policy.AlwaysMask) != 0 {
+			t.Errorf("NULL terms column: %v, want a policy without terms", err)
+		}
+	})
+}
+
+// TestPutPIIPolicyBuiltWith checks that a write is committed only next to the
+// policies it was checked against, also when both levels write at once.
+func TestPutPIIPolicyBuiltWith(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Built", Slug: "built"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "built-t"})
+		policy := piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "Falke", Type: piipolicy.TypeCustom}}}
+
+		for range 10 {
+			params := []PutPIIPolicyParams{
+				{Scope: PIIScopeOrg, OrgID: org.ID, Policy: policy, BuiltWith: &[]PIIPolicyRow{}},
+				{Scope: PIIScopeTeam, OrgID: org.ID, TeamID: team.ID, Policy: policy, BuiltWith: &[]PIIPolicyRow{}},
+			}
+			errs := make([]error, len(params))
+			var wg sync.WaitGroup
+			for i, p := range params {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					_, errs[i] = d.PutPIIPolicy(ctx, piiTestKey(), p)
+				}()
+			}
+			wg.Wait()
+			won := 0
+			if errs[1] == nil {
+				won = 1
+			}
+			if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errs[1-won], ErrConflict) {
+				t.Fatalf("errors %v and %v, want one write and one conflict", errs[0], errs[1])
+			}
+			if err := d.DeleteOrgPIIPolicy(ctx, org.ID, nil); err != nil && !errors.Is(err, ErrNotFound) {
+				t.Fatalf("delete org: %v", err)
+			}
+			if err := d.DeleteTeamPIIPolicy(ctx, team.ID, nil); err != nil && !errors.Is(err, ErrNotFound) {
+				t.Fatalf("delete team: %v", err)
+			}
+		}
+
+		// A write checked against the stored row passes; a changed row does not.
+		stored, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: policy})
+		if err != nil {
+			t.Fatalf("put org: %v", err)
+		}
+		params := PutPIIPolicyParams{Scope: PIIScopeTeam, OrgID: org.ID, TeamID: team.ID, Policy: policy,
+			BuiltWith: &[]PIIPolicyRow{{ID: stored.ID, Version: stored.Version - 1}}}
+		if _, err := d.PutPIIPolicy(ctx, piiTestKey(), params); !errors.Is(err, ErrConflict) {
+			t.Errorf("stale organization row: %v, want ErrConflict", err)
+		}
+		params.BuiltWith = &[]PIIPolicyRow{{ID: stored.ID, Version: stored.Version}}
+		if _, err := d.PutPIIPolicy(ctx, piiTestKey(), params); err != nil {
+			t.Errorf("current organization row: %v", err)
 		}
 	})
 }

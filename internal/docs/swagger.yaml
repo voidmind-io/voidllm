@@ -2174,15 +2174,16 @@ definitions:
     properties:
       active:
         description: |-
-          Active reports whether stored policies are in force. It is true: they
-          apply with and without a license.
+          Active reports whether this instance enforces exactly the stored state of
+          the scope.
         type: boolean
       effective:
         allOf:
         - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
         description: |-
           Effective is the policy that applies to requests of the scope. Term
-          lists are shown as counts unless the caller may manage them.
+          lists are shown as counts unless the caller may manage them. It is left
+          out while unreadable is set.
       model_detection:
         description: |-
           ModelDetection reports whether model based name recognition is
@@ -2198,9 +2199,10 @@ definitions:
     properties:
       active:
         description: |-
-          Active reports whether the stored state shown is in force on this
-          instance. Stored policies apply with and without a license. It is false
-          only in the 202 answer to a write that was saved but could not be loaded.
+          Active reports whether this instance enforces exactly the stored state
+          shown, the organization policy and for a team also the team policy. It is
+          false while a change has not been loaded here or has been overtaken by
+          another write. The license plays no part.
         type: boolean
       configured:
         description: Configured reports whether a policy is stored for this scope.
@@ -2208,7 +2210,9 @@ definitions:
       effective:
         allOf:
         - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
-        description: Effective is the policy that applies to requests of this scope.
+        description: |-
+          Effective is the policy that applies to requests of this scope. It is
+          left out while unreadable is set: no policy applies then.
       inherited:
         allOf:
         - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
@@ -2616,8 +2620,8 @@ definitions:
         type: array
       total:
         description: |-
-          Total and EnablingPII count every team policy, also those cut from
-          Items.
+          Total counts every team policy, also those cut from Items and those that
+          cannot be read; EnablingPII counts the readable ones that switch PII on.
         type: integer
       truncated:
         type: boolean
@@ -7522,9 +7526,9 @@ paths:
   /orgs/{org_id}/pii-policy:
     delete:
       description: Removes the PII policy of the organization, its term lists and
-        author included. It needs no license. The global configuration applies afterwards.
-        202 means the policy is removed but this instance could not load the change
-        yet.
+        author included. It needs no license. Team policies stay and then apply on
+        top of the global configuration. 202 means the policy is removed but this
+        instance does not enforce the stored state yet.
       parameters:
       - description: Organization ID
         in: path
@@ -7574,8 +7578,10 @@ paths:
     get:
       description: Returns the stored PII policy of the organization, the global settings
         it inherits, the effective result and which fields are locked by the global
-        configuration. It needs no license. unreadable is set when the stored policy
-        cannot be read; its requests that need the PII filter are then refused.
+        configuration. It needs no license. active is false while this instance does
+        not enforce exactly the stored state. unreadable is set when the stored policy
+        cannot be read; its requests that need the PII filter are then refused and
+        effective is left out.
       parameters:
       - description: Organization ID
         in: path
@@ -7621,7 +7627,7 @@ paths:
         is answered with 409 before the document is checked against the floor. Term
         lists are stored encrypted. A policy the PII filter cannot be built from is
         refused, also together with the terms of a team policy. 202 with active false
-        means the policy is saved but not yet in force on this instance.'
+        means the policy is saved but this instance does not enforce the stored state.'
       parameters:
       - description: Organization ID
         in: path
@@ -9543,7 +9549,7 @@ paths:
       description: Removes the PII policy of the team, its term lists and author included.
         It needs no license, but an organization admin, because removing a policy
         loosens it. The organization policy applies afterwards. 202 means the policy
-        is removed but this instance could not load the change yet.
+        is removed but this instance does not enforce the stored state yet.
       parameters:
       - description: Team ID
         in: path
@@ -9594,9 +9600,10 @@ paths:
       description: Returns the stored PII policy of the team, what it inherits from
         the global configuration and the organization, the effective result and which
         fields are locked. Term lists owned by the organization are shown as counts
-        unless the caller is an organization admin. It needs no license. unreadable
+        unless the caller is an organization admin. It needs no license. active is
+        false while this instance does not enforce exactly the stored state. unreadable
         is set when a stored policy that applies cannot be read; the requests of the
-        team that need the PII filter are then refused.
+        team that need the PII filter are then refused and effective is left out.
       parameters:
       - description: Team ID
         in: path
@@ -9646,8 +9653,9 @@ paths:
         is answered with 409 before the document is checked against the organization
         or the stored policy. A policy the PII filter cannot be built from is refused.
         Only an organization admin can replace a stored policy that cannot be read.
-        202 with active false means the policy is saved but not yet in force on this
-        instance.'
+        While the organization policy cannot be read, a team write is refused with
+        409 pii_policy_org_unreadable. 202 with active false means the policy is saved
+        but this instance does not enforce the stored state.'
       parameters:
       - description: Team ID
         in: path

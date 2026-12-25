@@ -5633,7 +5633,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused.",
+                "description": "Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused and effective is left out.",
                 "produces": [
                     "application/json"
                 ],
@@ -5689,7 +5689,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted. A policy the PII filter cannot be built from is refused, also together with the terms of a team policy. 202 with active false means the policy is saved but not yet in force on this instance.",
+                "description": "Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted. A policy the PII filter cannot be built from is refused, also together with the terms of a team policy. 202 with active false means the policy is saved but this instance does not enforce the stored state.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5781,7 +5781,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes the PII policy of the organization, its term lists and author included. It needs no license. The global configuration applies afterwards. 202 means the policy is removed but this instance could not load the change yet.",
+                "description": "Removes the PII policy of the organization, its term lists and author included. It needs no license. Team policies stay and then apply on top of the global configuration. 202 means the policy is removed but this instance does not enforce the stored state yet.",
                 "tags": [
                     "pii"
                 ],
@@ -8623,7 +8623,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused.",
+                "description": "Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused and effective is left out.",
                 "produces": [
                     "application/json"
                 ],
@@ -8679,7 +8679,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy. A policy the PII filter cannot be built from is refused. Only an organization admin can replace a stored policy that cannot be read. 202 with active false means the policy is saved but not yet in force on this instance.",
+                "description": "Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy. A policy the PII filter cannot be built from is refused. Only an organization admin can replace a stored policy that cannot be read. While the organization policy cannot be read, a team write is refused with 409 pii_policy_org_unreadable. 202 with active false means the policy is saved but this instance does not enforce the stored state.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8771,7 +8771,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes the PII policy of the team, its term lists and author included. It needs no license, but an organization admin, because removing a policy loosens it. The organization policy applies afterwards. 202 means the policy is removed but this instance could not load the change yet.",
+                "description": "Removes the PII policy of the team, its term lists and author included. It needs no license, but an organization admin, because removing a policy loosens it. The organization policy applies afterwards. 202 means the policy is removed but this instance does not enforce the stored state yet.",
                 "tags": [
                     "pii"
                 ],
@@ -12129,11 +12129,11 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "active": {
-                    "description": "Active reports whether stored policies are in force. It is true: they\napply with and without a license.",
+                    "description": "Active reports whether this instance enforces exactly the stored state of\nthe scope.",
                     "type": "boolean"
                 },
                 "effective": {
-                    "description": "Effective is the policy that applies to requests of the scope. Term\nlists are shown as counts unless the caller may manage them.",
+                    "description": "Effective is the policy that applies to requests of the scope. Term\nlists are shown as counts unless the caller may manage them. It is left\nout while unreadable is set.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"
@@ -12154,7 +12154,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "active": {
-                    "description": "Active reports whether the stored state shown is in force on this\ninstance. Stored policies apply with and without a license. It is false\nonly in the 202 answer to a write that was saved but could not be loaded.",
+                    "description": "Active reports whether this instance enforces exactly the stored state\nshown, the organization policy and for a team also the team policy. It is\nfalse while a change has not been loaded here or has been overtaken by\nanother write. The license plays no part.",
                     "type": "boolean"
                 },
                 "configured": {
@@ -12162,7 +12162,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "effective": {
-                    "description": "Effective is the policy that applies to requests of this scope.",
+                    "description": "Effective is the policy that applies to requests of this scope. It is\nleft out while unreadable is set: no policy applies then.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"
@@ -12729,7 +12729,7 @@ const docTemplate = `{
                     }
                 },
                 "total": {
-                    "description": "Total and EnablingPII count every team policy, also those cut from\nItems.",
+                    "description": "Total counts every team policy, also those cut from Items and those that\ncannot be read; EnablingPII counts the readable ones that switch PII on.",
                     "type": "integer"
                 },
                 "truncated": {

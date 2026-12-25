@@ -27,6 +27,19 @@ func unbuildablePIIPolicy(together string) error {
 	})
 }
 
+// builtWithOrg is db.PutPIIPolicyParams.BuiltWith for a team write checked
+// against the organization policy org, nil when the team adds no terms.
+func builtWithOrg(org *db.PIIPolicy, next piipolicy.Policy) *[]db.PIIPolicyRow {
+	if len(next.AlwaysMask) == 0 {
+		return nil
+	}
+	checked := []db.PIIPolicyRow{}
+	if org != nil {
+		checked = append(checked, db.PIIPolicyRow{ID: org.ID, Version: org.Version})
+	}
+	return &checked
+}
+
 // checkTeamPIIPolicyBuilds builds what the engine builds for requests of a team
 // with the policy next, on top of the organization layer org.
 func checkTeamPIIPolicyBuilds(g piipolicy.Global, org *piipolicy.Layer, next piipolicy.Policy) error {
@@ -39,29 +52,33 @@ func checkTeamPIIPolicyBuilds(g piipolicy.Global, org *piipolicy.Layer, next pii
 // checkOrgPIIPolicyBuilds builds what the engine builds for requests of the
 // organization with the policy next, and of every team that adds terms to it.
 // A team whose policy could not be built before the write does not block it.
-func (h *Handler) checkOrgPIIPolicyBuilds(c fiber.Ctx, orgID string, current *db.PIIPolicy, next piipolicy.Policy) error {
+// It returns the team rows it checked against, for
+// db.PutPIIPolicyParams.BuiltWith, nil when the teams do not matter.
+func (h *Handler) checkOrgPIIPolicyBuilds(c fiber.Ctx, orgID string, current *db.PIIPolicy, next piipolicy.Policy) (*[]db.PIIPolicyRow, error) {
 	g := h.piiGlobal()
 	nextLayer := &piipolicy.Layer{Policy: next}
 	if pii.CheckPolicy(piipolicy.Merge(g, nextLayer, nil)) != nil {
-		return unbuildablePIIPolicy("")
+		return nil, unbuildablePIIPolicy("")
 	}
 	// Without organization terms a team is left with its own.
 	if len(next.AlwaysMask) == 0 {
-		return nil
+		return nil, nil
 	}
 	stored, err := h.DB.ListOrgPIIPolicies(c.Context(), h.EncryptionKey, orgID)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	checked := make([]db.PIIPolicyRow, 0, len(stored.Teams))
 	for _, team := range stored.Teams {
+		checked = append(checked, db.PIIPolicyRow{ID: team.ID, Version: team.Version})
 		layer := layerOf(team)
 		if layer == nil || len(layer.Policy.AlwaysMask) == 0 {
 			continue
 		}
 		if pii.CheckPolicy(piipolicy.Merge(g, nextLayer, layer)) != nil &&
 			pii.CheckPolicy(piipolicy.Merge(g, layerOf(current), layer)) == nil {
-			return unbuildablePIIPolicy(", together with those of a team policy,")
+			return nil, unbuildablePIIPolicy(", together with those of a team policy,")
 		}
 	}
-	return nil
+	return &checked, nil
 }
