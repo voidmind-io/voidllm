@@ -109,12 +109,16 @@ func run(ctx context.Context, o options, out string) error {
 		components = append(components, ui...)
 	}
 	var packages []apkPackage
+	var texts []baseText
 	if o.apk != "" {
 		if packages, err = readAPK(o.apk); err != nil {
 			return err
 		}
+		if texts, err = baseImageTexts(packages); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(out, []byte(render(components, packages)), 0o644); err != nil {
+	if err := os.WriteFile(out, []byte(render(components, packages, texts)), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", out, err)
 	}
 	slog.LogAttrs(ctx, slog.LevelInfo, "wrote third-party notices",

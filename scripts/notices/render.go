@@ -86,8 +86,9 @@ file.
 )
 
 // render formats the components, each distinct text once, and the packages of
-// a base image. The result depends only on its arguments, not on their order.
-func render(components []component, packages []apkPackage) string {
+// a base image with their license texts. The result does not depend on the
+// order of the components.
+func render(components []component, packages []apkPackage, baseTexts []baseText) string {
 	components = slices.Clone(components)
 	slices.SortFunc(components, func(a, b component) int {
 		if c := strings.Compare(a.section, b.section); c != 0 {
@@ -142,6 +143,14 @@ archive.
 		for _, p := range packages {
 			fmt.Fprintf(&out, "%s %s (%s)\n  https://gitlab.alpinelinux.org/alpine/aports/-/tree/%s/main/%s\n",
 				p.name, p.version, p.license, p.commit, p.origin)
+		}
+		out.WriteString("\nThe license texts of these packages follow.\n")
+		for _, t := range baseTexts {
+			fmt.Fprintf(&out, "\n%sApplies to:\n", rule)
+			for _, user := range t.users {
+				fmt.Fprintf(&out, "  %s\n", user)
+			}
+			fmt.Fprintf(&out, "%s\n%s\n", rule, t.text)
 		}
 	}
 	return out.String()

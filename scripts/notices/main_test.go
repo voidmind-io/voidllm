@@ -158,7 +158,7 @@ func TestUIComponents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := render(components, nil)
+		out := render(components, nil, nil)
 		if !strings.Contains(out, "Thing by its authors") {
 			t.Error("NOTICE of the Apache package is missing")
 		}
@@ -173,7 +173,7 @@ func TestUIComponents(t *testing.T) {
 			}
 		}
 		slices.Reverse(components)
-		if again := render(components, nil); again != out {
+		if again := render(components, nil, nil); again != out {
 			t.Error("output depends on the order of the components")
 		}
 	})
@@ -212,7 +212,7 @@ func TestGoComponents(t *testing.T) {
 	if dep.license != "Apache-2.0 AND MIT" {
 		t.Errorf("license = %q", dep.license)
 	}
-	if strings.Contains(render(components, nil), root) {
+	if strings.Contains(render(components, nil, nil), root) {
 		t.Error("output contains a local path")
 	}
 }
@@ -293,12 +293,47 @@ func TestReadAPK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := render(nil, packages)
+	out := render(nil, packages, nil)
 	want := "busybox 2.0-r0 (GPL-2.0-only)\n  https://gitlab.alpinelinux.org/alpine/aports/-/tree/def/main/busybox\n"
 	if !strings.Contains(out, want) || strings.Index(out, "busybox 2.0") > strings.Index(out, "zlib 1.0") {
 		t.Errorf("unexpected base image section:\n%s", out)
 	}
 	if _, err := readAPK(filepath.Join(root, "broken")); err == nil {
 		t.Error("an incomplete record must fail")
+	}
+}
+
+func TestBaseImageTexts(t *testing.T) {
+	t.Parallel()
+	texts, err := baseImageTexts([]apkPackage{
+		{name: "busybox", version: "1", origin: "busybox", license: "GPL-2.0-only"},
+		{name: "musl-utils", version: "2", origin: "musl", license: "MIT AND BSD-2-Clause AND GPL-2.0-or-later"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := render(nil, []apkPackage{{name: "busybox"}}, texts)
+	for _, want := range []string{"GNU GENERAL PUBLIC LICENSE", "Rich Felker", "NetBSD Foundation", "  busybox 1\n  musl-utils 2\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	// Every file of both tables exists.
+	for _, table := range []map[string][]string{alpineLicenses, alpinePackageLicenses} {
+		for key, files := range table {
+			for _, file := range files {
+				if _, err := extra.ReadFile("extra/alpine/" + file); err != nil {
+					t.Errorf("%s: %v", key, err)
+				}
+			}
+		}
+	}
+	for _, p := range []apkPackage{
+		{name: "new", origin: "new", license: "MIT"},
+		{name: "other", origin: "zlib", license: "Zlib AND LGPL-2.1-only"},
+	} {
+		if _, err := baseImageTexts([]apkPackage{p}); !errors.Is(err, errNoBaseText) || !strings.Contains(err.Error(), p.name) {
+			t.Errorf("%s: error = %v, want errNoBaseText naming the package", p.name, err)
+		}
 	}
 }
