@@ -216,7 +216,7 @@ func Middleware(logger *Logger) fiber.Handler {
 			ResourceType: resourceType,
 			ResourceID:   resourceID,
 			Description:  description,
-			IPAddress:    ClientIP(c),
+			IPAddress:    auth.ClientIP(c),
 			StatusCode:   status,
 			RequestID:    apierror.RequestIDFromCtx(c),
 		}

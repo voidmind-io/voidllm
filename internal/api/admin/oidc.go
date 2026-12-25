@@ -38,23 +38,6 @@ func generateRandomHex(byteLen int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// AuthProviders handles GET /api/v1/auth/providers. It returns which
-// authentication methods are available on this instance. This is a public
-// endpoint used by the frontend to decide whether to show an SSO button.
-//
-// @Summary      List available authentication providers
-// @Description  Returns which login methods (local password, OIDC SSO) are enabled.
-// @Tags         auth
-// @Produce      json
-// @Success      200  {object}  map[string]bool
-// @Router       /auth/providers [get]
-func (h *Handler) AuthProviders(c fiber.Ctx) error {
-	return c.JSON(fiber.Map{
-		"local": true,
-		"oidc":  h.SSOProvider != nil,
-	})
-}
-
 // OIDCLogin handles GET /api/v1/auth/oidc/login. It generates a random CSRF
 // state token, stores it in a short-lived HTTP-only cookie, and redirects the
 // browser to the identity provider's authorization endpoint.
@@ -378,7 +361,7 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 			ResourceType: "session",
 			ResourceID:   apiKey.ID,
 			Description:  marshalDescription(map[string]string{"email": claims.Email, "provider": "oidc"}),
-			IPAddress:    audit.ClientIP(c),
+			IPAddress:    auth.ClientIP(c),
 			StatusCode:   fiber.StatusFound,
 		})
 	}

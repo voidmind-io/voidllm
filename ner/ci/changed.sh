@@ -15,7 +15,7 @@
 set -euo pipefail
 
 out="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
-pattern='^(ner/|go\.(mod|sum)$|internal/(license|licensetest|storedtime|transporterr)/|docs/pii-ner\.md$|internal/pii/testdata/eval/|internal/pii/ner/|internal/pii/model\.go$|internal/pii/ner_integration_test\.go$|Dockerfile\.ner$|examples/ner-service/Dockerfile\.gpu$|cmd/voidllm/(main|healthcheck|healthcheck_test)\.go$|Dockerfile$|scripts/(check-dockerfile-stages|check-image-notices|check-third-party-notices|check-release-tag|release-channel|release-scope)\.sh$|scripts/notices/|internal/app/pii_ner\.go$|internal/config/[^/]*\.go$|\.dockerignore$|\.github/workflows/release\.yml$|\.github/workflows/ci\.yml$)'
+pattern='^(ner/|go\.(mod|sum)$|internal/(license|licensetest|storedtime|transporterr)/|docs/pii-ner\.md$|internal/pii/testdata/eval/|internal/pii/ner/|internal/pii/model\.go$|internal/pii/ner_integration_test\.go$|Dockerfile\.ner$|examples/ner-service/Dockerfile\.gpu$|cmd/voidllm/(main|healthcheck|healthcheck_test)\.go$|Dockerfile$|scripts/(check-dockerfile-stages|check-image-notices|check-third-party-notices|check-release-tag|release-channel|release-scope)\.sh$|scripts/notices/|internal/app/pii_ner(_remote)?\.go$|internal/config/[^/]*\.go$|\.dockerignore$|\.github/workflows/release\.yml$|\.github/workflows/ci\.yml$)'
 
 if [ "${EVENT_NAME:-}" != "pull_request" ]; then
   echo "run=true" >> "$out"
