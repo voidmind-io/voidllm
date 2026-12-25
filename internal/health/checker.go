@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,9 +72,10 @@ type probeTarget struct {
 	// this target is false. The functional probe is then skipped with
 	// ErrProbeNotApplicable so no billable request is sent.
 	functionalDisabled bool
-	// deploymentName is the deployment within a multi-deployment model, empty
-	// for a single-deployment model. It lets runOne re-resolve the live
-	// functional_probe flag right before a functional probe is sent.
+	// deployment is true for a deployment of a multi-deployment model.
+	deployment bool
+	// deploymentName is the name of that deployment, which can be empty. It
+	// lets runOne find the live target again.
 	deploymentName string
 }
 
@@ -296,7 +298,7 @@ func deploymentKey(modelName, deploymentName string) string {
 // model name; multi-deployment models produce one target per deployment keyed
 // by "modelName/deploymentName".
 func (c *Checker) runAll(level probeLevel) {
-	models := c.registry.List()
+	models := c.pruneRemoved()
 	for _, m := range models {
 		if len(m.Deployments) == 0 {
 			// Single-deployment: probe using model-level fields.
@@ -327,6 +329,7 @@ func (c *Checker) runAll(level probeLevel) {
 		for _, d := range m.Deployments {
 			t := probeTarget{
 				key:             deploymentKey(m.Name, d.Name),
+				deployment:      true,
 				deploymentName:  d.Name,
 				modelName:       m.Name,
 				provider:        d.Provider,
@@ -351,6 +354,49 @@ func (c *Checker) runAll(level probeLevel) {
 	}
 }
 
+// pruneRemoved drops the results and metric series of targets that are no
+// longer in the registry and returns the current models.
+func (c *Checker) pruneRemoved() []proxy.Model {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	models := c.registry.List()
+	keys := make(map[string]struct{}, len(models))
+	for _, m := range models {
+		if len(m.Deployments) == 0 {
+			keys[m.Name] = struct{}{}
+			continue
+		}
+		for _, d := range m.Deployments {
+			keys[deploymentKey(m.Name, d.Name)] = struct{}{}
+		}
+	}
+	c.results.Range(func(k, _ any) bool {
+		key := k.(string)
+		if _, ok := keys[key]; !ok {
+			c.results.Delete(key)
+			deleteMetrics(key)
+		}
+		return true
+	})
+	return models
+}
+
+// registered reports whether the model or deployment of t is still in the
+// registry.
+func (c *Checker) registered(t probeTarget) bool {
+	m, ok := c.registry.Entry(t.modelName)
+	if !ok {
+		return false
+	}
+	if !t.deployment {
+		return len(m.Deployments) == 0
+	}
+	return slices.ContainsFunc(m.Deployments, func(d proxy.Deployment) bool {
+		return d.Name == t.deploymentName
+	})
+}
+
 // functionalDisabledNow re-resolves the effective functional_probe flag of t
 // from the live registry. It returns true when the flag is now false, so an
 // admin change made during a probe pass stops the remaining billable requests.
@@ -360,7 +406,7 @@ func (c *Checker) functionalDisabledNow(t probeTarget) bool {
 	if !ok {
 		return false
 	}
-	if t.deploymentName == "" {
+	if !t.deployment {
 		return functionalProbeDisabled(m.FunctionalProbe, nil)
 	}
 	for _, d := range m.Deployments {
@@ -390,8 +436,13 @@ func routingLatency(mh *ModelHealth) int64 {
 }
 
 // runOne executes a single probe for the given target at the given level and
-// atomically replaces the stored ModelHealth using copy-on-write.
+// atomically replaces the stored ModelHealth using copy-on-write. A target
+// that left the registry is neither probed nor stored.
 func (c *Checker) runOne(t probeTarget, level probeLevel) {
+	if !c.registered(t) {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 
@@ -411,6 +462,11 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	// levels — mu is what serializes the load-copy-mutate-store sequence.
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// The target may have been removed while it was probed.
+	if !c.registered(t) {
+		return
+	}
 
 	// Load existing or create a zero value to copy from.
 	existing, _ := c.results.LoadOrStore(t.key, &ModelHealth{ModelName: t.key, Status: "unknown"})
@@ -592,15 +648,14 @@ func serverRoot(baseURL string) string {
 // probeHealth performs a GET to the target's server root. Any HTTP response —
 // even 4xx or 5xx — is treated as success because receiving a response means
 // the server is reachable. Only connection-level errors (refused, timeout,
-// DNS failure) indicate an unhealthy host.
+// DNS failure) indicate an unhealthy host. The request carries no credential:
+// the server root is not the address the provider key was entered for.
 func probeHealth(ctx context.Context, client *http.Client, t probeTarget) (int64, error) {
 	rawURL := serverRoot(t.baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return 0, err
 	}
-
-	setAuthHeaders(req, t)
 
 	start := time.Now()
 	resp, err := client.Do(req)
@@ -693,27 +748,6 @@ func doProbeRequest(client *http.Client, req *http.Request) (int64, error) {
 	return latencyMs, nil
 }
 
-// setAuthHeaders adds the appropriate authentication headers to req based on
-// the target's provider. It is used only by probeHealth: probeModels and
-// probeFunctional build their requests via BuildProbeRequest, which sets
-// provider-correct headers through the same proxy.Adapter.SetHeaders logic
-// the real proxy hot path uses. probeHealth intentionally stays independent
-// of BuildProbeRequest because it hits the bare server root, not a
-// provider-shaped endpoint, and treats any HTTP response as success — the
-// exact header scheme used barely matters for that check, but Anthropic's
-// x-api-key scheme is still applied for parity with a normal request.
-func setAuthHeaders(req *http.Request, t probeTarget) {
-	if t.apiKey == "" || t.asProbeTarget().IsBedrockIAM() {
-		return
-	}
-	if t.provider == "anthropic" {
-		req.Header.Set("x-api-key", t.apiKey)
-		req.Header.Set("anthropic-version", "2023-06-01")
-	} else {
-		req.Header.Set("Authorization", "Bearer "+t.apiKey)
-	}
-}
-
 // deriveLastError picks the single error message to expose as LastError for
 // consumers that show one value. It follows the same precedence as
 // deriveStatus: a failed reachability probe outranks a failed models probe,
@@ -747,12 +781,15 @@ func deriveStatus(h *ModelHealth) string {
 	return "unknown"
 }
 
+// healthStatuses are the values of the status label of the health gauge.
+var healthStatuses = [...]string{"healthy", "degraded", "unhealthy", "unknown"}
+
 // updateMetrics refreshes the Prometheus gauges for the given key after a
 // probe cycle completes. All status label values are reset to zero before
 // setting the current status to avoid stale time series.
 func updateMetrics(key string, mh *ModelHealth) {
 	// Reset all status labels to avoid stale series from previous status values.
-	for _, s := range []string{"healthy", "degraded", "unhealthy", "unknown"} {
+	for _, s := range healthStatuses {
 		metrics.ModelHealthStatus.WithLabelValues(key, s).Set(0)
 	}
 
@@ -772,6 +809,14 @@ func updateMetrics(key string, mh *ModelHealth) {
 	} else {
 		metrics.ModelHealthLatencySeconds.WithLabelValues(key).Set(float64(mh.LatencyMs) / 1000)
 	}
+}
+
+// deleteMetrics removes the Prometheus series of the given key.
+func deleteMetrics(key string) {
+	for _, s := range healthStatuses {
+		metrics.ModelHealthStatus.DeleteLabelValues(key, s)
+	}
+	metrics.ModelHealthLatencySeconds.DeleteLabelValues(key)
 }
 
 // startTicker runs fn on the given interval and returns a stop function that

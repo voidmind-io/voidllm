@@ -6,35 +6,40 @@ import (
 	"strings"
 )
 
-// Destination identifies the server a model or deployment talks to, and so the
-// server a stored upstream API key is sent to. Two values are equal when a key
+// Destination identifies the address a model or deployment talks to, and so the
+// address a stored upstream API key is sent to. Two values are equal when a key
 // entered for one may be used for the other.
 type Destination struct {
 	// Provider is the provider name.
 	Provider string
-	// Origin is the scheme, host and port of the effective base URL, the host
-	// in lower case except for an IPv6 zone. A URL without scheme or host is
-	// kept as it is.
-	Origin string
+	// Address is the effective base URL without user name and password: the
+	// scheme and host in lower case except for an IPv6 zone, the port filled
+	// in, and the path, query and fragment as written. Trailing slashes are
+	// removed when there is neither a query nor a fragment. A URL without
+	// scheme or host is kept as it is.
+	Address string
 }
 
 // NewDestination returns the destination of a model or deployment with the
 // given provider, stored base URL and AWS region.
 //
-// The host is taken from the base URL for every provider: the Azure deployment
-// name and API version and the Google Cloud project and location only become
-// part of the path and query. The exception is Bedrock with an empty base URL,
-// where the region selects the endpoint.
+// The address is taken from the base URL for every provider. The Azure
+// deployment name and API version and the Google Cloud project and location are
+// not part of it: they select something below that address. The exception is
+// Bedrock with an empty base URL, where the region selects the endpoint.
 func NewDestination(providerName, baseURL, region string) Destination {
 	return Destination{
 		Provider: providerName,
-		Origin:   origin(EffectiveBaseURL(providerName, baseURL, region)),
+		Address:  address(EffectiveBaseURL(providerName, baseURL, region)),
 	}
 }
 
-// origin reduces rawURL to scheme, host and port, with the port written
-// without leading zeros and the default port of http and https filled in.
-func origin(rawURL string) string {
+// address normalizes rawURL for comparison: scheme and host in lower case, the
+// port written without leading zeros with the default port of http and https
+// filled in, and user name and password dropped. What follows the host is taken
+// from the raw text, so nothing in it is decoded or cleaned; only trailing
+// slashes are removed, and only without a query or fragment.
+func address(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return rawURL
@@ -53,7 +58,15 @@ func origin(rawURL string) string {
 			port = "443"
 		}
 	}
-	return u.Scheme + "://" + net.JoinHostPort(lowerHost(u.Hostname()), port)
+	_, rest, _ := strings.Cut(rawURL, "://")
+	path := ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		path = rest[i:]
+	}
+	if !strings.ContainsAny(path, "?#") {
+		path = strings.TrimRight(path, "/")
+	}
+	return u.Scheme + "://" + net.JoinHostPort(lowerHost(u.Hostname()), port) + path
 }
 
 // lowerHost lower cases a host name or address. The zone of an IPv6 address

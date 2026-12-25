@@ -252,7 +252,9 @@ func TestUpdate_UpstreamKeyDestination(t *testing.T) {
 		{"userinfo in front of another host", openai, url("https://api.example.com@other.example.com/v1"), outcomeRefused},
 		{"default port", openai, url("https://api.example.com:443/v1"), outcomeKept},
 		{"host case", openai, url("https://API.example.COM/v1"), outcomeKept},
-		{"path only", openai, url("https://api.example.com/v2"), outcomeKept},
+		{"path only", openai, url("https://api.example.com/v2"), outcomeRefused},
+		{"path with new key", openai, map[string]any{"base_url": base + "/x", "api_key": "new"}, outcomeNewKey},
+		{"path with empty key", openai, map[string]any{"base_url": base + "/x", "api_key": ""}, outcomeRemoved},
 		{"trailing slash", openai, url(base + "/"), outcomeKept},
 		{"same values", openai, map[string]any{"base_url": base, "provider": "openai"}, outcomeKept},
 		{"null api_key counts as absent", openai, map[string]any{"base_url": other, "api_key": nil}, outcomeRefused},
@@ -355,6 +357,20 @@ func TestUpdate_UpstreamKeyDestinationConcurrent(t *testing.T) {
 		patch                   map[string]any
 		want                    destRow
 	}{
+		{
+			name:     "path moves while the old url is sent again",
+			key:      "old",
+			otherURL: ptr(first + "/theirs"), otherKey: "theirs",
+			patch: map[string]any{"base_url": first},
+			want:  destRow{provider: "openai", baseURL: first + "/theirs", key: "theirs"},
+		},
+		{
+			name:     "two path changes",
+			key:      "old",
+			otherURL: ptr(first + "/theirs"), otherKey: "theirs",
+			patch: map[string]any{"base_url": first + "/mine", "api_key": "mine"},
+			want:  destRow{provider: "openai", baseURL: first + "/theirs", key: "theirs"},
+		},
 		{
 			name:     "key stored while the url moves",
 			otherKey: "theirs",

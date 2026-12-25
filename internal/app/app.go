@@ -448,16 +448,25 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		return licHolder.Load().HasFeature(license.FeatureFallbackChains)
 	})
 
-	// loadModelsIntoRegistry fetches all active models from the DB, decrypts
-	// their API keys, and upserts each one into the registry. It is called once
-	// at startup and again whenever a ChannelModels invalidation is received via
-	// Redis pub/sub so that all instances stay consistent.
-	loadModelsIntoRegistry := func(loadCtx context.Context, strict bool) error {
-		return proxy.LoadDBModels(loadCtx, database, encKey, registry, log, strict)
+	// loadModelsIntoRegistry makes the active models of the DB the content of
+	// the registry. It is called at startup, after admin changes, on a
+	// ChannelModels invalidation received via Redis pub/sub and periodically
+	// (see Start). Only one load runs at a time, so two cannot finish in the
+	// wrong order; waiting for the running one ends with loadCtx.
+	modelLoad := make(chan struct{}, 1)
+	loadModelsIntoRegistry := func(loadCtx context.Context) error {
+		select {
+		case modelLoad <- struct{}{}:
+		case <-loadCtx.Done():
+			return fmt.Errorf("wait for the running model load: %w", loadCtx.Err())
+		}
+		defer func() { <-modelLoad }()
+		return proxy.LoadDBModels(loadCtx, database, encKey, registry, log)
 	}
 
-	// Step 4b: overlay DB models on top of YAML registry.
-	if err := loadModelsIntoRegistry(ctx, true); err != nil {
+	// Step 4b: replace the YAML registry with the DB models. The YAML models
+	// were synced into the DB above, so they are part of it.
+	if err := loadModelsIntoRegistry(ctx); err != nil {
 		return nil, fmt.Errorf("load models from database: %w", err)
 	}
 	registry.WarnWildcardNames(log)
@@ -677,7 +686,9 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: key cache invalidated")
 			case voidredis.ChannelModels:
 				// Reload all active models into the registry from the DB.
-				if loadErr := loadModelsIntoRegistry(context.Background(), false); loadErr != nil {
+				loadCtx, loadCancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer loadCancel()
+				if loadErr := loadModelsIntoRegistry(loadCtx); loadErr != nil {
 					log.LogAttrs(context.Background(), slog.LevelError,
 						"redis: reload model registry failed",
 						slog.String("error", loadErr.Error()),
@@ -983,9 +994,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// Wire the in-process reload callback so SetLicense can re-gate the
 	// model registry immediately after storing a new license, even on
 	// deployments that have no Redis (the default single-instance setup).
-	adminHandler.ReloadModels = func(reloadCtx context.Context) error {
-		return loadModelsIntoRegistry(reloadCtx, false)
-	}
+	adminHandler.ReloadModels = loadModelsIntoRegistry
 	// Only assign the health checker when it was actually created — a typed nil
 	// (*health.Checker)(nil) satisfies the interface but is NOT == nil when
 	// checked as ModelHealthProvider, causing nil-pointer panics.
@@ -1692,6 +1701,15 @@ func (a *Application) Start() error {
 	// that the key refresh stops first on shutdown (matching startup order).
 	a.stopFuncs = append(a.stopFuncs,
 		auth.StartCacheRefresh(a.keyReloader, a.cfg.Cache.KeyTTL),
+		startTicker(a.cfg.Cache.ModelTTL, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := a.adminHandler.ReloadModels(ctx); err != nil {
+				a.log.LogAttrs(context.Background(), slog.LevelError, "model registry refresh failed",
+					slog.String("error", err.Error()),
+				)
+			}
+		}),
 		startTicker(a.cfg.Cache.ModelTTL, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()

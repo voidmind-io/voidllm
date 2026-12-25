@@ -119,7 +119,7 @@ models:
 | `region` | yes | AWS region, e.g. `eu-central-1`, `us-gov-west-1`. Must look like a region name (`eu-central-1`); anything else, such as a value containing a dot or a slash, is rejected. |
 | `bedrock_model_id` | yes | Base model ID, cross-region inference profile ID, or ARN. Up to 2048 characters from letters, digits, `.`, `_`, `:`, `/`, `-`. |
 | `bedrock_auth` | no | `api_key` (default) or `iam`. See [IAM authentication](#iam-authentication). |
-| `api_key` | api_key mode | Bedrock API key, sent as `Authorization: Bearer`. The Admin API requires it in `api_key` mode when creating a model or deployment. In YAML it may be omitted if the key is already stored in the database for the same server, see [API keys of YAML models](../configuration.md#api-keys-of-yaml-models). Must be empty with `bedrock_auth: iam`. |
+| `api_key` | api_key mode | Bedrock API key, sent as `Authorization: Bearer`. The Admin API requires it in `api_key` mode when creating a model or deployment. In YAML it may be omitted if the key is already stored in the database for the same address, see [API keys of YAML models](../configuration.md#api-keys-of-yaml-models). Must be empty with `bedrock_auth: iam`. |
 | `bedrock_role_arn` | no | IAM role to assume through STS. Only valid with `bedrock_auth: iam`. Must match `arn:aws:iam::<12 digit account>:role/<name>`. |
 | `base_url` | no | Endpoint override. Empty means the regional endpoint (see below). Must start with `http://` or `https://`. |
 
@@ -147,7 +147,7 @@ Many newer models can only be called through an inference profile, not by their 
 
 Two modes are available, selected with `bedrock_auth` (per model or per deployment):
 
-- `api_key` (default): a Bedrock API key sent as a bearer token. Creating a model or deployment through the Admin API requires an `api_key` in this mode; YAML may omit it when the key is stored in the database for the same server.
+- `api_key` (default): a Bedrock API key sent as a bearer token. Creating a model or deployment through the Admin API requires an `api_key` in this mode; YAML may omit it when the key is stored in the database for the same address.
 - `iam`: requests are signed with AWS SigV4 using credentials from the AWS credential chain. See [IAM authentication](#iam-authentication).
 
 #### API key mode
@@ -291,7 +291,7 @@ EKS injects the web identity token into the pod, and VoidLLM picks it up through
 
 When updating a model through the Admin API from `api_key` to `iam`, send `"api_key": ""` in the same request to clear the stored key. An explicitly empty `api_key` clears the stored key; switching back to `api_key` requires a new key.
 
-The API key has to be entered again when the provider or server changes. For Bedrock this includes a change of `region` while `base_url` is empty, see [Stored upstream API keys](../api/overview.md#stored-upstream-api-keys).
+The API key has to be entered again when the provider or the address, including its path, changes. For Bedrock this includes a change of `region` while `base_url` is empty, see [Stored upstream API keys](../api/overview.md#stored-upstream-api-keys).
 
 ### Request translation
 

@@ -45,11 +45,11 @@ describe('loading one model', () => {
   })
 
   it('takes over server changes and keeps the edited fields', async () => {
-    const server = serve({ models: [model()] })
+    const server = serve({ models: [model({ has_api_key: false })] })
     const { queryClient } = renderModels('/models/m1')
     await loaded()
     await userEvent.type(baseUrlBox(), '/x')
-    server.models = [model({ name: 'renamed', base_url: 'https://api.openai.com/v2' })]
+    server.models = [model({ name: 'renamed', base_url: 'https://api.openai.com/v2', has_api_key: false })]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
     await waitFor(() => expect(nameBox()).toHaveValue('renamed'))
     expect(baseUrlBox()).toHaveValue('https://api.openai.com/v1/x')

@@ -167,7 +167,7 @@ func (s modelSet) allows(concrete, entryName string, isPattern func(string) bool
 		return false
 	}
 	for name := range s {
-		if modelpattern.IsPattern(name) && isPattern(name) && modelpattern.Match(name, concrete) {
+		if modelpattern.IsPattern(name) && isPattern(name) && modelpattern.Grants(name, concrete) {
 			return true
 		}
 	}

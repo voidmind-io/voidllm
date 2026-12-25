@@ -74,7 +74,7 @@ func newDropParamsEnv(t *testing.T) *dropParamsEnv {
 	reloads := &atomic.Int32{}
 	h.ReloadModels = func(ctx context.Context) error {
 		reloads.Add(1)
-		return proxy.LoadDBModels(ctx, database, testEncryptionKey, reg, h.Log, false)
+		return proxy.LoadDBModels(ctx, database, testEncryptionKey, reg, h.Log)
 	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, h, keyCache, testHMACSecret, nil)

@@ -96,11 +96,14 @@ func TestChecker_FunctionalProbeFlag_DeploymentOverridesModel(t *testing.T) {
 		depA      *bool
 		depB      *bool
 		wantProbe [2]bool
+		// nameA is the name of the first deployment; it can be empty.
+		nameA string
 	}{
-		{"model off, deployment on", boolPtr(false), boolPtr(true), nil, [2]bool{true, false}},
-		{"model on, deployment off", boolPtr(true), boolPtr(false), nil, [2]bool{false, true}},
-		{"model null, deployments mixed", nil, boolPtr(false), boolPtr(true), [2]bool{false, true}},
-		{"all null inherit global", nil, nil, nil, [2]bool{true, true}},
+		{"model off, deployment on", boolPtr(false), boolPtr(true), nil, [2]bool{true, false}, "a"},
+		{"model off, unnamed deployment on", boolPtr(false), boolPtr(true), nil, [2]bool{true, false}, ""},
+		{"model on, deployment off", boolPtr(true), boolPtr(false), nil, [2]bool{false, true}, "a"},
+		{"model null, deployments mixed", nil, boolPtr(false), boolPtr(true), [2]bool{false, true}, "a"},
+		{"all null inherit global", nil, nil, nil, [2]bool{true, true}, "a"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,7 +115,7 @@ func TestChecker_FunctionalProbeFlag_DeploymentOverridesModel(t *testing.T) {
 				Strategy:        "round-robin",
 				FunctionalProbe: tc.model,
 				Deployments: []config.DeploymentConfig{
-					{Name: "a", Provider: "openai", BaseURL: srvA.URL, FunctionalProbe: tc.depA},
+					{Name: tc.nameA, Provider: "openai", BaseURL: srvA.URL, FunctionalProbe: tc.depA},
 					{Name: "b", Provider: "openai", BaseURL: srvB.URL, FunctionalProbe: tc.depB},
 				},
 			}})
@@ -126,7 +129,7 @@ func TestChecker_FunctionalProbeFlag_DeploymentOverridesModel(t *testing.T) {
 			for i, tg := range []struct {
 				key  string
 				hits *int32
-			}{{"multi/a", hitsA}, {"multi/b", hitsB}} {
+			}{{"multi/" + tc.nameA, hitsA}, {"multi/b", hitsB}} {
 				mh, ok := c.GetHealth(tg.key)
 				if !ok {
 					t.Fatalf("GetHealth(%q) returned false", tg.key)
@@ -149,47 +152,54 @@ func TestChecker_FunctionalProbeFlag_DeploymentOverridesModel(t *testing.T) {
 func TestChecker_FunctionalProbe_FlippedDuringPass(t *testing.T) {
 	t.Parallel()
 
-	var reg *proxy.Registry
-	var hitsB int32
-	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			m, ok := reg.Entry("multi")
-			if ok {
-				m.Deployments[1].FunctionalProbe = boolPtr(false)
-				reg.ReplaceModel("multi", m)
+	// A deployment name can be empty.
+	for name, nameB := range map[string]string{"named": "b", "unnamed": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var reg *proxy.Registry
+			var hitsB int32
+			srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					m, ok := reg.Entry("multi")
+					if ok {
+						m.Deployments[1].FunctionalProbe = boolPtr(false)
+						reg.ReplaceModel("multi", m)
+					}
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(srvA.Close)
+			srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					atomic.AddInt32(&hitsB, 1)
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(srvB.Close)
+
+			var err error
+			reg, err = proxy.NewRegistry([]config.ModelConfig{{
+				Name:     "multi",
+				Strategy: "round-robin",
+				Deployments: []config.DeploymentConfig{
+					{Name: "a", Provider: "openai", BaseURL: srvA.URL},
+					{Name: nameB, Provider: "openai", BaseURL: srvB.URL},
+				},
+			}})
+			if err != nil {
+				t.Fatalf("NewRegistry: %v", err)
 			}
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srvA.Close)
-	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			atomic.AddInt32(&hitsB, 1)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srvB.Close)
+			c := health.NewChecker(reg, cfg(false, false, true), newLogger())
+			c.RunFunctionalPassForTest()
 
-	var err error
-	reg, err = proxy.NewRegistry([]config.ModelConfig{{
-		Name:     "multi",
-		Strategy: "round-robin",
-		Deployments: []config.DeploymentConfig{
-			{Name: "a", Provider: "openai", BaseURL: srvA.URL},
-			{Name: "b", Provider: "openai", BaseURL: srvB.URL},
-		},
-	}})
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	c := health.NewChecker(reg, cfg(false, false, true), newLogger())
-	c.RunFunctionalPassForTest()
-
-	if got := atomic.LoadInt32(&hitsB); got != 0 {
-		t.Errorf("target b received %d requests after being switched off, want 0", got)
-	}
-	if mh, ok := c.GetHealth("multi/b"); ok && mh.FunctionalOK != nil {
-		t.Errorf("multi/b FunctionalOK = %v, want nil", mh.FunctionalOK)
+			if got := atomic.LoadInt32(&hitsB); got != 0 {
+				t.Errorf("target b received %d requests after being switched off, want 0", got)
+			}
+			if mh, ok := c.GetHealth("multi/" + nameB); ok && mh.FunctionalOK != nil {
+				t.Errorf("multi/%s FunctionalOK = %v, want nil", nameB, mh.FunctionalOK)
+			}
+		})
 	}
 }
 

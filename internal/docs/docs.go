@@ -2209,7 +2209,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Persists a new model and adds it to the live registry. The API key is encrypted at rest. Requires system admin.",
+                "description": "Persists a new model and adds it to the live registry. The API key is encrypted at rest. Requires system admin. azure_deployment, gcp_project and gcp_location must not contain / \\ ? # % .. or control characters, and must not be a single dot (400).",
                 "consumes": [
                     "application/json"
                 ],
@@ -2316,7 +2316,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.",
+                "description": "Probes the provider's /models endpoint to verify URL and API key without persisting any data. azure_deployment, gcp_project and gcp_location must not contain / \\ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2482,7 +2482,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.",
+                "description": "Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or the address changes: a change of provider, scheme, host, port or path of base_url, including its query or fragment (for Bedrock without base_url also of region), on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. azure_deployment, gcp_project and gcp_location must not contain / \\ ? # % .. or control characters, and must not be a single dot (400). 409 is returned when the destination was changed concurrently.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2739,7 +2739,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Creates a new upstream deployment for the specified model. The API key is encrypted at rest. Requires system admin.",
+                "description": "Creates a new upstream deployment for the specified model. The API key is encrypted at rest. Requires system admin. azure_deployment, gcp_project and gcp_location must not contain / \\ ? # % .. or control characters, and must not be a single dot (400).",
                 "consumes": [
                     "application/json"
                 ],
@@ -2878,7 +2878,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Partially updates a deployment and publishes a registry reload. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a deployment with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.",
+                "description": "Partially updates a deployment and publishes a registry reload. Requires system admin. The API key has to be entered again when the provider or the address changes: a change of provider, scheme, host, port or path of base_url, including its query or fragment (for Bedrock without base_url also of region), on a deployment with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. azure_deployment, gcp_project and gcp_location must not contain / \\ ? # % .. or control characters, and must not be a single dot (400). 409 is returned when the destination was changed concurrently.",
                 "consumes": [
                     "application/json"
                 ],

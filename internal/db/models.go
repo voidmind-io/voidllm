@@ -889,7 +889,7 @@ func (d *DB) GetModelIDByName(ctx context.Context, name string) (string, error) 
 // additional authenticated data (AAD) so the ciphertext is bound to that
 // specific row; a new model is stored together with its key.
 //
-// A stored API key belongs to the provider and server it was entered for (see
+// A stored API key belongs to the provider and address it was entered for (see
 // provider.Destination). When an entry without an api_key moves a model or
 // deployment elsewhere, the stored key is removed in the same update and a
 // warning is written to log.

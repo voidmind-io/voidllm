@@ -123,17 +123,36 @@ func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, 
 	}, nil
 }
 
-// LoadDBModels loads every active model from the database into reg: it
-// decrypts model-level API keys and upserts one registry entry per model via
-// ModelFromDB. When strict is true (initial startup load) a model whose entry cannot be
-// built aborts the load with that error. When strict is false (reloads) such a
-// model, for example one whose deployment lookup fails, is logged and skipped
-// so the remaining models still load. A model-level key that fails to decrypt is logged and the model is
-// loaded without a key, matching the historical startup behaviour.
-func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registry, log *slog.Logger, strict bool) error {
+// loadAttempts is how often LoadDBModels reads the database again because the
+// registry changed while it was reading.
+const loadAttempts = 5
+
+// LoadDBModels makes the active models of the database the content of reg, so
+// that models which are deleted, renamed or deactivated disappear. It decrypts
+// model-level API keys and builds one registry entry per model via ModelFromDB.
+// Any database error is returned and leaves reg unchanged. A model-level key
+// that fails to decrypt is logged and the model is loaded without a key; a
+// deployment whose key fails to decrypt is left out. When reg is changed by
+// someone else during the read, the database is read again.
+func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registry, log *slog.Logger) error {
+	for range loadAttempts {
+		version := reg.Version()
+		entries, err := readDBModels(ctx, store, encKey, log)
+		if err != nil {
+			return err
+		}
+		if reg.ReplaceAll(version, entries) {
+			return nil
+		}
+	}
+	return fmt.Errorf("load models: registry changed during each of %d attempts", loadAttempts)
+}
+
+// readDBModels builds the registry entries of all active models.
+func readDBModels(ctx context.Context, store *db.DB, encKey []byte, log *slog.Logger) ([]Model, error) {
 	dbModels, err := store.ListActiveModels(ctx)
 	if err != nil {
-		return fmt.Errorf("list active models: %w", err)
+		return nil, fmt.Errorf("list active models: %w", err)
 	}
 
 	idToName := make(map[string]string, len(dbModels))
@@ -141,6 +160,7 @@ func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registr
 		idToName[m.ID] = m.Name
 	}
 
+	entries := make([]Model, 0, len(dbModels))
 	for i := range dbModels {
 		m := &dbModels[i]
 		var apiKey string
@@ -158,18 +178,11 @@ func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registr
 		if m.FallbackModelID != nil {
 			fallbackName = idToName[*m.FallbackModelID]
 		}
-		entry, buildErr := ModelFromDB(ctx, store, encKey, m, apiKey, fallbackName, log)
-		if buildErr != nil {
-			if strict {
-				return buildErr
-			}
-			log.LogAttrs(ctx, slog.LevelError, "skipping model: cannot build registry entry",
-				slog.String("model", m.Name),
-				slog.String("error", buildErr.Error()),
-			)
-			continue
+		entry, err := ModelFromDB(ctx, store, encKey, m, apiKey, fallbackName, log)
+		if err != nil {
+			return nil, err
 		}
-		reg.AddModel(entry)
+		entries = append(entries, entry)
 	}
-	return nil
+	return entries, nil
 }

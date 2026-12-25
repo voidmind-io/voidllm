@@ -37,6 +37,15 @@ func TestLongestAndMatch(t *testing.T) {
 		{"gpt-1", "*", true},
 		{"bad id", "", false},
 		{"", "", false},
+		{"org/model-1.5", "*", true},
+		{"claude-a..b", "claude-*", true},
+		{"claude-/.hidden/...", "claude-*", true},
+		{"claude-/..", "", false},
+		{"claude-/../../x", "", false},
+		{"claude-/./x", "", false},
+		{"..", "", false},
+		{".", "", false},
+		{"../x", "", false},
 	}
 	for _, tt := range tests {
 		got, ok := Longest(patterns, tt.id)
@@ -63,6 +72,7 @@ func TestCovered(t *testing.T) {
 		{[]string{"claude-3"}, "claude-3", true},
 		{[]string{"claude-3"}, "claude-4", false},
 		{[]string{"*"}, "anything", true},
+		{[]string{"*"}, "exact/../name", true},
 		{nil, "x", false},
 	}
 	for _, tt := range tests {

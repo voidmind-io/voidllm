@@ -231,9 +231,11 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
 
   if (v.name.trim() !== stored.name) params.name = v.name.trim()
   if (v.provider !== stored.provider) params.provider = v.provider
+  // Spaces around a stored URL are no change: sending it without them would be one.
+  const storedUrl = (stored.base_url ?? '').trim()
   if (isBedrock) {
-    if (v.baseUrl.trim() !== (stored.base_url ?? '')) params.base_url = v.baseUrl.trim()
-  } else if (v.baseUrl.trim() && v.baseUrl.trim() !== stored.base_url) {
+    if (v.baseUrl.trim() !== storedUrl) params.base_url = v.baseUrl.trim()
+  } else if (v.baseUrl.trim() && v.baseUrl.trim() !== storedUrl) {
     params.base_url = v.baseUrl.trim()
   }
   if (isIam) {

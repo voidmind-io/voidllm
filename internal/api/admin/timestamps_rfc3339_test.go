@@ -75,7 +75,7 @@ func newTSEnv(t *testing.T, name string) *tsEnv {
 		Log:                           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	h.ReloadModels = func(ctx context.Context) error {
-		return proxy.LoadDBModels(ctx, database, alertTestKey, reg, h.Log, false)
+		return proxy.LoadDBModels(ctx, database, alertTestKey, reg, h.Log)
 	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, h, keyCache, testHMACSecret, nil)

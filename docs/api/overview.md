@@ -216,13 +216,20 @@ Rotating a key carries its daily and monthly token and cost budget over to the n
 
 Upstream API keys are never returned. Every model and deployment object in these responses, including the deployments nested in a model, has a boolean `has_api_key` that says whether a key is stored. A model or deployment created with an `api_key` is stored together with it: if the request fails, nothing is created and it can be repeated.
 
-A stored upstream API key belongs to the provider and server it was entered for. The API key has to be entered again when the provider or server changes.
+A stored upstream API key belongs to the provider and address it was entered for. The API key has to be entered again when the provider or the address changes.
 
-This applies to `PATCH` on a model and on a deployment. The server is the scheme, host and port of `base_url`; the default ports 80 and 443 are filled in, leading zeros of a port are ignored, and the host is compared without regard to case (the zone of an IPv6 address is case sensitive). For Bedrock with an empty `base_url` the `region` selects the server. A change of path or query keeps the key, as does a change of the Azure deployment name or API version, or of the Vertex project or location.
+This applies to `PATCH` on a model and on a deployment. The address is the whole of `base_url`: scheme, host, port, path, query and fragment. For Bedrock with an empty `base_url` the `region` selects the address. Two values are the same address when they differ only in:
 
-If the provider or server changes on an entry with a stored key and the request has no `api_key` field, it is rejected with `400 api_key_required` and nothing is changed. Send the new key as `api_key`, or send `"api_key": ""` to remove the stored one. The rule also applies to the model's own key while the model is load balanced. A `409` means another request changed the server in the meantime; reload and retry.
+- trailing slashes of the path (not when the URL has a query or fragment),
+- the case of the scheme or host (the zone of an IPv6 address is case sensitive),
+- a default port 80 or 443 written out or left away, or leading zeros of a port,
+- a user name and password in the URL.
 
-Models and deployments defined in `voidllm.yaml` are handled differently: the file is applied at every start. If an entry without `api_key` changes the provider or server of an entry with a stored key, the change from the file is applied, the stored key is removed and a warning is logged, see [API keys of YAML models](../configuration.md#api-keys-of-yaml-models).
+Everything else is a change, also the letter case of the path: `%2F` is not the same as `/`, `%41` is not the same as `A`, and `..` or double slashes are not resolved. A change of the Azure deployment name or API version, or of the Vertex project or location, keeps the key. `azure_deployment`, `gcp_project` and `gcp_location` must not contain `/`, `\`, `?`, `#`, `%`, `..` or control characters, and must not be `.`; a create, update or connection test that sends such a value is rejected with `400`. Values already stored or set in `voidllm.yaml` are not checked.
+
+If the provider or address changes on an entry with a stored key and the request has no `api_key` field, it is rejected with `400 api_key_required` and nothing is changed. Send the new key as `api_key`, or send `"api_key": ""` to remove the stored one. The rule also applies to the model's own key while the model is load balanced. A `409` means another request changed the address in the meantime; reload and retry.
+
+Models and deployments defined in `voidllm.yaml` are handled differently: the file is applied at every start. If an entry without `api_key` changes the provider or address of an entry with a stored key, the change from the file is applied, the stored key is removed and a warning is logged, see [API keys of YAML models](../configuration.md#api-keys-of-yaml-models).
 
 `POST /api/v1/users` returns the created user together with `org_id` and `org_role`, the organization membership that was created with it.
 
@@ -435,7 +442,7 @@ All errors follow a consistent format, except VoidLLM errors on `/v1/messages` a
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `bad_request` | Invalid request body or parameters |
-| 400 | `api_key_required` | The provider or server of a model or deployment changes and the stored API key has to be entered again (or removed with an empty `api_key`) |
+| 400 | `api_key_required` | The provider or address of a model or deployment changes and the stored API key has to be entered again (or removed with an empty `api_key`) |
 | 400 | `unsupported_parameter` | `previous_response_id`, `conversation` or `background: true` on `/v1/responses` |
 | 401 | `unauthorized` | Missing or invalid API key |
 | 403 | `forbidden` | Insufficient permissions |
