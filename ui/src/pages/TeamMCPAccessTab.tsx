@@ -3,8 +3,7 @@ import { useParams } from 'react-router-dom'
 import { useMe } from '../hooks/useMe'
 import { isTeamAdminOf } from '../lib/roles'
 import { useTeamMCPAccess, useSetTeamMCPAccess, useOrgMCPAccess, useAvailableGlobalMCPServers } from '../hooks/useMCPAccess'
-import { ApiError } from '../api/client'
-import { LoadError } from '../components/features/privacy/LoadError'
+import { MCPAccessLoadError } from '../components/features/MCPAccessLoadError'
 import { Button } from '../components/ui/Button'
 import { StatCard } from '../components/ui/StatCard'
 import { useToast } from '../hooks/useToast'
@@ -48,8 +47,6 @@ export default function TeamMCPAccessTab() {
   // can be selected: a save would replace grants nobody has seen.
   const accessError = (!orgAccess && orgAccessError) || (!teamAccess && teamAccessError) || null
   const accessFailed = accessError !== null
-  // Only org admins may read the organization's list.
-  const refused = accessError instanceof ApiError && accessError.status === 403
   const orgHasNoServers = orgAccess !== undefined && orgAllowedSet.size === 0
 
   function toggleServer(id: string) {
@@ -140,20 +137,15 @@ export default function TeamMCPAccessTab() {
       )}
 
       {/* Server checklist — hidden when org has no servers */}
-      {accessFailed &&
-        (refused ? (
-          <p role="alert" className="rounded-xl border border-border bg-bg-secondary px-4 py-8 text-center text-sm text-text-secondary">
-            Only organization admins can read the MCP access of the organization.
-          </p>
-        ) : (
-          <LoadError
-            message="Failed to load the MCP access."
-            onRetry={() => {
-              void refetchOrgAccess()
-              void refetchTeamAccess()
-            }}
-          />
-        ))}
+      {accessError && (
+        <MCPAccessLoadError
+          error={accessError}
+          onRetry={() => {
+            void refetchOrgAccess()
+            void refetchTeamAccess()
+          }}
+        />
+      )}
 
       {!orgHasNoServers && !accessFailed && (
         <div className="rounded-xl border border-border bg-bg-secondary divide-y divide-border/50">

@@ -489,7 +489,8 @@ describe('8: a pattern with deployments that cannot back it', () => {
 describe('9: fallback', () => {
   const embed = model({ id: 'e', name: 'embedder', type: 'embedding' })
 
-  it('keeps the fallback when the same type is chosen while the models could not be loaded', async () => {
+  /** The model page with a fallback set and a list of models that cannot be read. */
+  async function openWithoutList() {
     serve({ models: [model({ fallback_model_name: 'other' })], features: ['fallback_chains'] })
     const answer = globalThis.fetch
     vi.stubGlobal(
@@ -502,10 +503,21 @@ describe('9: fallback', () => {
     )
     renderModels('/models/m1')
     await screen.findByText(/models could not be loaded/i)
+  }
+
+  it('keeps the fallback when the same type is chosen while the models could not be loaded', async () => {
+    await openWithoutList()
     await userEvent.click(screen.getByRole('combobox', { name: /^type$/i }))
     await userEvent.click(screen.getByRole('option', { name: /^chat/i }))
     expect(screen.queryByText(/fallback "other" was removed/i)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /save changes/i })).not.toBeInTheDocument()
+  })
+
+  it('removes the fallback when another type is chosen while the models could not be loaded', async () => {
+    await openWithoutList()
+    await userEvent.click(screen.getByRole('combobox', { name: /^type$/i }))
+    await userEvent.click(screen.getByRole('option', { name: /^embedding/i }))
+    expect(screen.getByText(/fallback "other" was removed/i)).toBeInTheDocument()
   })
 
   it('is cleared with a note when the type no longer matches', async () => {

@@ -80,7 +80,7 @@ export default function TeamModelsTab() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
         <StatCard
           label="Allowed Models"
-          value={accessFailed ? '-' : allowedValue}
+          value={accessFailed || isLoading ? '-' : allowedValue}
           iconColor="purple"
           icon={
             <svg

@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useMe } from '../hooks/useMe'
 import { useOrgMCPAccess, useSetOrgMCPAccess, useAvailableGlobalMCPServers } from '../hooks/useMCPAccess'
-import { LoadError } from '../components/features/privacy/LoadError'
+import { MCPAccessLoadError } from '../components/features/MCPAccessLoadError'
 import { Button } from '../components/ui/Button'
 import { StatCard } from '../components/ui/StatCard'
 import { useToast } from '../hooks/useToast'
@@ -16,7 +16,7 @@ export default function MCPAccessTab() {
   const orgId = me?.org_id ?? ''
 
   const { data: globalServers, isLoading: serversLoading } = useAvailableGlobalMCPServers(orgId)
-  const { data: access, isError: accessFailedNow, refetch: refetchAccess } = useOrgMCPAccess(orgId)
+  const { data: access, error: accessError, refetch: refetchAccess } = useOrgMCPAccess(orgId)
   const setAccess = useSetOrgMCPAccess(orgId)
   const { toast } = useToast()
 
@@ -61,7 +61,7 @@ export default function MCPAccessTab() {
 
   // Until the stored list was read, nothing is said about it and nothing can be
   // selected: a save would replace grants nobody has seen.
-  const accessFailed = accessFailedNow && !access
+  const accessFailed = !access && !!accessError
   const isLoading = serversLoading || (!access && !accessFailed)
 
   return (
@@ -120,8 +120,8 @@ export default function MCPAccessTab() {
                 <div className="ml-auto h-4 w-24 rounded bg-bg-tertiary animate-pulse" />
               </div>
             ))
-          : accessFailed
-            ? <LoadError message="Failed to load the MCP access." onRetry={() => void refetchAccess()} />
+          : !access && accessError
+            ? <MCPAccessLoadError error={accessError} onRetry={() => void refetchAccess()} />
             : (globalServers ?? []).length === 0
             ? (
               <div className="py-12 text-center">

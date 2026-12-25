@@ -34,7 +34,9 @@ function useSetOrgModelAccess(orgId: string) {
         method: 'PUT',
         body: JSON.stringify({ models }),
       }),
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      // Shown also when the refresh fails: the next save starts from this list.
+      queryClient.setQueryData(['model-access', orgId], saved)
       queryClient.invalidateQueries({ queryKey: ['model-access', orgId] })
     },
   })

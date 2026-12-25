@@ -15,15 +15,17 @@ export function useTeamModelAccess(orgId: string, teamId: string) {
 export function useSetTeamModelAccess(orgId: string, teamId: string) {
   const queryClient = useQueryClient()
   return useMutation({
+    // The team at the start of the save: the hook may show another one when it ends.
+    onMutate: () => ({ key: ['team-model-access', orgId, teamId] }),
     mutationFn: (models: string[]) =>
       apiClient<{ models: string[] }>(
         `/orgs/${orgId}/teams/${teamId}/model-access`,
         { method: 'PUT', body: JSON.stringify({ models }) },
       ),
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ['team-model-access', orgId, teamId],
-      })
+    onSuccess: (saved, _sent, { key }) => {
+      // Shown also when the refresh fails: the next save starts from this list.
+      queryClient.setQueryData(key, saved)
+      queryClient.invalidateQueries({ queryKey: key })
     },
   })
 }

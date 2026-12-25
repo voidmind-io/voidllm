@@ -39,7 +39,9 @@ export function useSetOrgMCPAccess(orgId: string) {
         method: 'PUT',
         body: JSON.stringify({ servers }),
       }),
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      // Shown also when the refresh fails: the next save starts from this list.
+      queryClient.setQueryData(['mcp-access', 'org', orgId], saved)
       queryClient.invalidateQueries({
         queryKey: ['mcp-access', 'org', orgId],
       })
@@ -62,15 +64,17 @@ export function useTeamMCPAccess(orgId: string, teamId: string) {
 export function useSetTeamMCPAccess(orgId: string, teamId: string) {
   const queryClient = useQueryClient()
   return useMutation({
+    // The team at the start of the save: the hook may show another one when it ends.
+    onMutate: () => ({ key: ['mcp-access', 'team', orgId, teamId] }),
     mutationFn: (servers: string[]) =>
       apiClient<{ servers: string[] }>(
         `/orgs/${orgId}/teams/${teamId}/mcp-access`,
         { method: 'PUT', body: JSON.stringify({ servers }) },
       ),
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ['mcp-access', 'team', orgId, teamId],
-      })
+    onSuccess: (saved, _sent, { key }) => {
+      // Shown also when the refresh fails: the next save starts from this list.
+      queryClient.setQueryData(key, saved)
+      queryClient.invalidateQueries({ queryKey: key })
       invalidateGrantedUse(queryClient)
     },
   })

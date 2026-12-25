@@ -77,8 +77,9 @@ export function ModelSections({
   function changeType(type: string) {
     set('type', type)
     const name = values.fallbackModelName
-    // Without the list nothing can be checked, and the fallback stays.
-    if (name && modelsData && modelsData.data.find((m) => m.name === name)?.type !== type) {
+    // Without the list nothing can be checked: only the type the form already has keeps it.
+    const fits = modelsData ? modelsData.data.find((m) => m.name === name)?.type === type : type === values.type
+    if (name && !fits) {
       set('fallbackModelName', '')
       setDroppedFallback(name)
     }
