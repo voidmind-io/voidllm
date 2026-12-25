@@ -47,10 +47,10 @@ func streamThrough(t *testing.T, provider, path, content string, events []string
 			// echoed0 to echoed2 are the thirds of the value.
 			e = strings.NewReplacer(echoed, value, "§0§", value[:2], "§1§", value[2:len(value)/2], "§2§", value[len(value)/2:]).Replace(e)
 			if strings.HasPrefix(e, ":") || strings.HasPrefix(e, "event:") {
-				fmt.Fprintf(w, "%s\n", e)
+				writeUpstream(t, w, "%s\n", e)
 				continue
 			}
-			fmt.Fprintf(w, "data: %s\n\n", e)
+			writeUpstream(t, w, "data: %s\n\n", e)
 		}
 	}))
 	t.Cleanup(upstream.Close)
@@ -477,13 +477,13 @@ func TestStream_BreakerOutcome(t *testing.T) {
 					_, _ = io.Copy(io.Discard, r.Body)
 					w.Header().Set("Content-Type", "text/event-stream")
 					for _, e := range ep.start {
-						fmt.Fprintf(w, "data: %s\n\n", e)
+						writeUpstream(t, w, "data: %s\n\n", e)
 					}
 					switch end.name {
 					case "error event":
-						fmt.Fprintf(w, "data: %s\n\n", ep.errorEvent)
+						writeUpstream(t, w, "data: %s\n\n", ep.errorEvent)
 					case "refused by the filter":
-						fmt.Fprintf(w, "data: %s\n\n", ep.refused)
+						writeUpstream(t, w, "data: %s\n\n", ep.refused)
 					case "read error":
 						if err := http.NewResponseController(w).Flush(); err != nil {
 							t.Errorf("flush: %v", err)
@@ -518,5 +518,14 @@ func TestStream_BreakerOutcome(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// writeUpstream writes one piece of a fake upstream stream. A failed write is
+// only logged: the client may have closed the connection, and the assertions
+// judge what arrived.
+func writeUpstream(t *testing.T, w io.Writer, format string, args ...any) {
+	if _, err := fmt.Fprintf(w, format, args...); err != nil {
+		t.Logf("write upstream stream: %v", err)
 	}
 }
