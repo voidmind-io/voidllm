@@ -12,9 +12,8 @@ package admin_test
 //
 //   - "ack-only" tests (mcpListenAckOnly) drive a SHORT h.MCPListenMaxDuration
 //     through fiber's app.Test harness: the handler naturally completes (ack,
-//     then the max-duration timer fires a graceful complete) well inside
-//     app.Test's own timeout, so the full buffered transcript is available to
-//     inspect after one ordinary, non-concurrent call — no real socket needed.
+//     then the max-duration timer fires a graceful complete), so the full
+//     buffered transcript is available to inspect after one ordinary, non-concurrent call — no real socket needed.
 //   - tests that inject an event from OUTSIDE the request that opened the
 //     stream (NotifyToolsListChanged, a client disconnect, CloseSubscriptions)
 //     need a REAL TCP connection (startMCPListenListener): fiber's app.Test
@@ -174,13 +173,13 @@ func parseSSEEvents(t *testing.T, raw []byte) []sseEvent {
 
 // mcpListenAckOnly drives a subscriptions/listen request that is expected to
 // complete entirely on its own — the handler's h.MCPListenMaxDuration must be
-// short enough that this happens well within reqTimeout — and returns every
+// short, because that is what ends the request — and returns every
 // SSE event the full response contained, in order (ordinarily the ack
 // followed by the graceful-end complete message).
 func mcpListenAckOnly(t *testing.T, app *fiber.App, path, key string, notifications any, id int) []sseEvent {
 	t.Helper()
 	req := mcpListenRequest(path, key, subscriptionsListenBody(id, notifications))
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 3 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -310,7 +309,7 @@ func TestMCPListenHTTP_KeepAlive_NoPrematureComment(t *testing.T) {
 	key := addTestKey(t, keyCache, auth.RoleMember, "org-listen-keepalive")
 
 	req := mcpListenRequest(mcpURL, key, subscriptionsListenBody(1, map[string]any{"toolsListChanged": true}))
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 3 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -827,7 +826,7 @@ func TestMCPListenHTTP_SlotsReleasedAfterStreamsEnd(t *testing.T) {
 
 	// Fill, then drain, all 4 per-key slots via the ack-only helper: each
 	// call's own h.MCPListenMaxDuration (150ms) elapses and the handler
-	// returns before app.Test's own 3s timeout, so by the time each call
+	// returns by itself, so by the time each call
 	// below returns its slot has already been released.
 	for i := 0; i < 4; i++ {
 		events := mcpListenAckOnly(t, app, mcpURL, key, map[string]any{"toolsListChanged": true}, i+1)

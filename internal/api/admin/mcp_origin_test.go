@@ -304,9 +304,7 @@ func TestMCPOriginMiddleware(t *testing.T) {
 				// streaming response regardless of how quickly data was
 				// flushed.
 				timeout := testTimeout
-				if !sc.wantAllowed {
-					timeout = 2 * time.Second
-				} else if route.method == http.MethodGet {
+				if sc.wantAllowed && route.method == http.MethodGet {
 					timeout = 200 * time.Millisecond
 				}
 
@@ -347,7 +345,7 @@ func TestMCPOriginMiddleware_RejectionBody(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Origin", "https://evil.example.com")
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 2 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -382,7 +380,7 @@ func TestMCPOriginMiddleware_RejectionLogsRoutePattern(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Origin", "https://evil.example.com")
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 2 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
