@@ -29,6 +29,8 @@ Alpha tags (`vX.Y.Z-alpha.N`) publish container images only: the default image, 
 | NER models | `ghcr.io/voidmind-io/models/<id>` | Yes, cosign keyless signature on the manifest digest. Published by hand by the `models.yml` workflow, not on a release |
 | Helm chart | GitHub release `voidllm-X.Y.Z` and OCI artifact `oci://ghcr.io/voidmind-io/charts/voidllm` (stable releases only) | OCI chart: cosign keyless signature on the pushed digest (releases after 0.0.38). The chart archive on the GitHub release is not signed |
 
+Every image and every binary archive built from this version on holds a `THIRD_PARTY_NOTICES` file with the license texts of the third-party code in it. The build fails when such a text is missing or a license is not on the list of allowed ones. See [License texts](../deployment/docker.md#license-texts).
+
 The signed checksums, attestations, standalone SBOMs and the OCI chart apply to releases built after this change, starting with the next version. Older releases keep their previous state: their binaries and the chart on the GitHub release are not signed, and they have no standalone SBOM. For those, use the container image.
 
 ## Verify the image signature

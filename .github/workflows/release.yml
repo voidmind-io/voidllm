@@ -107,6 +107,16 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=min
 
+      - name: Check the license texts in the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for platform in linux/amd64 linux/arm64; do
+            bash scripts/check-image-notices.sh "ghcr.io/voidmind-io/voidllm@${DIGEST}" "$platform" \
+              /usr/share/doc/voidllm/{LICENSE,NOTICE,THIRD_PARTY_NOTICES}
+          done
+
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -213,6 +223,20 @@ jobs:
           for platform in "${platforms[@]}"; do
             docker run --rm --platform "$platform" --entrypoint /usr/local/bin/voidllm-ner \
               "ghcr.io/voidmind-io/voidllm@${DIGEST}" -check-runtime 2>/dev/null | grep -qx ok
+          done
+
+      - name: Check the license texts in the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORMS: ${{ needs.validate-tag.outputs.ner_platforms || 'linux/amd64,linux/arm64' }}
+        run: |
+          set -euo pipefail
+          IFS=, read -r -a platforms <<<"$PLATFORMS"
+          for platform in "${platforms[@]}"; do
+            bash scripts/check-image-notices.sh "ghcr.io/voidmind-io/voidllm@${DIGEST}" "$platform" \
+              /usr/share/doc/voidllm/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+              /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+              /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
           done
 
       - name: Install Cosign
@@ -343,6 +367,19 @@ jobs:
           for platform in "${platforms[@]}"; do
             docker run --rm --platform "$platform" --entrypoint /usr/local/bin/voidllm-ner \
               "ghcr.io/voidmind-io/voidllm-ner@${DIGEST}" -check-runtime 2>/dev/null | grep -qx ok
+          done
+
+      - name: Check the license texts in the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORMS: ${{ needs.validate-tag.outputs.ner_platforms || 'linux/amd64,linux/arm64' }}
+        run: |
+          set -euo pipefail
+          IFS=, read -r -a platforms <<<"$PLATFORMS"
+          for platform in "${platforms[@]}"; do
+            bash scripts/check-image-notices.sh "ghcr.io/voidmind-io/voidllm-ner@${DIGEST}" "$platform" \
+              /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+              /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
           done
 
       - name: Install Cosign
@@ -571,11 +608,22 @@ jobs:
               -ldflags="$LDFLAGS" \
               -o "$BUILDDIR/$BINARY" ./cmd/voidllm
             cp LICENSE NOTICE "$BUILDDIR/"
+            # The license texts of everything in this platform's binary.
+            go run ./scripts/notices -platforms "$TARGET" -ui ui \
+              -o "$BUILDDIR/THIRD_PARTY_NOTICES" ./cmd/voidllm
             if [[ "$ARCHIVE" == *.tar.gz ]]; then
-              tar -czf "dist/$ARCHIVE" -C "$BUILDDIR" "$BINARY" LICENSE NOTICE
+              tar -czf "dist/$ARCHIVE" -C "$BUILDDIR" "$BINARY" LICENSE NOTICE THIRD_PARTY_NOTICES
+              CONTENT=$(tar -tzf "dist/$ARCHIVE")
             else
-              (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY" LICENSE NOTICE)
+              (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY" LICENSE NOTICE THIRD_PARTY_NOTICES)
+              CONTENT=$(unzip -Z1 "dist/$ARCHIVE")
             fi
+            for FILE in LICENSE NOTICE THIRD_PARTY_NOTICES; do
+              if ! grep -qx "$FILE" <<<"$CONTENT"; then
+                echo "::error::${ARCHIVE} lacks ${FILE}"
+                exit 1
+              fi
+            done
           done
           mkdir -p sbom-input
           cp dist/build-linux-amd64/voidllm sbom-input/voidllm

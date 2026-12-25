@@ -39,6 +39,10 @@ ARG VERSION
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w -X 'github.com/voidmind-io/voidllm/internal/api/health.Version=${VERSION:-dev}'" \
     -o /voidllm ./cmd/voidllm
+# The license texts of everything built into the binary, for the same target.
+COPY --from=ui-builder /app/ui/node_modules ./ui/node_modules
+RUN go run ./scripts/notices -platforms "${TARGETOS}/${TARGETARCH}" -ui ui \
+    -o /THIRD_PARTY_NOTICES ./cmd/voidllm
 
 # Stage 3: Build the NER helper and fetch ONNX Runtime. This stage runs on the
 # target platform (under QEMU for a foreign architecture): the helper needs
@@ -81,6 +85,12 @@ ARG VERSION
 RUN CGO_ENABLED=1 go build -tags ORT -trimpath \
     -ldflags="-s -w -X 'main.defaultORTDir=/usr/lib/voidllm-ner/ort' -X 'main.version=${VERSION:-dev}'" \
     -o /out/voidllm-ner ./cmd/voidllm-ner
+# The license texts of everything built into the helper, next to those of
+# ONNX Runtime. The generator is part of the main module.
+WORKDIR /src
+COPY scripts/notices/ ./scripts/notices/
+RUN go run ./scripts/notices -dir ner -platforms "linux/${TARGETARCH}" -tags ORT -cgo \
+    -o /out/notices/THIRD_PARTY_NOTICES ./cmd/voidllm-ner
 
 # Stage 4: The helper alone (--target helper). It needs none of the VoidLLM
 # stages. Configure it with VOIDLLM_NER_* environment variables rather than
@@ -114,6 +124,10 @@ COPY --from=go-builder /voidllm /usr/local/bin/voidllm
 COPY --from=ner-builder /out/voidllm-ner /usr/local/bin/voidllm-ner
 COPY --from=ner-builder /out/usr/lib/voidllm-ner/ /usr/lib/voidllm-ner/
 COPY LICENSE NOTICE /usr/share/doc/voidllm/
+COPY --from=go-builder /THIRD_PARTY_NOTICES /usr/share/doc/voidllm/
+# The helper has its texts where the helper image has them.
+COPY --from=ner-builder /out/notices/ /usr/share/doc/voidllm-ner/
+COPY LICENSE NOTICE /usr/share/doc/voidllm-ner/
 COPY --from=ner-builder --chown=101:102 /out/data /data
 VOLUME ["/data"]
 ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db \

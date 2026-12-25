@@ -229,6 +229,22 @@ jobs:
           version: v2.15.0
           only-new-issues: true
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      # Fails when a dependency has no license text or a license that is not
+      # allowed. The release builds write the same file per platform; here all
+      # platforms are covered at once. The helper is checked in the ner job.
+      - name: Third-party license texts
+        run: |
+          (cd ui && npm ci)
+          go run ./scripts/notices \
+            -platforms linux/amd64,linux/arm64,windows/amd64,windows/arm64,darwin/amd64,darwin/arm64 \
+            -ui ui -o "${RUNNER_TEMP}/THIRD_PARTY_NOTICES" ./cmd/voidllm
+
   ner:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -311,6 +327,13 @@ jobs:
         run: |
           "${RUNNER_TEMP}/bin/golangci-lint" run ./...
           "${RUNNER_TEMP}/bin/golangci-lint" run --build-tags ORT ./...
+
+      - name: Third-party license texts of the helper
+        if: steps.changes.outputs.run == 'true'
+        working-directory: ${{ github.workspace }}
+        run: |
+          go run ./scripts/notices -dir ner -platforms linux/amd64,linux/arm64 -tags ORT -cgo \
+            -o "${RUNNER_TEMP}/THIRD_PARTY_NOTICES" ./cmd/voidllm-ner
 
       - name: Unit tests (no ONNX Runtime)
         if: steps.changes.outputs.run == 'true'
@@ -402,6 +425,14 @@ jobs:
           cache-from: type=gha,scope=ner-image
           cache-to: type=gha,scope=ner-image,mode=min
 
+      - name: Check the license texts in the -ner image
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          bash scripts/check-image-notices.sh voidllm-ner-smoke:ci linux/amd64 \
+            /usr/share/doc/voidllm/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+            /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+            /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
+
       - name: Cache the test model
         if: steps.changes.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -434,6 +465,13 @@ jobs:
           load: true
           tags: voidllm-ner-helper-smoke:ci
           cache-from: type=gha,scope=ner-image
+
+      - name: Check the license texts in the helper image
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          bash scripts/check-image-notices.sh voidllm-ner-helper-smoke:ci linux/amd64 \
+            /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+            /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
 
       # Without a license: healthy, /readyz refuses with license_required, and
       # /v1/detect answers 403 with the right token and 401 with a wrong one.
