@@ -138,6 +138,8 @@ function stubFetch({ role = 'org_admin', isSystemAdmin = false, report: rep, csv
       let reply: Reply = { status: 200, body: {} }
       if (url.endsWith('/me')) {
         reply.body = { id: 'u1', role, org_id: 'org-1', is_system_admin: isSystemAdmin, teams: [] }
+      } else if (url.endsWith('/license')) {
+        reply.body = { valid: true, features: ['pii_governance'] }
       } else if (url.includes('/pii/report.csv')) {
         duringCsv?.()
         reply = csv?.() ?? { status: 200, body: 'day,team,model,type,count\n' }
@@ -290,6 +292,36 @@ describe('report content', () => {
     expect(first).toHaveTextContent('Warning: stored policies differ or could not be read.')
     expect(first).toHaveTextContent('This report shows what is enforced. Check the server log')
     expect(first.closest('[class*="print:hidden"]')).toBeNull()
+  })
+
+  it('says that the organization policy cannot be read, also for print', async () => {
+    const base = report()
+    const { container } = await show({
+      stored_policies_match: false,
+      policy: { ...base.policy, configured: false, unreadable: true },
+    })
+    const article = container.querySelector('article')!
+    expect(article).toHaveTextContent('Warning: a stored policy cannot be read.')
+    expect(part('Summary')).toHaveTextContent('requests that need the filter are refused')
+    expect(part('Summary')).not.toHaveTextContent('Pseudonymization is on')
+    expect(part('Effective settings')).toHaveTextContent('A policy is stored but cannot be read.')
+    expect(part('Effective settings')).not.toHaveTextContent('No policy is stored')
+    expect(part('Teams with their own policy')).toHaveTextContent('cannot be shown')
+    expect(part('Teams with their own policy')).not.toHaveTextContent('Every team follows')
+    expect(screen.getByText('Warning: a stored policy cannot be read.').closest('[class*="print:hidden"]')).toBeNull()
+  })
+
+  it('lists the teams whose policy cannot be read', async () => {
+    const base = report()
+    await show({
+      teams: { ...base.teams, unreadable_team_ids: ['t-named', 't-other'] },
+      detections: { ...base.detections, total: 1, by_team: [{ team_id: 't-named', name: 'Sales', deleted: false, count: 1 }] },
+    })
+    expect(screen.getByText(/2 teams have a policy that cannot be read/)).toBeInTheDocument()
+    const teams = part('Teams with their own policy')
+    expect(teams).toHaveTextContent('Sales (t-named)')
+    expect(teams).toHaveTextContent('t-other')
+    expect(teams).not.toHaveTextContent('Every team follows')
   })
 
   it('keeps the server order and explains every state without claiming more', async () => {

@@ -554,7 +554,7 @@ The dashboard has a **Privacy** tab on the organization (Organization > Privacy,
 - The name recognition section says so when model detection is not set up on the instance.
 - The statistics view shows replacement counts by type, by team or model, and per day (no daily chart for 24h). Only counts are stored, never values.
 - A value stored on a setting that a higher level now fixes is kept: a stored On keeps protecting if that level is relaxed later, a stored Off applies again if the lock is lifted. An organization admin can reset it.
-- Without the `pii_governance` feature saving is refused; stored policies stay in force and can be removed.
+- Without the `pii_governance` feature the tab shows a stored policy read-only; organization admins can remove it. A stored policy that cannot be read, or a change that was saved but is not in force yet, is called out on the tab.
 
 ## Audit and tracing (Enterprise)
 

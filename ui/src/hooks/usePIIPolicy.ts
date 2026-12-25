@@ -1,7 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import apiClient from '../api/client'
+import apiClient, { apiStatus } from '../api/client'
 import { resolveRange } from '../lib/timeRange'
 import type { UsageRange } from '../lib/timeRange'
+import { useLicense } from './useLicense'
 
 export type PIIScope = 'org' | 'team'
 export type PIITermType = 'NAME' | 'ORG' | 'LOCATION' | 'CUSTOM'
@@ -38,8 +39,17 @@ export interface PIIPolicyView {
 
 export interface PIIPolicyResponse {
   scope: PIIScope
-  /** False without the pii_governance license feature: stored policies are not applied. */
+  org_id: string
+  /**
+   * False only in the 202 answer to a write that was saved but could not be
+   * loaded. It says nothing about the license: stored policies apply without one.
+   */
   active: boolean
+  /**
+   * A stored policy that applies to this scope cannot be read. Requests that
+   * need the filter are refused until it is replaced or removed.
+   */
+  unreadable?: boolean
   configured: boolean
   version: number
   /** Opaque token of the stored state, sent back in If-Match on writes. */
@@ -57,6 +67,8 @@ export interface PIIPolicyResponse {
 
 export interface PIIEffectiveResponse {
   active: boolean
+  /** As in PIIPolicyResponse. */
+  unreadable?: boolean
   model_detection: boolean
   effective: PIIPolicyView
 }
@@ -73,6 +85,17 @@ export interface PIIStatsResponse {
 const scopePath = (scope: PIIScope, id: string) => `/${scope === 'org' ? 'orgs' : 'teams'}/${id}`
 
 const policyKey = (scope: PIIScope, id: string) => ['pii-policy', scope, id] as const
+
+/**
+ * Whether the license allows creating and changing policies and reading the
+ * statistics. Stored policies apply, can be read and can be removed without it.
+ * licensed is undefined until the license is known.
+ */
+export function usePIIGovernance() {
+  const { data, isError, refetch } = useLicense()
+  const licensed = data ? data.features?.includes('pii_governance') === true : undefined
+  return { licensed, isError, refetch }
+}
 
 /** Stored, inherited and effective policy. Requires org admin (org) or team admin (team). */
 export function usePIIPolicy(scope: PIIScope, id: string) {
@@ -117,11 +140,14 @@ export function useSavePIIPolicy(scope: PIIScope, id: string) {
 export function useDeletePIIPolicy(scope: PIIScope, id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (revision: string) =>
-      apiClient<void>(`${scopePath(scope, id)}/pii-policy`, {
+    // 202 instead of 204: removed, but not loaded by the instance yet.
+    mutationFn: async (revision: string) => {
+      const status = await apiStatus(`${scopePath(scope, id)}/pii-policy`, {
         method: 'DELETE',
         headers: ifMatch(revision),
-      }),
+      })
+      return { applied: status !== 202 }
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['pii-policy'] }),
   })
 }

@@ -296,6 +296,31 @@ export function termError(term: string, count: number, duplicate: boolean): stri
   return undefined
 }
 
+/** Texts around removing a stored policy: the button, the confirmation, the toast. */
+export function removalTexts(
+  scope: PIIScope,
+  { unreadable, licensed }: { unreadable: boolean; licensed: boolean },
+) {
+  const noun = scope === 'org' ? 'organization' : 'team'
+  const after =
+    scope === 'org'
+      ? 'The organization then follows the global configuration. Team policies stay in place.'
+      : 'The team then follows the organization policy only.'
+  const lost = unreadable
+    ? 'The stored settings cannot be read and are deleted with it.'
+    : 'Its always-mask terms are no longer masked.'
+  const unlicensed = licensed ? '' : ' Creating a new policy needs a Pro license.'
+  return {
+    title: `Remove ${noun} policy`,
+    description: `${after} ${lost}${unlicensed}`,
+    removed: `${scope === 'org' ? 'Organization' : 'Team'} policy removed`,
+    notRemoved: `The ${noun} policy was not removed. Someone else had changed it; the latest version is loaded.`,
+  }
+}
+
+/** Toast after a write that was stored but not loaded. */
+export const NOT_IN_FORCE_MESSAGE = 'Change saved, but not in force yet'
+
 /** Message for a failed policy write. */
 export function policyErrorMessage(err: unknown): string {
   if (!(err instanceof ApiError)) return 'Failed to save the privacy policy.'

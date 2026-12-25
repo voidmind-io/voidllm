@@ -21,6 +21,7 @@ const view = (over: Partial<PIIPolicyView> = {}): PIIPolicyView => ({
 
 const response = (over: Partial<PIIPolicyResponse> = {}): PIIPolicyResponse => ({
   scope: 'org',
+  org_id: 'org-1',
   active: true,
   configured: false,
   version: 0,
@@ -57,12 +58,19 @@ interface Stub {
   statsReply?: () => { status: number; body: unknown }
   /** Holds back the answer of a PUT until resolved. */
   putGate?: Promise<void>
+  licensed?: boolean
 }
 
 let requests: { method: string; url: string; body?: PIIPolicy; ifMatch?: string }[] = []
 let current: PIIPolicyResponse
+/** Whether the organization policy of a team stub is the unreadable one. */
+let orgUnreadable = false
+/** What the license endpoint says about pii_governance. */
+let licensed = true
 
-function stubFetch({ role = 'member', teamRole = 'member', policy = response(), put, del, stats: s, statsReply, putGate }: Stub) {
+function stubFetch({ role = 'member', teamRole = 'member', policy = response(), put, del, stats: s, statsReply, putGate, licensed: hasLicense = true }: Stub) {
+  licensed = hasLicense
+  orgUnreadable = false
   current = policy
   requests = []
   vi.stubGlobal(
@@ -82,11 +90,16 @@ function stubFetch({ role = 'member', teamRole = 'member', policy = response(), 
           is_system_admin: false,
           teams: [{ team_id: 't1', name: 'T', role: teamRole }],
         }
+      } else if (url.endsWith('/license')) {
+        body = { valid: licensed, features: licensed ? ['pii_governance'] : [] }
       } else if (url.includes('/pii/stats')) {
         if (statsReply) ({ status, body } = statsReply())
         else body = s ?? { ...stats, total: 0, totals: [], daily: [] }
       } else if (url.endsWith('/effective')) {
-        body = { active: current.active, model_detection: current.model_detection, effective: current.effective }
+        const { active, unreadable, model_detection, effective } = current
+        // A team answer also covers the organization; its own is asked for separately.
+        const own = url.includes('/orgs/') && current.scope === 'team' ? orgUnreadable : unreadable
+        body = { active, unreadable: own, model_detection, effective }
       } else if (url.endsWith('/pii-policy')) {
         if (method === 'PUT') {
           await putGate
@@ -140,6 +153,12 @@ const option = (name: string, label: RegExp) => within(field(name)).getByRole('r
 const saveButton = () => screen.getByRole('button', { name: 'Save policy' })
 const putBody = () => requests.find((r) => r.method === 'PUT')?.body
 const loaded = () => screen.findByRole('button', { name: 'Save policy' })
+const UPGRADE = 'This feature requires a Pro or Enterprise license'
+/** The license changes while the page is open. */
+async function setLicensed(value: boolean) {
+  licensed = value
+  await act(() => client.invalidateQueries({ queryKey: ['license'] }))
+}
 const sent = (method: string) => requests.filter((r) => r.method === method).map((r) => r.ifMatch)
 /** Another writer stores a new version, and a background refetch brings it in. */
 async function otherWriter(policy: PIIPolicy, version: number) {
@@ -407,7 +426,7 @@ describe('organization policy form', () => {
     stubFetch({
       role: 'org_admin',
       put: () => {
-        current = { ...current, active: false }
+        licensed = false
         return { status: 403, body: { error: { code: 'feature_unavailable', message: 'no' } } }
       },
     })
@@ -466,7 +485,7 @@ describe('organization policy form', () => {
     stubFetch({
       role: 'org_admin',
       put: () => {
-        current = { ...current, active: false }
+        licensed = false
         return { status: 403, body: { error: { code: 'feature_unavailable', message: 'no' } } }
       },
     })
@@ -476,8 +495,7 @@ describe('organization policy form', () => {
     await userEvent.click(saveButton())
     expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
 
-    current = { ...current, active: true }
-    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+    await setLicensed(true)
     await loaded()
     expect(option('Names', /^On$/)).toBeChecked()
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
@@ -632,11 +650,10 @@ describe('team policy form', () => {
     await loaded()
     await userEvent.click(screen.getByRole('button', { name: 'Remove team policy' }))
 
-    current = { ...current, active: false }
-    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
-    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
-    current = { ...current, active: true }
-    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+    await setLicensed(false)
+    expect(await screen.findByText('This policy stays in force')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await setLicensed(true)
     await loaded()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
@@ -710,14 +727,243 @@ describe('read-only and unlicensed views', () => {
     ])
   })
 
-  it('shows the upgrade prompt and that a stored policy is not applied', async () => {
-    stubFetch({ role: 'org_admin', policy: response({ active: false, configured: true, version: 1 }) })
+  it('keeps the upgrade prompt and the effective settings when nothing is stored', async () => {
+    stubFetch({ role: 'org_admin', licensed: false })
     renderAt('/org/privacy')
-    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
-    expect(screen.getByText('A stored policy is not applied')).toBeInTheDocument()
+    expect(await screen.findByText(UPGRADE)).toBeInTheDocument()
     expect(screen.getByText('Effective settings')).toBeInTheDocument()
+    expect(screen.queryByText('This policy stays in force')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Remove|Save/ })).not.toBeInTheDocument()
+  })
+})
+
+const storedOrg = response({
+  configured: true,
+  version: 2,
+  revision: 'p.2',
+  policy: { enabled: true, always_mask: [{ term: 'Falcon', type: 'CUSTOM' }], never_mask: ['Sir'] },
+  effective: view({ enabled: true, always_mask_count: 1, never_mask_count: 1 }),
+})
+
+async function confirmRemoval(button: string) {
+  await userEvent.click(await screen.findByRole('button', { name: button }))
+  expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
+  const dialog = screen.getByRole('dialog')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Remove policy' }))
+}
+
+describe('a stored policy without a license', () => {
+  it('is shown read-only and can be removed by an org admin', async () => {
+    stubFetch({ role: 'org_admin', licensed: false, policy: storedOrg })
+    renderAt('/org/privacy')
+    expect(await screen.findByText('This policy stays in force')).toBeInTheDocument()
+    expect(screen.getByText('It can be removed. Changing it needs a Pro license.')).toBeInTheDocument()
+    expect(screen.getByText('Falcon')).toBeInTheDocument()
+    expect(screen.getByText('Sir')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove Falcon' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save policy' })).not.toBeInTheDocument()
-    expect(requests.some((r) => r.url.includes('/pii/stats'))).toBe(false)
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    expect(screen.queryByText(UPGRADE)).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove organization policy' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'The organization then follows the global configuration. Team policies stay in place. Its always-mask terms are no longer masked. Creating a new policy needs a Pro license.',
+    )
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove policy' }))
+
+    expect(await screen.findByText('Organization policy removed')).toBeInTheDocument()
+    expect(sent('DELETE')).toEqual(['"p.2"'])
+    expect(screen.getByText(UPGRADE)).toBeInTheDocument()
+    expect(screen.queryByText('This policy stays in force')).not.toBeInTheDocument()
+  })
+
+  it('offers a team admin no removal', async () => {
+    stubFetch({ teamRole: 'team_admin', licensed: false, policy: teamResponse({ configured: true, version: 1 }) })
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByText(/Only an organization admin can remove it/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
+  })
+
+  it('says when the policy changed before it could be removed', async () => {
+    stubFetch({
+      role: 'org_admin',
+      licensed: false,
+      policy: storedOrg,
+      del: () => ({ status: 409, body: { error: { code: 'pii_policy_conflict', message: 'changed' } } }),
+    })
+    renderAt('/org/privacy')
+    await confirmRemoval('Remove organization policy')
+    expect(await screen.findByText(/The organization policy was not removed/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('drops the held edits when the policy is removed, and says so first', async () => {
+    stubFetch({ role: 'org_admin', policy: storedOrg })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await setLicensed(false)
+    await screen.findByText('This policy stays in force')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove organization policy' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Unsaved changes are discarded.')
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove policy' }))
+    await screen.findByText('Organization policy removed')
+
+    await setLicensed(true)
+    await loaded()
+    expect(option('Names', /^Inherited/)).toBeChecked()
+    expect(screen.queryByText('Someone else saved this policy')).not.toBeInTheDocument()
+    expect(unload()).toBe(false)
+  })
+})
+
+it('lets an org admin remove the organization policy with a license', async () => {
+  stubFetch({ role: 'org_admin', policy: storedOrg })
+  renderAt('/org/privacy')
+  await loaded()
+  await confirmRemoval('Remove organization policy')
+  expect(await screen.findByText('Organization policy removed')).toBeInTheDocument()
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Falcon' })).not.toBeInTheDocument())
+  expect(screen.queryByRole('button', { name: 'Remove organization policy' })).not.toBeInTheDocument()
+})
+
+describe('an unreadable policy', () => {
+  const broken = response({ configured: true, version: 3, revision: 'p.3', unreadable: true })
+  const brokenTeam = teamResponse({ org_id: 'org-1', configured: true, version: 3, revision: 'p.3', unreadable: true })
+  const refused = /need protection by the PII filter are being refused/
+
+  it('shows the error without a form, and can be replaced', async () => {
+    stubFetch({
+      role: 'org_admin',
+      policy: broken,
+      put: () => {
+        current = { ...current, unreadable: false, version: 4, revision: 'p.4', policy: requests.at(-1)!.body! }
+        return { status: 200, body: current }
+      },
+    })
+    renderAt('/org/privacy')
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The stored organization policy cannot be read')
+    expect(alert).toHaveTextContent(refused)
+    expect(alert).toHaveTextContent('Replace it with a new policy, or remove it.')
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    expect(screen.queryByText('Effective settings')).not.toBeInTheDocument()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Write a new policy' }))
+    expect(screen.getByText(/does not show the stored settings/)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Remove organization policy' })).toHaveLength(1)
+    await userEvent.click(option('PII filter', /^On$/))
+    await userEvent.click(saveButton())
+
+    expect(await screen.findByText('Privacy policy saved')).toBeInTheDocument()
+    expect(sent('PUT')).toEqual(['"p.3"'])
+    expect(screen.queryByText(refused)).not.toBeInTheDocument()
+    expect(option('PII filter', /^On$/)).toBeChecked()
+    expect(screen.queryByText(/does not show the stored settings/)).not.toBeInTheDocument()
+  })
+
+  it('can be removed with a license', async () => {
+    stubFetch({
+      role: 'org_admin',
+      policy: broken,
+      del: () => {
+        current = response()
+        return { status: 204, body: undefined }
+      },
+    })
+    renderAt('/org/privacy')
+    await confirmRemoval('Remove organization policy')
+    expect(await screen.findByText('Organization policy removed')).toBeInTheDocument()
+    expect(screen.queryByText(refused)).not.toBeInTheDocument()
+    await loaded()
+  })
+
+  it('can only be removed without a license', async () => {
+    stubFetch({ role: 'org_admin', licensed: false, policy: broken })
+    renderAt('/org/privacy')
+    expect(await screen.findByRole('button', { name: 'Remove organization policy' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Writing a new policy needs a Pro license.')
+    expect(screen.queryByRole('button', { name: 'Write a new policy' })).not.toBeInTheDocument()
+    expect(screen.queryByText('This policy stays in force')).not.toBeInTheDocument()
+    expect(screen.queryByText('Effective settings')).not.toBeInTheDocument()
+  })
+
+  it('of a team leaves a team admin without actions', async () => {
+    stubFetch({ teamRole: 'team_admin', policy: brokenTeam })
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByText('The stored team policy cannot be read')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Ask an organization admin to replace or remove it.')
+    expect(screen.queryByRole('button', { name: /Remove|Write|Save/ })).not.toBeInTheDocument()
+  })
+
+  it('of a team can be replaced or removed by an org admin', async () => {
+    stubFetch({ role: 'org_admin', policy: brokenTeam })
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByRole('button', { name: 'Write a new policy' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove team policy' })).toBeInTheDocument()
+  })
+
+  it('of the organization is named on the team page, without team actions', async () => {
+    stubFetch({ role: 'org_admin', policy: brokenTeam })
+    orgUnreadable = true
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByText('The stored organization policy cannot be read')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('in the Privacy tab of the organization')
+    expect(screen.queryByRole('button', { name: /Remove|Write|Save/ })).not.toBeInTheDocument()
+  })
+
+  it('is announced to a member without effective values', async () => {
+    stubFetch({ policy: brokenTeam })
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByRole('alert')).toHaveTextContent(refused)
+    expect(screen.queryByText('Effective settings')).not.toBeInTheDocument()
+  })
+})
+
+describe('a change that is saved but not in force', () => {
+  const notice = 'Change saved, but not in force yet'
+
+  it('is said after a 202 save, also after the refetch', async () => {
+    stubFetch({
+      role: 'org_admin',
+      put: () => {
+        const saved = { ...current, configured: true, version: 1, revision: 'p.1', policy: requests.at(-1)!.body! }
+        // Reading the database again says nothing about what is in force.
+        current = saved
+        return { status: 202, body: { ...saved, active: false } }
+      },
+    })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await userEvent.click(saveButton())
+
+    expect(await screen.findAllByText(notice)).toHaveLength(2)
+    expect(screen.queryByText('Privacy policy saved')).not.toBeInTheDocument()
+    expect(requests.filter((r) => r.method === 'GET' && r.url.endsWith('/pii-policy')).length).toBeGreaterThan(1)
+    expect(option('Names', /^On$/)).toBeChecked()
+  })
+
+  it.each([true, false])('is said after a 202 removal (licensed: %s)', async (hasLicense) => {
+    stubFetch({
+      role: 'org_admin',
+      licensed: hasLicense,
+      policy: storedOrg,
+      del: () => {
+        current = response()
+        return { status: 202, body: undefined }
+      },
+    })
+    renderAt('/org/privacy')
+    await confirmRemoval('Remove organization policy')
+    expect(await screen.findAllByText(notice)).toHaveLength(2)
+    expect(screen.queryByText('Organization policy removed')).not.toBeInTheDocument()
+  })
+
+  it('is said for a response with active false', async () => {
+    stubFetch({ role: 'org_admin', policy: response({ active: false }) })
+    renderAt('/org/privacy')
+    expect(await screen.findByText(notice)).toBeInTheDocument()
   })
 })
 
@@ -727,6 +973,25 @@ describe('statistics', () => {
     renderAt('/org/privacy?view=statistics')
     expect(await screen.findByText('Nothing was replaced in this period.')).toBeInTheDocument()
     expect(screen.getByText(/never the detected values/)).toBeInTheDocument()
+  })
+
+  it('shows the upgrade hint, not a load error, without the license', async () => {
+    stubFetch({ role: 'org_admin', licensed: false, policy: storedOrg })
+    renderAt('/org/privacy?view=statistics')
+    expect(await screen.findByText(UPGRADE)).toBeInTheDocument()
+    expect(screen.queryByText('Failed to load statistics.')).not.toBeInTheDocument()
+    expect(screen.queryByText('This policy stays in force')).not.toBeInTheDocument()
+    expect(requests.some((r) => r.url.includes('/pii/stats'))).toBe(false)
+  })
+
+  it('shows the upgrade hint when the server refuses although the license names the feature', async () => {
+    stubFetch({
+      role: 'org_admin',
+      statsReply: () => ({ status: 403, body: { error: { code: 'feature_unavailable', message: 'no' } } }),
+    })
+    renderAt('/org/privacy?view=statistics')
+    expect(await screen.findByText(UPGRADE)).toBeInTheDocument()
+    expect(screen.queryByText('Failed to load statistics.')).not.toBeInTheDocument()
   })
 
   it('shows totals and queries the chosen period', async () => {
@@ -757,7 +1022,7 @@ describe('statistics', () => {
     stubFetch({
       role: 'org_admin',
       statsReply: () => {
-        current = { ...current, active: false }
+        licensed = false
         return { status: 403, body: { error: { code: 'feature_unavailable', message: 'no' } } }
       },
     })
@@ -794,7 +1059,7 @@ describe('sub-views', () => {
   })
 
   it('shows the upgrade prompt on the unlicensed statistics view', async () => {
-    stubFetch({ role: 'org_admin', policy: response({ active: false }) })
+    stubFetch({ role: 'org_admin', licensed: false })
     renderAt('/org/privacy?view=statistics')
     expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
     expect(screen.queryByText('Effective settings')).not.toBeInTheDocument()
