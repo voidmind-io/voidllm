@@ -153,10 +153,14 @@ func parseServeFlags(args []string, lookup func(string) string) (serveOptions, e
 	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker, 16 with -device cuda)")
 	fs.DurationVar(&o.timeout, "timeout", server.DefaultTimeout, "per-request deadline including queueing")
 	deviceFlags(fs, &o.cfg)
+	stuckFlag(fs, &o.cfg)
 	if err := parseWithEnv(fs, args, lookup); err != nil {
 		return o, err
 	}
 	set := setFlags(fs)
+	if o.cfg.StuckTimeout <= 0 {
+		return o, errors.New("-stuck-timeout must be positive")
+	}
 	if err := model.ValidateDevice(o.cfg.Device, o.cfg.GPUID, set["gpu-id"]); err != nil {
 		return o, err
 	}
@@ -357,6 +361,7 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 		loaded *model.Loaded
 		err    error
 	}
+	o.cfg.OnStuck = endStuck(log, os.Exit)
 	loading := make(chan loadResult, 1)
 	go func() {
 		start := time.Now()

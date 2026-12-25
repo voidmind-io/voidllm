@@ -60,6 +60,10 @@ const (
 	maxSocketDirLen = 60
 )
 
+// stuckTimeoutEnv names the environment variable with the longest one model
+// run may take before the helper ends itself. VoidLLM passes it on.
+const stuckTimeoutEnv = "VOIDLLM_NER_STUCK_TIMEOUT"
+
 // readyLineRe matches the line the helper prints once it is ready.
 var readyLineRe = regexp.MustCompile(`^ready ([0-9a-f]{64})$`)
 
@@ -384,14 +388,19 @@ func (s *Supervisor) deviceArgs() []string {
 	return []string{"-device", deviceCUDA, "-gpu-id", strconv.Itoa(s.opts.GPUID)}
 }
 
-// helperEnv builds the environment of the helper: PATH, and the switch that
-// keeps ONNX Runtime from setting up its telemetry, which a helper older than
-// VoidLLM does not set itself. With the GPU also the variables that decide
+// helperEnv builds the environment of the helper: PATH, the switch that keeps
+// ONNX Runtime from setting up its telemetry, which a helper older than
+// VoidLLM does not set itself, and the limit of one model run when the
+// operator set it. With the GPU also the variables that decide
 // where the NVIDIA libraries are found, which cards are visible and how they
 // are numbered, and where the driver keeps its compiled kernels, when VoidLLM
 // has them.
 func (s *Supervisor) helperEnv() []string {
 	env := []string{"PATH=" + os.Getenv("PATH"), "ORT_DISABLE_TELEMETRY=1"}
+	// An environment variable and not a flag: an older helper ignores it.
+	if v := os.Getenv(stuckTimeoutEnv); v != "" {
+		env = append(env, stuckTimeoutEnv+"="+v)
+	}
 	if s.opts.Device != deviceCUDA {
 		return env
 	}
@@ -594,24 +603,35 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 		}
 		return restart
 	}
+	logExit := func() {
+		s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper exited",
+			slog.String("reason", exitInfo()), slog.Int("exit_code", exitCode(waitErr)))
+	}
+	// restartNow ends an unresponsive helper. One that was already ending
+	// itself, which also breaks the requests in flight, said why.
+	restartNow := func() {
+		terminate()
+		if code.Load() != nil {
+			logExit()
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			terminate()
 			return nil
 		case <-exited:
-			s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper exited",
-				slog.String("reason", exitInfo()), slog.Int("exit_code", exitCode(waitErr)))
+			logExit()
 			return nil
 		case <-s.suspectCh:
 			tracker.suspect()
 			if probe() {
-				terminate()
+				restartNow()
 				return nil
 			}
 		case <-ticker.C:
 			if probe() {
-				terminate()
+				restartNow()
 				return nil
 			}
 		}
@@ -690,9 +710,13 @@ func scanReady(r io.Reader, ready chan<- string) {
 	})
 }
 
-// stderrCodes maps fixed fragments of known helper startup errors to codes.
-// The helper's error lines are never logged themselves.
+// stderrCodes maps fixed fragments of known helper errors to codes. All but
+// inference_stuck end a helper during its start; that one ends a running
+// helper whose model hangs, and the supervisor restarts it. The helper's error
+// lines are never logged themselves.
 var stderrCodes = []struct{ fragment, code string }{
+	{"inference_stuck", "inference_stuck"},
+	{"stuck timeout", "stuck_timeout_invalid"},
 	{"another helper already holds", "socket_locked"},
 	{"socket directory", "socket_dir_invalid"},
 	{"quantized model cannot run on a gpu", "gpu_model_quantized"},

@@ -54,6 +54,8 @@ type ReadinessOption func(*readiness)
 // readiness holds the optional parts of the readiness check.
 type readiness struct {
 	detector DetectorChecker
+	// shared says that all instances use the same detector.
+	shared bool
 }
 
 // WithDetector makes readiness depend on the model based PII detector: while
@@ -64,8 +66,21 @@ type readiness struct {
 // "pii_detector":"license_required" (the license of this instance) or
 // "helper_license_required" (the license of the service). Requests that need
 // detection are refused all the same. A nil checker changes nothing.
+//
+// It is for a detector of this instance alone, where a load balancer can use
+// another instance whose detector works. For a detector that all instances
+// share, see WithSharedDetector.
 func WithDetector(d DetectorChecker) ReadinessOption {
 	return func(r *readiness) { r.detector = d }
+}
+
+// WithSharedDetector is WithDetector for a detection service that all instances
+// use, such as a central one. While it is not ready the handler still answers
+// 200, with "pii_detector":"down" and the reason: taking the instances out of
+// the load balancer would help no request, and only those that need detection
+// are refused. A nil checker changes nothing.
+func WithSharedDetector(d DetectorChecker) ReadinessOption {
+	return func(r *readiness) { r.detector, r.shared = d, true }
 }
 
 // Readiness returns a Fiber handler that reports whether the server is ready to
@@ -74,7 +89,8 @@ func WithDetector(d DetectorChecker) ReadinessOption {
 // 503 with {"status":"draining"} so that load balancers stop routing new requests
 // to this instance during a graceful shutdown. With WithDetector, a detector
 // that is not ready also causes a 503, because requests that need
-// anonymization would be refused, unless only a license is missing.
+// anonymization would be refused, unless only a license is missing. With
+// WithSharedDetector it never does.
 func Readiness(database *db.DB, checker ShutdownChecker, opts ...ReadinessOption) fiber.Handler {
 	var r readiness
 	for _, o := range opts {
@@ -117,6 +133,10 @@ func Readiness(database *db.DB, checker ShutdownChecker, opts ...ReadinessOption
 				}
 				if reason != "" {
 					body["pii_detector_reason"] = reason
+				}
+				if r.shared {
+					body["status"] = "ok"
+					return c.JSON(body)
 				}
 				return c.Status(fiber.StatusServiceUnavailable).JSON(body)
 			}

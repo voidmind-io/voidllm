@@ -236,6 +236,53 @@ func TestSupervisor_RestartAfterCrash(t *testing.T) {
 	}
 }
 
+// A helper that ends itself because its model hangs is logged with that code
+// and started again.
+func TestSupervisor_RestartsAStuckHelper(t *testing.T) {
+	m := nertest.NewModel(t)
+	m.SetMode(t, "stuck")
+	logs := &lockedBuffer{}
+	sup, _ := newSupervisor(t, m, slog.New(slog.NewTextHandler(logs, nil)))
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer stopSupervisor(t, sup)
+	svc := newService(sup, ServiceOptions{Timeout: 2 * time.Second})
+
+	if _, err := svc.Detect(context.Background(), "org", []string{"text"}); err == nil {
+		t.Fatal("Detect succeeded while the helper ended itself")
+	}
+	deadline := time.After(4 * time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for m.Starts(t) < 2 || !sup.Ready(context.Background()) {
+		select {
+		case <-deadline:
+			t.Fatalf("helper not restarted: starts=%d", m.Starts(t))
+		case <-tick.C:
+		}
+	}
+	out := logs.String()
+	for _, want := range []string{`msg="ner helper exited" reason=inference_stuck exit_code=1`, "restarting"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q: %s", want, out)
+		}
+	}
+}
+
+// The limit of one model run reaches the helper through its environment.
+func TestSupervisor_HelperEnvStuckTimeout(t *testing.T) {
+	sup := NewSupervisor(SupervisorOptions{}, slog.New(slog.DiscardHandler))
+	t.Setenv(stuckTimeoutEnv, "")
+	if env := sup.helperEnv(); len(env) != 2 {
+		t.Errorf("env without the setting: %d entries", len(env))
+	}
+	t.Setenv(stuckTimeoutEnv, "3m")
+	if env := sup.helperEnv(); !slices.Contains(env, stuckTimeoutEnv+"=3m") {
+		t.Errorf("env lacks the setting: %v", env)
+	}
+}
+
 func TestSupervisor_ReadyReportsDownWhileRestarting(t *testing.T) {
 	m := nertest.NewModel(t)
 	m.SetMode(t, "crash")
@@ -347,6 +394,8 @@ func TestStderrClassification(t *testing.T) {
 		`{"msg":"voidllm-ner failed","error":"open model: start onnx runtime: library not found"}`:                            "ort_unavailable",
 		`{"msg":"voidllm-ner failed","error":"open model: load gliner model: boom"}`:                                          "model_load_failed",
 		`{"msg":"voidllm-ner failed","error":"a bearer token is required"}`:                                                   "token_invalid",
+		`{"msg":"voidllm-ner failed","error":"inference_stuck","run_ms":61000,"limit_ms":60000}`:                              "inference_stuck",
+		`{"msg":"voidllm-ner failed","error":"stuck timeout must be positive"}`:                                               "stuck_timeout_invalid",
 		`{"msg":"voidllm-ner ready","model":"x"}`:                                                                             "",
 		`{"msg":"voidllm-ner failed","error":"something nobody anticipated with a name like Anna Berger and a private text"}`: "",
 	}

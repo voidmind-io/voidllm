@@ -52,7 +52,14 @@ curl -s http://localhost:8080/readyz
 
 `/readyz` shows `"pii_detector":"down"` while the helper loads the model (the
 first start downloads it) and `"ok"` afterwards. Without a license it shows
-`license_required`, and requests that need PII protection are refused.
+`license_required`, and requests that need PII protection are refused. With a
+remote helper `/readyz` answers `200` also while the helper is down, so watch
+`pii_detector` there or the metric `voidllm_pii_ner_up`.
+
+A helper whose model hangs ends itself. The compose files and the Kubernetes
+Deployment restart it (`restart: unless-stopped`, the restart policy of a
+Deployment), see [A model run that
+hangs](../../docs/pii-ner.md#a-model-run-that-hangs).
 
 ## On an NVIDIA GPU
 
