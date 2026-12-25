@@ -30,8 +30,10 @@ const followScenarioEnv = "VOIDLLM_TEST_LICENSE_FOLLOW"
 // TestNew_LicenseFollowUps checks, through the real startup path, what follows
 // a license that changes while the process runs.
 func TestNew_LicenseFollowUps(t *testing.T) {
-	for _, scenario := range []string{"yaml_fallback", "unreachable_redis", "lapsed_trial", "paid_over_trial"} {
+	for _, scenario := range []string{"yaml_fallback", "unreachable_redis", "lapsed_trial", "paid_over_trial", "paid_after_ended_trial"} {
 		t.Run(scenario, func(t *testing.T) {
+			// Each scenario is a process of its own with its own database.
+			t.Parallel()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestNewLicenseFollowChild$", "-test.v")
 			cmd.Env = append(os.Environ(), followScenarioEnv+"="+scenario)
 			out, err := cmd.CombinedOutput()
@@ -71,22 +73,30 @@ func TestNewLicenseFollowChild(t *testing.T) {
 		if err != nil || !used {
 			t.Errorf("trial that ran out while stopped: recorded = %v, error = %v", used, err)
 		}
-	case "paid_over_trial":
-		sign := func(id string, trial bool, issued time.Duration) string {
+	case "paid_over_trial", "paid_after_ended_trial":
+		sign := func(id string, trial bool, issued, ends time.Duration) string {
 			claims := licensetest.NewEnterpriseClaims(nil)
 			claims.ID, claims.Trial = id, trial
 			claims.IssuedAt = jwt.NewNumericDate(time.Now().Add(issued))
+			claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(ends))
 			return licensetest.SignTestJWT(t, priv, claims)
 		}
-		followPaidOverTrial(t, sign("trial", true, -2*time.Hour), sign("paid", false, -time.Hour))
+		if scenario == "paid_over_trial" {
+			followPaidReplacesTrial(t, sign("trial", true, -2*time.Hour, 24*time.Hour),
+				sign("paid", false, -time.Hour, 24*time.Hour), false)
+		} else {
+			// The paid key is older than the trial, which has run out.
+			followPaidReplacesTrial(t, sign("trial", true, -2*time.Hour, -time.Minute),
+				sign("paid", false, -3*time.Hour, 24*time.Hour), true)
+		}
 	default:
 		t.Fatalf("unknown scenario %q", scenario)
 	}
 }
 
-// followPaidOverTrial starts with a trial stored in the database and a paid key
-// in the configuration that was issued after it.
-func followPaidOverTrial(t *testing.T, trial, paid string) {
+// followPaidReplacesTrial starts with a trial stored in the database and a paid
+// key in the configuration that has to take its place.
+func followPaidReplacesTrial(t *testing.T, trial, paid string, ended bool) {
 	path := filepath.Join(t.TempDir(), "voidllm.yaml")
 	yaml := `
 server:
@@ -143,7 +153,7 @@ database:
 	if license.Sync(t.Context(), a.licHolder, license.SyncConfig{DB: a.database, Log: log}) {
 		t.Error("a sync replaced the license")
 	}
-	if used, err := license.HasEndedTrial(t.Context(), a.database); err != nil || used {
+	if used, err := license.HasEndedTrial(t.Context(), a.database); err != nil || used != ended {
 		t.Errorf("replaced trial recorded as ended = %v, error = %v", used, err)
 	}
 }

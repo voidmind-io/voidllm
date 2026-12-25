@@ -92,6 +92,7 @@ func (h *Holder) Activate(lic License, rawKey string, persist func() error) erro
 	}
 	h.Store(lic)
 	h.key = rawKey
+	h.lapsed, h.lapsedKey = nil, ""
 	return nil
 }
 
@@ -124,17 +125,14 @@ func (h *Holder) rememberLapsed(ent *enterpriseLicense, key string) {
 }
 
 // restoreLapsed puts the remembered license back in force when its end is after
-// now and nothing else came into force meanwhile: the holder is still on
-// community and the active key is unchanged. It returns the restored license,
-// or nil.
+// now and nothing else came into force meanwhile: Activate forgets it, and
+// whatever else installs a license changes the active key. It returns the
+// restored license, or nil.
 func (h *Holder) restoreLapsed(now time.Time) *enterpriseLicense {
 	h.keyMu.Lock()
 	defer h.keyMu.Unlock()
 	ent := h.lapsed
 	if ent == nil || !now.Before(ent.expiresAt) || h.key != h.lapsedKey {
-		return nil
-	}
-	if _, community := h.Load().(communityLicense); !community {
 		return nil
 	}
 	h.Store(ent)

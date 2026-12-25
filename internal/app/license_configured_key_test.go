@@ -42,8 +42,12 @@ func TestWarnUnusedConfiguredKey(t *testing.T) {
 			var logs bytes.Buffer
 			warnUnusedConfiguredKey(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)),
 				license.Verify(tt.stored, false), tt.configured, "i")
-			if got := strings.Contains(logs.String(), "the configured key is not used"); got != tt.want {
-				t.Errorf("warned = %v, want %v", got, tt.want)
+			want := 0
+			if tt.want {
+				want = 1
+			}
+			if got := strings.Count(logs.String(), "the configured key is not used"); got != want {
+				t.Errorf("warnings = %d, want %d", got, want)
 			}
 			for _, key := range []string{paid, other, trial} {
 				if strings.Contains(logs.String(), key[strings.LastIndex(key, ".")+1:]) {

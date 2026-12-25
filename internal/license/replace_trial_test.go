@@ -16,7 +16,7 @@ type swapRace struct {
 }
 
 func (s *swapRace) CompareAndSwapSetting(ctx context.Context, k, old, v string) (bool, error) {
-	if s.other != "" {
+	if s.other != "" && k == licenseSetting {
 		if err := s.fakeSettings.SetSetting(ctx, k, s.other); err != nil {
 			return false, err
 		}
