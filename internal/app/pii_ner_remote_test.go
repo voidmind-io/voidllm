@@ -105,6 +105,8 @@ func newRemoteNERApp(t *testing.T, lic license.License, setup func(*nertest.Serv
 
 	reg, err := proxy.NewRegistry([]config.ModelConfig{{
 		Name: "test-model", Provider: "vllm", BaseURL: srv.URL, APIKey: "k", PIIFilter: &yes,
+	}, {
+		Name: "plain-model", Provider: "vllm", BaseURL: srv.URL, APIKey: "k", PIIFilter: new(bool),
 	}})
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
@@ -492,6 +494,84 @@ func TestStartRemotePIINER_UnusableCAFile(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "settings.pii.ner.ca_file") {
 				t.Errorf("error does not name the setting: %v", err)
+			}
+		})
+	}
+}
+
+// Only the outage of a central helper keeps the instance ready. Requests that
+// need detection are refused all the same, the others are served.
+// Not parallel: it replaces the public key of the license package.
+func TestRemoteNER_OutageByMode(t *testing.T) {
+	database, err := db.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "r.db")})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+	enterprise, err := license.ValidateKey(licensetest.SignTestJWT(t, priv,
+		licensetest.NewEnterpriseClaims([]string{license.FeaturePIINERService})))
+	if err != nil {
+		t.Fatalf("ValidateKey: %v", err)
+	}
+	for mode, want := range map[string]int{
+		config.NERModeManaged: http.StatusServiceUnavailable,
+		config.NERModeSidecar: http.StatusServiceUnavailable,
+		config.NERModeRemote:  http.StatusOK,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			e := newRemoteNERApp(t, enterprise, nil)
+			e.a.cfg.Settings.PII.NER.Mode = mode
+			e.waitState(t, ner.StateReady)
+			app := fiber.New()
+			app.Get("/readyz", health.Readiness(database, nil, e.a.readinessOptions()...))
+			if mode == config.NERModeRemote {
+				// Down and ready again: the instance stays ready throughout.
+				readyz := func(detector string) {
+					t.Helper()
+					status, _, body := previewRequestGet(t, app, "/readyz")
+					if status != http.StatusOK || !strings.Contains(body, `"pii_detector":"`+detector+`"`) {
+						t.Errorf("readyz = %d %s, want 200 %s", status, body, detector)
+					}
+				}
+				e.fake.SetMode(nertest.ServiceLoading)
+				e.waitFor(t, "loading", func() bool {
+					_, _, why := e.a.nerService.Status()
+					return why == "loading"
+				})
+				readyz("down")
+				e.refused(t, "pii_detector_unavailable")
+				e.fake.SetMode(nertest.ServiceReady)
+				e.waitState(t, ner.StateReady)
+				readyz("ok")
+				e.forwarded(t)
+			}
+			e.fake.Stop()
+			e.waitFor(t, "unreachable", func() bool {
+				_, _, why := e.a.nerService.Status()
+				return why == "unreachable"
+			})
+			status, _, body := previewRequestGet(t, app, "/readyz")
+			var b map[string]string
+			if err := json.Unmarshal([]byte(body), &b); err != nil {
+				t.Fatalf("decode %s: %v", body, err)
+			}
+			if status != want || b["pii_detector"] != "down" || b["pii_detector_reason"] != "unreachable" {
+				t.Errorf("readyz = %d %s, want %d", status, body, want)
+			}
+
+			e.refused(t, "pii_detector_unavailable")
+			before := len(e.up.all())
+			status, _, body = previewRequest(t, e.a.proxyApp, "/v1/chat/completions", e.key,
+				`{"model":"plain-model","messages":[{"role":"user","content":"Hallo"}]}`)
+			if status != http.StatusOK || len(e.up.all()) != before+1 {
+				t.Errorf("a request without the filter: %d %s", status, body)
 			}
 		})
 	}

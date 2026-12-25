@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/knights-analytics/hugot"
 	"github.com/knights-analytics/hugot/backends"
@@ -152,9 +153,15 @@ func (h *hugotTok) Classify(ctx context.Context, windows []string) ([][]spans.To
 	return out, nil
 }
 
+var _ batchCounter = (*hugotGLiNER)(nil)
+
 type hugotGLiNER struct {
 	p *pipelines.GLiNERPipeline
 }
+
+// batches implements batchCounter: one call runs the model once per batch of
+// windows of all its texts, and the pipeline counts the finished runs.
+func (h *hugotGLiNER) batches() uint64 { return atomic.LoadUint64(&h.p.ONNXTimings.NumCalls) }
 
 func (h *hugotGLiNER) Extract(ctx context.Context, texts, prompts []string) ([][]glinerEntity, error) {
 	res, err := h.p.RunWithLabels(ctx, texts, prompts)

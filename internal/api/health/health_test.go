@@ -340,3 +340,65 @@ func TestReadiness_DetectorService(t *testing.T) {
 		}
 	}
 }
+
+// The outage of a detection service that all instances share keeps them ready.
+func TestReadiness_SharedDetector(t *testing.T) {
+	t.Parallel()
+	database := newTestDB(t)
+	for _, tt := range []struct {
+		name             string
+		ready            bool
+		missing, reason  string
+		draining         bool
+		status           int
+		state, detector  string
+		detail, database string
+	}{
+		{"ready", true, "", "", false, 200, "ok", "ok", "", "ok"},
+		{"loading", false, "", "loading", false, 200, "ok", "down", "loading", "ok"},
+		{"unreachable", false, "", "unreachable", false, 200, "ok", "down", "unreachable", "ok"},
+		{"license", false, "license_required", "", false, 200, "ok", "license_required", "", "ok"},
+		{"draining", false, "", "unreachable", true, 503, "draining", "", "", ""},
+	} {
+		det := &fakeService{missing: tt.missing, reason: tt.reason}
+		det.ready.Store(tt.ready)
+		app := fiber.New()
+		app.Get("/readyz", Readiness(database, drainFlag(tt.draining), WithSharedDetector(det)))
+		status, body := readyz(t, app)
+		if status != tt.status || body["status"] != tt.state || body["pii_detector"] != tt.detector ||
+			body["pii_detector_reason"] != tt.detail || body["database"] != tt.database {
+			t.Errorf("%s: %d %v", tt.name, status, body)
+		}
+	}
+
+	// A database error stays a 503.
+	broken := newTestDB(t)
+	if err := broken.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	app := fiber.New()
+	app.Get("/readyz", Readiness(broken, nil, WithSharedDetector(&fakeService{reason: "unreachable"})))
+	if status, body := readyz(t, app); status != fiber.StatusServiceUnavailable || body["database"] != "error" {
+		t.Errorf("database error: %d %v", status, body)
+	}
+}
+
+// drainFlag is a ShutdownChecker with a fixed answer.
+type drainFlag bool
+
+func (d drainFlag) Draining() bool { return bool(d) }
+
+// readyz calls /readyz of app and returns the status and the body.
+func readyz(t *testing.T, app *fiber.App) (int, map[string]string) {
+	t.Helper()
+	resp, err := app.Test(httptest.NewRequest("GET", "/readyz", nil))
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer closeBody(t, resp.Body)
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return resp.StatusCode, body
+}
