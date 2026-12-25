@@ -2,8 +2,10 @@ package db
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
@@ -469,4 +471,85 @@ func TestLoadAllActiveKeys_UserActiveAndMembershipExists(t *testing.T) {
 	if duk.UserActive {
 		t.Error("deleted user's key UserActive = true, want false")
 	}
+}
+
+// TestListActiveKeyHashesByOrg verifies that the hashes cover every key type of
+// the organization, without deleted keys and keys of other organizations, both
+// before and after the organization is deleted, and that the deleted
+// organization's keys are no longer loaded.
+func TestListActiveKeyHashesByOrg(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org, err := d.CreateOrg(ctx, CreateOrgParams{Name: "Doomed", Slug: "doomed"})
+		if err != nil {
+			t.Fatalf("CreateOrg: %v", err)
+		}
+		other, err := d.CreateOrg(ctx, CreateOrgParams{Name: "Other", Slug: "other"})
+		if err != nil {
+			t.Fatalf("CreateOrg: %v", err)
+		}
+		user, err := d.CreateUser(ctx, CreateUserParams{Email: "org-hashes@example.com", DisplayName: "U", AuthProvider: "local"})
+		if err != nil {
+			t.Fatalf("CreateUser: %v", err)
+		}
+		team, err := d.CreateTeam(ctx, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "t"})
+		if err != nil {
+			t.Fatalf("CreateTeam: %v", err)
+		}
+		sa, err := d.CreateServiceAccount(ctx, CreateServiceAccountParams{Name: "sa", OrgID: org.ID, CreatedBy: user.ID})
+		if err != nil {
+			t.Fatalf("CreateServiceAccount: %v", err)
+		}
+		expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+		create := func(p CreateAPIKeyParams) *APIKey {
+			t.Helper()
+			p.KeyHint, p.Name, p.CreatedBy = "hint", p.KeyHash, user.ID
+			key, err := d.CreateAPIKey(ctx, p)
+			if err != nil {
+				t.Fatalf("CreateAPIKey %s: %v", p.KeyHash, err)
+			}
+			return key
+		}
+		create(CreateAPIKeyParams{KeyHash: "h-user", KeyType: keygen.KeyTypeUser, OrgID: org.ID, UserID: &user.ID})
+		create(CreateAPIKeyParams{KeyHash: "h-team", KeyType: keygen.KeyTypeTeam, OrgID: org.ID, TeamID: &team.ID})
+		create(CreateAPIKeyParams{KeyHash: "h-sa", KeyType: keygen.KeyTypeSA, OrgID: org.ID, ServiceAccountID: &sa.ID})
+		create(CreateAPIKeyParams{KeyHash: "h-session", KeyType: keygen.KeyTypeSession, OrgID: org.ID, UserID: &user.ID, ExpiresAt: &expires})
+		deleted := create(CreateAPIKeyParams{KeyHash: "h-deleted", KeyType: keygen.KeyTypeUser, OrgID: org.ID, UserID: &user.ID})
+		if err := d.DeleteAPIKey(ctx, deleted.ID); err != nil {
+			t.Fatalf("DeleteAPIKey: %v", err)
+		}
+		create(CreateAPIKeyParams{KeyHash: "h-other", KeyType: keygen.KeyTypeUser, OrgID: other.ID, UserID: &user.ID})
+
+		want := []string{"h-sa", "h-session", "h-team", "h-user"}
+		check := func(when string) {
+			t.Helper()
+			got, err := d.ListActiveKeyHashesByOrg(ctx, org.ID)
+			if err != nil {
+				t.Fatalf("ListActiveKeyHashesByOrg %s: %v", when, err)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: hashes = %v, want %v", when, got, want)
+			}
+		}
+		check("before the deletion")
+		if _, err := d.DeleteOrg(ctx, org.ID); err != nil {
+			t.Fatalf("DeleteOrg: %v", err)
+		}
+		check("after the deletion")
+
+		records, _, err := d.LoadAllActiveKeys(ctx)
+		if err != nil {
+			t.Fatalf("LoadAllActiveKeys: %v", err)
+		}
+		var loaded []string
+		for _, r := range records {
+			loaded = append(loaded, r.KeyHash)
+		}
+		if !slices.Equal(loaded, []string{"h-other"}) {
+			t.Errorf("loaded keys = %v, want [h-other]", loaded)
+		}
+	})
 }

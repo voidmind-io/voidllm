@@ -105,6 +105,8 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 		// change the address of its team's servers, so it sees none in full.
 		{name: "team key", listed: []string{"global", "org"}, get: map[string]int{"personal": 404},
 			key: key(auth.KeyInfo{Name: "machine", Role: auth.RoleTeamAdmin, TeamID: teamA.ID}, keygen.KeyTypeTeam)},
+		{name: "team service account", listed: []string{"global", "org"}, get: map[string]int{"personal": 404},
+			key: key(auth.KeyInfo{Name: "team-sa", Role: auth.RoleTeamAdmin, TeamID: teamA.ID}, keygen.KeyTypeSA)},
 	}
 
 	get := func(path, key string) (int, []byte) {
@@ -205,9 +207,11 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 		}
 	}
 
-	// The answer to an editor's change carries the full values.
+	// The answer to a change carries the full values for an editor of the
+	// address, and the reduced ones for a team key.
 	for _, editor := range []struct{ caller, alias string }{
 		{"system admin", "global"}, {"org admin", "org"}, {"team admin", "team"}, {"owner", "personal"},
+		{"team key", "team"}, {"team service account", "team"},
 	} {
 		for _, caller := range callers {
 			if caller.name != editor.caller {
@@ -226,12 +230,16 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 			if err := resp.Body.Close(); err != nil {
 				t.Errorf("close body: %v", err)
 			}
+			suffix, query := "", ""
+			if slices.Contains(caller.full, editor.alias) {
+				suffix, query = "/secretpath", "?k=secret"
+			}
 			want := server{
 				Alias:         editor.alias,
-				URL:           "https://" + editor.alias + ".example/secretpath?k=secret",
-				OAuthTokenURL: "https://" + editor.alias + "-token.example/secretpath",
-				OAuthIssuer:   "https://" + editor.alias + "-issuer.example/secretpath",
-				OAuthResource: "https://" + editor.alias + ".example/secretpath?k=secret",
+				URL:           "https://" + editor.alias + ".example" + suffix + query,
+				OAuthTokenURL: "https://" + editor.alias + "-token.example" + suffix,
+				OAuthIssuer:   "https://" + editor.alias + "-issuer.example" + suffix,
+				OAuthResource: "https://" + editor.alias + ".example" + suffix + query,
 			}
 			if resp.StatusCode != http.StatusOK || decodeErr != nil || got != want {
 				t.Errorf("PATCH %s by %s: status %d, %v, got %+v", editor.alias, editor.caller, resp.StatusCode, decodeErr, got)
