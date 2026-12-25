@@ -195,7 +195,7 @@ describe('Models page - pattern entries', () => {
     renderModels()
     const dialog = await openModelPage('foo*bar')
     expect(within(dialog).queryByText(/only a single/i)).toBeNull()
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), '/x')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), '/')
     await userEvent.click(within(dialog).getByRole('button', { name: /save/i }))
     await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-9')).toBe(true))
     const body = JSON.parse(captured.get('PATCH:/api/v1/models/model-9') as string) as Record<string, unknown>

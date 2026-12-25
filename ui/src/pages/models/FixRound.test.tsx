@@ -117,12 +117,12 @@ describe('1: a typed key is saved with the endpoint on the screen', () => {
     const { queryClient } = renderModels('/models/m1')
     await loaded()
     await userEvent.type(keyBox(), 'sk-typed')
-    server.models = [model({ base_url: 'https://api.openai.com/v2' })]
+    server.models = [model({ base_url: 'https://api.openai.com/v1/' })]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
-    await waitFor(() => expect(baseUrlBox()).toHaveValue('https://api.openai.com/v2'))
+    await waitFor(() => expect(baseUrlBox()).toHaveValue('https://api.openai.com/v1/'))
     expect(keyBox()).toHaveValue('sk-typed')
     await userEvent.click(saveButton()!)
-    await waitFor(() => expect(server.writes[0]?.body).toMatchObject({ base_url: 'https://api.openai.com/v2' }))
+    await waitFor(() => expect(server.writes[0]?.body).toMatchObject({ base_url: 'https://api.openai.com/v1/' }))
   })
 
   it('drops the key when a refetch moves the server', async () => {
@@ -133,6 +133,18 @@ describe('1: a typed key is saved with the endpoint on the screen', () => {
     server.models = [model({ base_url: 'https://elsewhere.example' })]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
     await waitFor(() => expect(baseUrlBox()).toHaveValue('https://elsewhere.example'))
+    expect(keyBox()).toHaveValue('')
+    expect(screen.getByText(SERVER_CHANGED_ERROR)).toBeInTheDocument()
+  })
+
+  it('drops the key when a refetch moves the path alone', async () => {
+    const server = serve({ models: [model()] })
+    const { queryClient } = renderModels('/models/m1')
+    await loaded()
+    await userEvent.type(keyBox(), 'sk-typed')
+    server.models = [model({ base_url: 'https://api.openai.com/v2' })]
+    await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
+    await waitFor(() => expect(baseUrlBox()).toHaveValue('https://api.openai.com/v2'))
     expect(keyBox()).toHaveValue('')
     expect(screen.getByText(SERVER_CHANGED_ERROR)).toBeInTheDocument()
   })
