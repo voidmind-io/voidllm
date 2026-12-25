@@ -687,6 +687,15 @@ func TestLog_RequestedModelNameEqualsModelNameWhenNoFallback(t *testing.T) {
 }
 
 // checkTokens runs a token budget check against c.
+// budgetTestNow is the instant the budget counters of this package's tests
+// read as the current time: mid-day and mid-month, so that recording and
+// checking usage cannot cross a UTC day or month boundary.
+var budgetTestNow = time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+
+func newFixedBudgetCounter() *ratelimit.MemoryBudgetCounter {
+	return ratelimit.NewMemoryBudgetCounterWithClock(func() time.Time { return budgetTestNow })
+}
+
 func checkTokens(c ratelimit.BudgetCounter, s ratelimit.Scopes, l ratelimit.ScopeLimits) error {
 	return c.Check(context.Background(), s, l)
 }
@@ -701,7 +710,7 @@ func TestLog_BudgetCounterReceivesCost(t *testing.T) {
 
 	d := openTestDB(t)
 
-	counter := ratelimit.NewMemoryBudgetCounter()
+	counter := newFixedBudgetCounter()
 	l := NewLogger(d, defaultCfg(), slog.New(slog.NewTextHandler(io.Discard, nil)), counter)
 	l.Start()
 
@@ -717,6 +726,7 @@ func TestLog_BudgetCounterReceivesCost(t *testing.T) {
 		{KeyID: "other-key", KeyType: "user_key", OrgID: "cost-org", ModelName: "priced", CostEstimate: &priced, StatusCode: 200},
 	}
 	for _, ev := range events {
+		ev.CreatedAt = budgetTestNow
 		l.Log(ev)
 	}
 
@@ -752,7 +762,7 @@ func TestLog_BudgetCounterReceivesCost(t *testing.T) {
 	}
 
 	stopAndWait(t, l, d, len(events))
-	restarted := ratelimit.NewMemoryBudgetCounter()
+	restarted := newFixedBudgetCounter()
 	if err := restarted.Seed(context.Background(), dbUsageSeeder{d}); err != nil {
 		t.Fatalf("Seed() error = %v", err)
 	}
@@ -768,7 +778,7 @@ func TestLog_BudgetCounterUpdatedBeforeFlush(t *testing.T) {
 
 	d := openTestDB(t)
 
-	counter := ratelimit.NewMemoryBudgetCounter()
+	counter := newFixedBudgetCounter()
 	cfg := defaultCfg() // long flush interval — DB write will not happen during the test
 	l := NewLogger(d, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), counter)
 	l.Start()
@@ -825,7 +835,7 @@ func TestLog_BudgetCounterConsumesFullAnthropicShapedTotal(t *testing.T) {
 
 	d := openTestDB(t)
 
-	counter := ratelimit.NewMemoryBudgetCounter()
+	counter := newFixedBudgetCounter()
 	cfg := defaultCfg()
 	l := NewLogger(d, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), counter)
 	l.Start()

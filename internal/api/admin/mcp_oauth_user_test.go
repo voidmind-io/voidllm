@@ -1116,7 +1116,9 @@ func TestOAuthUser_DiscoveryAndCallbackAreRateLimited(t *testing.T) {
 		t.Errorf("a different key was limited too: %d", got)
 	}
 
-	f.handler.OAuthCallbackThrottle = auth.NewLoginThrottle()
+	// A fixed clock keeps all twelve callbacks in one minute window.
+	frozen := time.Date(2026, 3, 10, 12, 0, 30, 0, time.UTC)
+	f.handler.OAuthCallbackThrottle = auth.NewLoginThrottleWithClock(func() time.Time { return frozen })
 	var last string
 	for i := 0; i < 12; i++ {
 		resp := f.callback(t, url.Values{"state": {"x"}}, nil)

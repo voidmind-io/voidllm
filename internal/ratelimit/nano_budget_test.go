@@ -73,7 +73,7 @@ func TestNanoCost_HaikuSizedRequestsSumExactly(t *testing.T) {
 func TestNanoCost_SeedKeepsSubMicroPrecision(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	rows := make([]seedRow, 0, 30)
 	for range 30 {
 		rows = append(rows, seedRow{keyID: "k", orgID: "o", tokens: 1, cost: 0.00000008})

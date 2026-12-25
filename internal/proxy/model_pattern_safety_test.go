@@ -115,8 +115,8 @@ func TestPattern_CatalogPricesOnlyInUSD(t *testing.T) {
 			m := patternModel("*", "openai", up.srv.URL)
 			m.Pricing = tt.explicit
 			env := newNHEnv(t, nhOpts{
-				budgetCounter: true, budgetClock: ceClock,
-				models: []config.ModelConfig{m},
+				budgetCounter: true,
+				models:        []config.ModelConfig{m},
 				mutateKey: func(k *auth.KeyInfo) {
 					if tt.limit {
 						k.DailyCostLimit = 100000000
@@ -147,9 +147,9 @@ func TestPattern_PriceGateRunsAfterEndpointFiltering(t *testing.T) {
 	cat, _, _ := listedOpenAIModel(t)
 	up := jsonUpstream(t, http.StatusOK, messagesJSON(1, 1))
 	env := newNHEnv(t, nhOpts{
-		budgetCounter: true, budgetClock: ceClock,
-		models:    []config.ModelConfig{patternModel("*", "openai", up.srv.URL)},
-		mutateKey: func(k *auth.KeyInfo) { k.DailyCostLimit = 100000000 },
+		budgetCounter: true,
+		models:        []config.ModelConfig{patternModel("*", "openai", up.srv.URL)},
+		mutateKey:     func(k *auth.KeyInfo) { k.DailyCostLimit = 100000000 },
 	})
 	env.h.License = ceLicensed()
 	env.h.PriceCatalog = catalogStub{cat}
