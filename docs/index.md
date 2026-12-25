@@ -19,7 +19,8 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 - [Docker](deployment/docker.md) - Docker and Docker Compose
 - [Kubernetes](deployment/kubernetes.md) - Helm chart, Istio, health probes
 - [Reverse Proxy](deployment/reverse-proxy.md) - Nginx, Caddy, Traefik
-- [Database](deployment/database.md) - SQLite, PostgreSQL, migration
+- [Database](deployment/database.md) - SQLite, PostgreSQL, migration, backup and restore
+- [Upgrading to 1.0](deployment/upgrading.md) - for every 0.0.x installation
 - [Open WebUI](deployment/open-webui.md) - Open WebUI + Ollama behind VoidLLM, per-team keys and budgets
 
 ## Guides
