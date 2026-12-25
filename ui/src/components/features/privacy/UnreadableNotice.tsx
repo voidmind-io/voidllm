@@ -16,17 +16,21 @@ const TITLES: Record<UnreadableSource, string> = {
 
 export interface UnreadableNoticeProps {
   source: UnreadableSource
+  /** The instance has not loaded the stored settings yet. */
+  pending: boolean
   /** What to do about it, for this reader. */
   remedy?: string
 }
 
-export function UnreadableNotice({ source, remedy }: UnreadableNoticeProps) {
+export function UnreadableNotice({ source, pending, remedy }: UnreadableNoticeProps) {
   const who = source === 'org' ? 'organization' : 'team'
   return (
     <Banner
       variant="error"
       title={TITLES[source]}
-      description={`Requests of this ${who} that need protection by the PII filter are being refused.${remedy ? ` ${remedy}` : ''}`}
+      description={`Requests of this ${who} that need protection by the PII filter are ${
+        pending ? 'refused once this instance has loaded the stored settings' : 'being refused'
+      }.${remedy ? ` ${remedy}` : ''}`}
     />
   )
 }

@@ -203,8 +203,15 @@ export function overLimit(count: number): string | undefined {
   return `The list has ${count} entries, at most ${MAX_TERMS} are allowed. Remove ${excess} to save.`
 }
 
+/**
+ * The form of a term the server compares: NFC, one space for every run of white
+ * space, no space at the ends, lower case. The server has the last word.
+ */
+const termKey = (term: string) =>
+  term.normalize('NFC').replace(/[\s\u0085]+/g, ' ').trim().toLowerCase()
+
 export const sameTerm = (a: PIITerm, b: PIITerm) =>
-  a.type === b.type && a.term.toLowerCase() === b.term.toLowerCase()
+  a.type === b.type && termKey(a.term) === termKey(b.term)
 
 export const sameWord = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
@@ -302,12 +309,15 @@ export function removalTexts(
   {
     unreadable,
     licensed,
-    orgUnreadable = false,
+    orgPolicy,
   }: {
     unreadable: boolean
     licensed: boolean
-    /** A team policy removed while the organization policy cannot be read. */
-    orgUnreadable?: boolean
+    /**
+     * Set for a team policy removed while the organization policy cannot be
+     * read, or while it is not known whether it can.
+     */
+    orgPolicy?: 'unreadable' | 'unknown'
   },
 ) {
   const noun = scope === 'org' ? 'organization' : 'team'
@@ -319,14 +329,14 @@ export function removalTexts(
     ? 'The stored settings cannot be read and are deleted with it.'
     : 'Its always-mask terms are no longer masked.'
   // Whether the team policy itself can be read is then not known.
-  if (orgUnreadable) {
+  if (orgPolicy) {
     after = 'The settings and terms of the team policy are deleted.'
-    lost = 'Requests of the team stay refused until the organization policy is replaced or removed.'
+    lost = orgPolicy === 'unreadable' ? 'The organization policy still has to be replaced or removed.' : ''
   }
   const unlicensed = licensed ? '' : ' Creating a new policy needs a Pro license.'
   return {
     title: `Remove ${noun} policy`,
-    description: `${after} ${lost}${unlicensed}`,
+    description: `${[after, lost].filter(Boolean).join(' ')}${unlicensed}`,
     removed: `${scope === 'org' ? 'Organization' : 'Team'} policy removed`,
     notRemoved: `The ${noun} policy was not removed. Someone else had changed it; the latest version is loaded.`,
   }

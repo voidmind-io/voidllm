@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import apiClient, { apiStatus } from '../api/client'
+import apiClient, { ApiError, apiStatus } from '../api/client'
 import { resolveRange } from '../lib/timeRange'
 import type { UsageRange } from '../lib/timeRange'
 import { useLicense } from './useLicense'
@@ -116,14 +116,18 @@ export function usePIIPolicy(scope: PIIScope, id: string) {
   })
 }
 
-/** Effective policy only, readable by every member. */
-export function useEffectivePIIPolicy(scope: PIIScope, id: string) {
+/**
+ * Effective policy only, readable by every member. A lookup asks each time it is
+ * needed and does not poll: it is for a page that polls another policy query.
+ */
+export function useEffectivePIIPolicy(scope: PIIScope, id: string, { lookup = false } = {}) {
   return useQuery({
     queryKey: ['pii-policy', scope, id, 'effective'],
     queryFn: ({ signal }) =>
       apiClient<PIIEffectiveResponse>(`${scopePath(scope, id)}/pii-policy/effective`, { signal }),
     enabled: !!id,
-    refetchInterval: untilInForce,
+    refetchInterval: lookup ? false : untilInForce,
+    refetchOnMount: lookup ? 'always' : true,
   })
 }
 
@@ -143,6 +147,12 @@ export function useSavePIIPolicy(scope: PIIScope, id: string) {
       queryClient.setQueryData(policyKey(scope, id), saved)
       // Teams inherit from their org, so every cached policy may be stale.
       return queryClient.invalidateQueries({ queryKey: ['pii-policy'] })
+    },
+    onError: (err) => {
+      // The page's view of the organization policy is out of date.
+      if (err instanceof ApiError && err.code === 'pii_policy_org_unreadable') {
+        return queryClient.invalidateQueries({ queryKey: ['pii-policy'] })
+      }
     },
   })
 }

@@ -9,7 +9,16 @@ const onOff = (value: boolean) => (
 )
 
 /** Read-only view of the policy that applies to requests. Term lists show as counts. */
-export function EffectivePolicy({ view, modelDetection }: { view: PIIPolicyView; modelDetection: boolean }) {
+export function EffectivePolicy({
+  view,
+  modelDetection,
+  inForce,
+}: {
+  view: PIIPolicyView
+  modelDetection: boolean
+  /** False while the instance does not enforce the stored settings yet. */
+  inForce: boolean
+}) {
   const rows: [string, React.ReactNode][] = [
     ['PII filter', onOff(view.enabled)],
     ...RULES.map(({ key, label }): [string, React.ReactNode] => [label, onOff(view.rules[key])]),
@@ -20,7 +29,14 @@ export function EffectivePolicy({ view, modelDetection }: { view: PIIPolicyView;
     ['Name recognition: context rule', onOff(view.ner.context_rule)],
   ]
   return (
-    <Section title="Effective settings" description="What applies to requests right now.">
+    <Section
+      title="Effective settings"
+      description={
+        inForce
+          ? 'What applies to requests right now.'
+          : 'What applies to requests once the stored settings are in force.'
+      }
+    >
       {!modelDetection && <NoModelNotice />}
       <dl className="divide-y divide-border">
         {rows.map(([term, value]) => (

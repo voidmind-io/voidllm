@@ -10,7 +10,11 @@ export function StoredPolicy({ data }: { data: PIIPolicyResponse }) {
   return (
     <>
       {data.effective && (
-        <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+        <EffectivePolicy
+          view={data.effective}
+          modelDetection={data.model_detection}
+          inForce={data.active}
+        />
       )}
       {always.length > 0 && (
         <Section title="Always mask" description="The terms set in this policy.">

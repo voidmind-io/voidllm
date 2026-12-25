@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import type { PIIPolicyResponse, PIIScope, PIITermType } from '../../../hooks/usePIIPolicy'
-import { useDeletePIIPolicy, useSavePIIPolicy } from '../../../hooks/usePIIPolicy'
+import { useSavePIIPolicy } from '../../../hooks/usePIIPolicy'
 import { useToast } from '../../../hooks/useToast'
 import { ApiError } from '../../../api/client'
 import { isSessionCurrent, sessionToken } from '../../../lib/session'
@@ -9,7 +9,7 @@ import { Button } from '../../ui/Button'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
 import { Banner } from '../../ui/Banner'
-import { ConfirmDialog } from '../../ui/Dialog'
+import { RemovePolicy } from './RemovePolicy'
 import { Section } from './Section'
 import { TriStateField } from './TriStateField'
 import { TermList } from './TermList'
@@ -51,6 +51,10 @@ export interface PrivacyPolicyFormProps {
   /** Called when the server refuses a write for lack of the license. */
   onUnlicensed: () => void
   onDirtyChange: (dirty: boolean) => void
+  /** Why nothing can be saved at the moment; edits stay. */
+  blockedReason?: string
+  /** Called once the stored policy, with this revision, was removed. */
+  onRemoved: (revision: string) => void
 }
 
 const KEPT_REASON = 'Only an organization admin can turn this off.'
@@ -64,10 +68,12 @@ export function PrivacyPolicyForm({
   reload,
   onUnlicensed,
   onDirtyChange,
+  blockedReason,
+  onRemoved,
 }: PrivacyPolicyFormProps) {
   const { toast, dismiss } = useToast()
   const save = useSavePIIPolicy(scope, id)
-  const remove = useDeletePIIPolicy(scope, id)
+  const [removing, setRemoving] = useState(false)
 
   // base is the stored policy the edits started from; draft holds the edits.
   const [base, setBase] = useState(data)
@@ -80,7 +86,6 @@ export function PrivacyPolicyForm({
   const [conflict, setConflict] = useState(false)
   const [theirChanges, setTheirChanges] = useState<TheirChanges>()
   const [reloading, setReloading] = useState(false)
-  const [confirmRemove, setConfirmRemove] = useState(false)
   const [notRemoved, setNotRemoved] = useState(false)
   // Counts refused writes, to bring the notice into view each time.
   const [conflicts, setConflicts] = useState(0)
@@ -107,9 +112,6 @@ export function PrivacyPolicyForm({
     setTheirChanges(undefined)
     setConflicts((n) => n + 1)
   }
-
-  // A confirmation must not come back by itself when the form is shown again.
-  if (hidden && confirmRemove) setConfirmRemove(false)
 
   const lockedBy = data.locked_by
   const toPolicy = (d: Draft) => draftToPolicy(d, scope, lockedBy, base.policy)
@@ -139,7 +141,7 @@ export function PrivacyPolicyForm({
 
   const newer = data.revision !== base.revision
   if (newer && !dirty) adopt(data)
-  const stale = conflict || (newer && dirty && !save.isPending && !remove.isPending)
+  const stale = conflict || (newer && dirty && !save.isPending && !removing)
 
   // The session the edits belong to. Once it is over, leaving must not be held
   // up, or the data would stay on screen.
@@ -163,7 +165,7 @@ export function PrivacyPolicyForm({
   const locksStored = scope === 'team' && !isOrgAdmin
   const stored = base.policy
   const allowOff = scope === 'org'
-  const busy = save.isPending || remove.isPending
+  const busy = save.isPending || removing
   const texts = removalTexts(scope, { unreadable: false, licensed: true })
   const inheritedNever = data.inherited.never_mask_count
   const mergedNeverHigh =
@@ -215,8 +217,6 @@ export function PrivacyPolicyForm({
           }
           // The refetched license switches the tab.
           if (err instanceof ApiError && err.code === 'feature_unavailable') onUnlicensed()
-          // The refetched policy shows what is wrong; the edits stay.
-          if (err instanceof ApiError && err.code === 'pii_policy_org_unreadable') void reload()
           showError(policyErrorMessage(err))
         },
       },
@@ -228,34 +228,6 @@ export function PrivacyPolicyForm({
     setNotRemoved(false)
     adopt(data)
     setTheirChanges(undefined)
-  }
-
-  function handleRemove() {
-    dismissErrors()
-    setNotRemoved(false)
-    remove.mutate(base.revision, {
-      onSuccess: async ({ applied }) => {
-        setConfirmRemove(false)
-        const latest = await reload()
-        if (latest) adopt(latest)
-        setTheirChanges(undefined)
-        toast(
-          applied
-            ? { variant: 'success', message: texts.removed }
-            : { variant: 'info', message: NOT_IN_FORCE_MESSAGE },
-        )
-      },
-      onError: (err) => {
-        setConfirmRemove(false)
-        if (err instanceof ApiError && err.code === 'pii_policy_conflict') {
-          noteConflict()
-          setNotRemoved(true)
-          void reloadKeepingEdits()
-          return
-        }
-        showError(policyErrorMessage(err))
-      },
-    })
   }
 
   function addAlways() {
@@ -521,36 +493,47 @@ export function PrivacyPolicyForm({
       <div className="flex flex-wrap items-center justify-end gap-3">
         {/* An unreadable policy is removed from the notice above the form. */}
         {isOrgAdmin && data.configured && !data.unreadable && (
-          <Button variant="destructive" className="mr-auto" disabled={busy} onClick={() => setConfirmRemove(true)}>
-            {texts.title}
-          </Button>
+          <div className="mr-auto">
+            <RemovePolicy
+              scope={scope}
+              id={id}
+              revision={base.revision}
+              unreadable={false}
+              licensed
+              editsHeld={dirty}
+              hidden={hidden}
+              reload={reload}
+              onRemoved={onRemoved}
+              onPendingChange={setRemoving}
+              onConfirm={() => {
+                dismissErrors()
+                setNotRemoved(false)
+              }}
+              onConflict={() => {
+                noteConflict()
+                setNotRemoved(true)
+                void reloadKeepingEdits()
+              }}
+            />
+          </div>
         )}
         <p role="status" className="text-sm text-warning">
-          {pending
-            ? 'A typed term is not added yet. Add it or clear the field.'
-            : dropped.length > 0
-              ? `Cannot be saved: ${dropped.map((d) => d.label).join(', ')}.`
-              : dirty
-                ? 'Unsaved changes'
-                : ''}
+          {blockedReason ??
+            (pending
+              ? 'A typed term is not added yet. Add it or clear the field.'
+              : dropped.length > 0
+                ? `Cannot be saved: ${dropped.map((d) => d.label).join(', ')}.`
+                : dirty
+                  ? 'Unsaved changes'
+                  : '')}
         </p>
         <Button variant="secondary" disabled={!dirty || busy} onClick={handleDiscard}>
           Discard
         </Button>
-        <Button loading={save.isPending} disabled={!edited || pending || hasErrors || busy} onClick={handleSave}>
+        <Button loading={save.isPending} disabled={!edited || pending || hasErrors || busy || blockedReason !== undefined} onClick={handleSave}>
           Save policy
         </Button>
       </div>
-
-      <ConfirmDialog
-        open={confirmRemove}
-        onClose={() => setConfirmRemove(false)}
-        title={texts.title}
-        description={`${texts.description}${dirty ? ' Unsaved changes are discarded.' : ''}`}
-        confirmLabel="Remove policy"
-        loading={remove.isPending}
-        onConfirm={handleRemove}
-      />
     </fieldset>
   )
 }

@@ -81,7 +81,7 @@ function unreadableRemedy(source: UnreadableSource, isOrgAdmin: boolean, license
   if (!isOrgAdmin) return 'Ask an organization admin to replace or remove it.'
   return licensed
     ? 'Replace it with a new policy, or remove it.'
-    : 'Remove it to lift this. Writing a new policy needs a Pro license.'
+    : 'It can be removed. Writing a new policy needs a Pro license.'
 }
 
 /** Policy form and statistics, for org admins (org) and team admins (team). */
@@ -91,7 +91,12 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const { licensed } = license
   const unreadable = data?.unreadable === true
   // A team response does not say whether the team or the organization policy is unreadable.
-  const org = useEffectivePIIPolicy('org', scope === 'team' && unreadable ? data.org_id : '')
+  const org = useEffectivePIIPolicy('org', scope === 'team' && unreadable ? data.org_id : '', {
+    lookup: true,
+  })
+  const source: UnreadableSource =
+    scope === 'org' ? 'org' : !org.data ? 'unknown' : org.data.unreadable ? 'parent' : 'team'
+  const parentUnreadable = unreadable && source === 'parent'
   const [searchParams] = useSearchParams()
   const view: View = searchParams.get('view') === 'statistics' ? 'statistics' : 'settings'
   // Once shown, the form stays mounted so that a license lapse does not drop edits.
@@ -100,10 +105,18 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const [generation, setGeneration] = useState(0)
   const [replacing, setReplacing] = useState(false)
   const [editsHeld, setEditsHeld] = useState(false)
+  // The revision last removed here. Data that still shows it could not be reloaded.
+  const [removed, setRemoved] = useState<string>()
+  const outdated = removed !== undefined && data?.revision === removed
   const onDirtyChange = useCallback((dirty: boolean) => setEditsHeld(dirty), [])
 
   if (replacing && data && !unreadable) setReplacing(false)
-  const editable = licensed === true && data !== undefined && (!unreadable || replacing)
+  // Under an unreadable organization policy, edits stay in sight although they cannot be saved.
+  const editable =
+    licensed === true &&
+    data !== undefined &&
+    !outdated &&
+    (!unreadable || replacing || (parentUnreadable && editsHeld))
   if (editable && !formShown) setFormShown(true)
 
   if (!data || licensed === undefined) {
@@ -116,19 +129,23 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
     return <PrivacySkeleton />
   }
 
-  const source: UnreadableSource =
-    scope === 'org' ? 'org' : !org.data ? 'unknown' : org.data.unreadable ? 'parent' : 'team'
   const ownUnreadable = source === 'org' || source === 'team'
   const settings = view === 'settings'
   const storedReadOnly = !licensed && data.configured && !unreadable
   // Only an unreadable policy comes without effective settings.
   const effective = data.effective && (
-    <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+    <EffectivePolicy view={data.effective} modelDetection={data.model_detection} inForce={data.active} />
   )
   const formHidden = !editable || !settings
   const reload = async () => {
     const result = await refetch()
     return result.isError ? undefined : result.data
+  }
+  const onRemoved = (revision: string) => {
+    setRemoved(revision)
+    setReplacing(false)
+    setFormShown(false)
+    setGeneration((n) => n + 1)
   }
   const removePolicy = (
     <RemovePolicy
@@ -137,40 +154,62 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
       revision={data.revision}
       unreadable={unreadable}
       licensed={licensed}
-      orgUnreadable={source === 'parent'}
+      orgPolicy={source === 'parent' ? 'unreadable' : source === 'unknown' ? 'unknown' : undefined}
       editsHeld={editsHeld}
       reload={reload}
-      onRemoved={() => {
-        setReplacing(false)
-        setFormShown(false)
-        setGeneration((n) => n + 1)
-      }}
+      onRemoved={onRemoved}
     />
   )
+
+  if (outdated) {
+    return (
+      <div className="max-w-3xl space-y-6">
+        <ViewSwitcher view={view} />
+        <LoadError
+          message="The policy was removed, but the current state could not be loaded."
+          onRetry={() => void refetch()}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="max-w-3xl space-y-6">
       <ViewSwitcher view={view} />
-      {!data.active && <NotInForceNotice />}
+      {/* The notice about an unreadable policy says itself when it is not loaded yet. */}
+      {!data.active && !unreadable && <NotInForceNotice />}
       {unreadable && (
         <div className="space-y-3">
-          <UnreadableNotice source={source} remedy={unreadableRemedy(source, isOrgAdmin, licensed)} />
+          <UnreadableNotice
+            source={source}
+            pending={!data.active}
+            remedy={unreadableRemedy(source, isOrgAdmin, licensed)}
+          />
           {source === 'unknown' && org.isError && (
             <Button variant="secondary" size="sm" onClick={() => void org.refetch()}>
               Retry
             </Button>
           )}
-          {settings && isOrgAdmin && source !== 'unknown' && data.configured && (
+          {settings && isOrgAdmin && (source !== 'unknown' || org.isError) && data.configured && (
             <div className="flex flex-wrap gap-3">
               {ownUnreadable && licensed && !replacing && (
-                <Button onClick={() => setReplacing(true)}>Write a new policy</Button>
+                <Button
+                  onClick={() => {
+                    // Started over: a form shown before may still hold the old policy.
+                    setReplacing(true)
+                    setFormShown(false)
+                    setGeneration((n) => n + 1)
+                  }}
+                >
+                  Write a new policy
+                </Button>
               )}
               {removePolicy}
             </div>
           )}
         </div>
       )}
-      {settings && unreadable && replacing && licensed && (
+      {settings && unreadable && replacing && licensed && !parentUnreadable && (
         <Banner
           variant="info"
           title="New policy"
@@ -189,6 +228,12 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
             reload={reload}
             onUnlicensed={() => void license.refetch()}
             onDirtyChange={onDirtyChange}
+            blockedReason={
+              parentUnreadable
+                ? 'Cannot be saved while the organization policy cannot be read. Your changes are kept.'
+                : undefined
+            }
+            onRemoved={onRemoved}
           />
         </div>
       )}
@@ -204,12 +249,10 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
         <>
           <Banner
             variant="warning"
-            title="This policy stays in force"
-            description={
-              isOrgAdmin
-                ? 'It can be removed. Changing it needs a Pro license.'
-                : 'Only an organization admin can remove it. Changing it needs a Pro license.'
-            }
+            title={data.active ? 'This policy stays in force' : 'Changing this policy needs a Pro license'}
+            description={`${isOrgAdmin ? 'It can be removed.' : 'Only an organization admin can remove it.'}${
+              data.active ? ' Changing it needs a Pro license.' : ''
+            }`}
           />
           <StoredPolicy data={data} />
           {isOrgAdmin && removePolicy}
@@ -241,14 +284,22 @@ export function PrivacyReadOnly({ scope, id }: { scope: PIIScope; id: string }) 
 
   return (
     <div className="max-w-3xl space-y-6">
-      {!data.active && <NotInForceNotice />}
+      {!data.active && !data.unreadable && <NotInForceNotice />}
       {data.unreadable ? (
-        <UnreadableNotice source="unknown" remedy="Ask an organization admin to replace or remove it." />
+        <UnreadableNotice
+          source="unknown"
+          pending={!data.active}
+          remedy="Ask an organization admin to replace or remove it."
+        />
       ) : (
         <>
           {licensed === false && <Upgrade />}
           {data.effective && (
-            <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+            <EffectivePolicy
+              view={data.effective}
+              modelDetection={data.model_detection}
+              inForce={data.active}
+            />
           )}
         </>
       )}
