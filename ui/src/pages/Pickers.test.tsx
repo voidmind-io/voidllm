@@ -47,9 +47,12 @@ const LISTS: Record<string, { id: string }[]> = {
 
 /** The path of a list whose second page fails. */
 let broken = ''
+/** A path that refuses the caller. */
+let forbidden = ''
 
 beforeEach(() => {
   broken = ''
+  forbidden = ''
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_invented')
   localStorage.setItem(SESSION_EXPIRY_KEY, '2099-01-01T00:00:00Z')
   // A server that gives one entry per page, so the second is on the second page.
@@ -61,7 +64,10 @@ beforeEach(() => {
       const list = LISTS[path]
       let status = 200
       let body: unknown = {}
-      if (path === '/me') {
+      if (path === forbidden) {
+        status = 403
+        body = { error: { message: 'insufficient permissions' } }
+      } else if (path === '/me') {
         body = {
           id: 'admin',
           role: 'system_admin',
@@ -187,6 +193,19 @@ describe('model lists', () => {
     broken = ''
     await userEvent.click(await button('Retry'))
     expect(await screen.findByText('model-two')).toBeInTheDocument()
+  })
+})
+
+describe('a caller who may not read the models', () => {
+  it.each([
+    ['the organization allowlist', <ModelsAccessTab />],
+    ['the team allowlist', <TeamModelsTab />],
+  ])('%s says so and offers no retry', async (_, element) => {
+    forbidden = '/models'
+    show(element)
+    expect(await screen.findByText('Only system admins can read the list of models.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(screen.queryByText('No models configured.')).not.toBeInTheDocument()
   })
 })
 

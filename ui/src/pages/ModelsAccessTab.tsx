@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
-import { LoadError } from '../components/features/privacy/LoadError'
+import { ModelsLoadError } from '../components/features/ModelsLoadError'
 import { useMe } from '../hooks/useMe'
 import { useModels } from '../hooks/useModels'
 import { Badge } from '../components/ui/Badge'
@@ -47,7 +47,7 @@ export default function ModelsAccessTab() {
   const { data: me } = useMe()
   const orgId = me?.org_id ?? ''
 
-  const { data: models, isLoading: modelsLoading, isError: modelsFailed, refetch: refetchModels } = useModels()
+  const { data: models, isLoading: modelsLoading, isError: modelsFailed, error: modelsError, refetch: refetchModels } = useModels()
   const { data: access, isLoading: accessLoading } = useOrgModelAccess(orgId)
   const setAccess = useSetOrgModelAccess(orgId)
   const { toast } = useToast()
@@ -142,7 +142,7 @@ export default function ModelsAccessTab() {
               </div>
             ))
           : listFailed
-            ? <LoadError message="Failed to load the models." onRetry={() => void refetchModels()} />
+            ? <ModelsLoadError error={modelsError} onRetry={() => void refetchModels()} />
             : allModels.length === 0
             ? (
               <div className="py-12 text-center">

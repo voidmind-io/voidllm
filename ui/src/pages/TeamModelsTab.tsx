@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useParams } from 'react-router-dom'
-import { LoadError } from '../components/features/privacy/LoadError'
+import { ModelsLoadError } from '../components/features/ModelsLoadError'
 import { useMe } from '../hooks/useMe'
 import { isTeamAdminOf } from '../lib/roles'
 import { useModels } from '../hooks/useModels'
@@ -20,7 +20,7 @@ export default function TeamModelsTab() {
   const orgId = me?.org_id ?? ''
   const canEdit = isTeamAdminOf(me, teamId)
 
-  const { data: models, isLoading: modelsLoading, isError: modelsFailed, refetch: refetchModels } = useModels()
+  const { data: models, isLoading: modelsLoading, isError: modelsFailed, error: modelsError, refetch: refetchModels } = useModels()
   const { data: access, isLoading: accessLoading } = useTeamModelAccess(orgId, teamId)
   const setAccess = useSetTeamModelAccess(orgId, teamId)
   const { toast } = useToast()
@@ -144,7 +144,7 @@ export default function TeamModelsTab() {
               </div>
             ))
           : listFailed
-            ? <LoadError message="Failed to load the models." onRetry={() => void refetchModels()} />
+            ? <ModelsLoadError error={modelsError} onRetry={() => void refetchModels()} />
             : allModels.length === 0
             ? (
               <div className="py-12 flex flex-col items-center justify-center gap-3">
