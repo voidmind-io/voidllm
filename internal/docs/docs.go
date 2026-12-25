@@ -215,8 +215,8 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "302": {
-                        "description": "Found"
+                    "303": {
+                        "description": "See Other"
                     }
                 }
             }
@@ -340,7 +340,7 @@ const docTemplate = `{
         },
         "/invites/peek": {
             "get": {
-                "description": "Returns invite metadata (org name, role, expiry) for display in the registration UI. No authentication required.",
+                "description": "Returns invite metadata (org name, role, expiry) for display in the registration UI. No authentication required. Answers 410 when the invite is redeemed or expired, its organization is deleted, or the person who issued it is deleted or could no longer issue it.",
                 "produces": [
                     "application/json"
                 ],
@@ -387,7 +387,7 @@ const docTemplate = `{
         },
         "/invites/redeem": {
             "post": {
-                "description": "Creates a new user account and org membership from a valid invite token. No authentication required.",
+                "description": "Creates a new user account and org membership from a valid invite token. No authentication required. An invite is invalid once it is redeemed or expired, its organization is deleted, or the person who issued it is deleted or could no longer issue it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3165,7 +3165,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Soft-deletes an organization. Only system admins may call this endpoint.",
+                "description": "Soft-deletes an organization. Only system admins may call this endpoint. Refused with 409 while a system admin belongs to no other organization.",
                 "produces": [
                     "application/json"
                 ],
@@ -3200,6 +3200,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -3825,6 +3831,12 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -5173,7 +5185,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes a user from the organization by deleting their membership record. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
+                "description": "Removes a user from the organization by deleting their membership record. Answers 409, removing nothing, when it is the only organization of a system admin, or when concurrent changes of system admins keep interfering with the removal (send it again). Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
                 "produces": [
                     "application/json"
                 ],
@@ -9323,7 +9335,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin.",
+                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409). 409 is also the answer when concurrent changes of system admins keep interfering with the deletion; send it again.",
                 "produces": [
                     "application/json"
                 ],
@@ -9362,6 +9374,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -9376,7 +9394,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Updates user profile fields. Only system admins may change is_system_admin.",
+                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, the last system admin cannot be demoted and a user without an organization cannot be made system admin (409). 409 is also the answer when concurrent changes of system admins or memberships keep interfering with the request; send it again. Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -14022,7 +14040,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "system_admins": {
-                    "description": "SystemAdmins is the number of users flagged as system admin.",
+                    "description": "SystemAdmins is the number of system admins who can sign in: not deleted\nand member of an organization that is not deleted.",
                     "type": "integer"
                 },
                 "total": {

@@ -23,6 +23,10 @@ Check bootstrap credentials in the pod logs:
 kubectl logs deploy/voidllm | grep "BOOTSTRAP"
 ```
 
+## Upgrading
+
+Back up first, see [Backup](database.md#backup). If you come from a 0.0.x version, follow [Upgrading to 1.0](upgrading.md#helm-and-gitops).
+
 ## With PostgreSQL
 
 The Helm chart includes a Bitnami PostgreSQL subchart. When enabled, VoidLLM automatically switches from SQLite to PostgreSQL - no manual config needed.

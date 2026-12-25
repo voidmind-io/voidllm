@@ -107,6 +107,22 @@ func inviteToResponse(t *db.InviteToken) inviteResponse {
 	}
 }
 
+// mayInvite reports whether a caller with issuerRole, acting in the
+// organization of the invite, may invite with inviteRole. CreateInvite applies
+// it to the caller; preview and redemption apply it to the role the issuer has
+// at that moment.
+func mayInvite(issuerRole, inviteRole string) bool {
+	switch inviteRole {
+	case auth.RoleMember:
+		return auth.HasRole(issuerRole, auth.RoleOrgAdmin)
+	case auth.RoleOrgAdmin:
+		return auth.HasRole(issuerRole, auth.RoleSystemAdmin)
+	default:
+		// A stored role that cannot be invited with anymore.
+		return false
+	}
+}
+
 // CreateInvite handles POST /api/v1/orgs/:org_id/invites.
 // System admins and org admins may invite members. Only system admins may
 // invite with role org_admin. The plaintext token is returned exactly once.
@@ -122,6 +138,7 @@ func inviteToResponse(t *db.InviteToken) inviteResponse {
 // @Failure      400     {object}  swaggerErrorResponse
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
+// @Failure      404     {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/invites [post]
@@ -154,7 +171,7 @@ func (h *Handler) CreateInvite(c fiber.Ctx) error {
 	if req.Role != "member" && req.Role != "org_admin" {
 		return apierror.BadRequest(c, "role must be member or org_admin")
 	}
-	if req.Role == "org_admin" && !auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin) {
+	if !mayInvite(keyInfo.Role, req.Role) {
 		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "only system admins may invite org admins")
 	}
 
@@ -183,6 +200,9 @@ func (h *Handler) CreateInvite(c fiber.Ctx) error {
 		CreatedBy: keyInfo.UserID,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "organization not found")
+		}
 		h.Log.ErrorContext(ctx, "create invite: db insert", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to create invite")
 	}
@@ -300,7 +320,7 @@ const inviteInvalidMsg = "invite is no longer valid"
 // registration UI to display the invite details without exposing sensitive data.
 //
 // @Summary      Peek at an invite
-// @Description  Returns invite metadata (org name, role, expiry) for display in the registration UI. No authentication required.
+// @Description  Returns invite metadata (org name, role, expiry) for display in the registration UI. No authentication required. Answers 410 when the invite is redeemed or expired, its organization is deleted, or the person who issued it is deleted or could no longer issue it.
 // @Tags         invites
 // @Produce      json
 // @Param        token  query     string  true  "Invite token"
@@ -336,6 +356,14 @@ func (h *Handler) PeekInvite(c fiber.Ctx) error {
 		return apierror.Send(c, fiber.StatusGone, "gone", inviteInvalidMsg)
 	}
 
+	if err := h.DB.CheckInviteToken(ctx, invite.ID, mayInvite); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.Send(c, fiber.StatusGone, "gone", inviteInvalidMsg)
+		}
+		h.Log.ErrorContext(ctx, "peek invite: check invite", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to look up invite")
+	}
+
 	org, err := h.DB.GetOrg(ctx, invite.OrgID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -359,7 +387,7 @@ func (h *Handler) PeekInvite(c fiber.Ctx) error {
 // then marks the invite as redeemed.
 //
 // @Summary      Redeem an invite
-// @Description  Creates a new user account and org membership from a valid invite token. No authentication required.
+// @Description  Creates a new user account and org membership from a valid invite token. No authentication required. An invite is invalid once it is redeemed or expired, its organization is deleted, or the person who issued it is deleted or could no longer issue it.
 // @Tags         invites
 // @Accept       json
 // @Produce      json
@@ -383,6 +411,9 @@ func (h *Handler) RedeemInvite(c fiber.Ctx) error {
 	}
 	if len(req.Password) < 8 {
 		return apierror.BadRequest(c, "password must be at least 8 characters")
+	}
+	if len(req.Password) > 72 {
+		return apierror.BadRequest(c, "password must be at most 72 bytes")
 	}
 	if req.DisplayName == "" {
 		return apierror.BadRequest(c, "display_name is required")
@@ -416,45 +447,22 @@ func (h *Handler) RedeemInvite(c fiber.Ctx) error {
 	}
 	passwordHash := string(passwordHashBytes)
 
-	// Mark the token as redeemed before creating the user. This prevents a
-	// concurrent request from redeeming the same token simultaneously: the DB
-	// constraint (redeemed_at IS NULL) ensures only one request can win. If
-	// user or membership creation subsequently fails, the token is burned and
-	// the admin must re-invite — this is preferable to a race where two
-	// accounts are created for the same invite.
-	if err := h.DB.RedeemInviteToken(ctx, invite.ID); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			// Another concurrent request redeemed the token just ahead of us.
-			return apierror.BadRequest(c, inviteInvalidMsg)
-		}
-		h.Log.ErrorContext(ctx, "redeem invite: mark redeemed", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to redeem invite")
-	}
-
-	user, err := h.DB.CreateUser(ctx, db.CreateUserParams{
+	user, err := h.DB.RedeemInviteToken(ctx, invite.ID, mayInvite, db.CreateUserParams{
 		Email:        invite.Email,
 		DisplayName:  req.DisplayName,
 		PasswordHash: &passwordHash,
 		AuthProvider: "local",
 	})
 	if err != nil {
+		// The organization or the issuer no longer allows it, a concurrent
+		// request was faster, or the email cannot be used.
+		if errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrReservedValue) {
+			return apierror.BadRequest(c, inviteInvalidMsg)
+		}
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "email already registered")
 		}
-		if errors.Is(err, db.ErrReservedValue) {
-			return apierror.BadRequest(c, inviteInvalidMsg)
-		}
-		h.Log.ErrorContext(ctx, "redeem invite: create user", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to redeem invite")
-	}
-
-	_, err = h.DB.CreateOrgMembership(ctx, db.CreateOrgMembershipParams{
-		OrgID:  invite.OrgID,
-		UserID: user.ID,
-		Role:   invite.Role,
-	})
-	if err != nil {
-		h.Log.ErrorContext(ctx, "redeem invite: create org membership", slog.String("error", err.Error()))
+		h.Log.ErrorContext(ctx, "redeem invite", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to redeem invite")
 	}
 

@@ -118,6 +118,29 @@ func personalDescription(body []byte) string {
 	return string(out)
 }
 
+// orgLocalsKey is the fiber Locals key under which a handler records the
+// organization the request changed (see SetOrg).
+const orgLocalsKey = "audit_org"
+
+// SetOrg tells the audit middleware which organization the current request
+// changed. A handler calls it when the route has no org_id parameter and the
+// resource belongs to an organization. An empty orgID means none.
+func SetOrg(c fiber.Ctx, orgID string) {
+	c.Locals(orgLocalsKey, orgID)
+}
+
+// changedOrg returns the organization the request changed, as set by SetOrg or
+// else by the org_id of the route. It is empty for changes that belong to no
+// organization, such as accounts, licenses and global settings, which only
+// system admins can read. It is never taken from the caller's key: the caller
+// may act in another organization.
+func changedOrg(c fiber.Ctx) string {
+	if orgID, ok := c.Locals(orgLocalsKey).(string); ok {
+		return orgID
+	}
+	return c.Params("org_id")
+}
+
 // Actor returns how an audit event identifies the caller behind keyInfo: the
 // service account or user the key belongs to, or else the key itself. All
 // results are empty for a nil keyInfo.
@@ -168,10 +191,6 @@ func Middleware(logger *Logger) fiber.Handler {
 		keyInfo := auth.KeyInfoFromCtx(c)
 
 		actorID, actorType, actorKeyID := Actor(keyInfo)
-		var orgID string
-		if keyInfo != nil {
-			orgID = keyInfo.OrgID
-		}
 
 		// The body of a PII policy write holds the term lists, so it is never
 		// read for the description: piiPolicyEvent supplies it below. A license
@@ -189,7 +208,7 @@ func Middleware(logger *Logger) fiber.Handler {
 
 		event := Event{
 			Timestamp:    time.Now().UTC(),
-			OrgID:        orgID,
+			OrgID:        changedOrg(c),
 			ActorID:      actorID,
 			ActorType:    actorType,
 			ActorKeyID:   actorKeyID,
@@ -393,7 +412,8 @@ func buildDescriptionFor(resourceType string, body []byte) string {
 
 // buildDescription creates a compact JSON representation of the request body
 // fields that were sent. This shows exactly what the caller changed without
-// requiring a pre-change DB read. Fields with zero values are omitted.
+// requiring a pre-change DB read. Null and empty string fields are omitted;
+// false and 0 are recorded, since "switched off" and "unlimited" are changes.
 // URL fields (see isURLField) are reduced to scheme, host and port.
 // Sensitive field values (see sensitiveFields) are replaced with "[REDACTED]"
 // rather than being dropped — the audit trail records that the field was
@@ -429,7 +449,7 @@ func describeBody(body []byte, extra map[string]struct{}) string {
 	return string(out)
 }
 
-// redactMap processes a JSON object map: it drops zero-value fields for
+// redactMap processes a JSON object map: it drops null and empty string fields for
 // non-sensitive keys, replaces sensitive key values with redactedValue, and
 // recurses into nested objects and arrays of objects.
 //
@@ -447,8 +467,7 @@ func redactMap(m map[string]any, extra map[string]struct{}) map[string]any {
 			out[k] = jsonx.RawMessage(redactedValue)
 			continue
 		}
-		// Drop zero/empty values for non-sensitive fields (existing behaviour).
-		if isZeroValue(v) {
+		if isEmptyValue(v) {
 			continue
 		}
 		if isURLField(name) {
@@ -482,20 +501,10 @@ func redactValue(v any, extra map[string]struct{}) (any, bool) {
 	return v, true
 }
 
-// isZeroValue reports whether v represents a JSON zero/empty value that should
-// be omitted from the audit description. It mirrors the original string-based
-// checks: null, empty string, numeric zero, and boolean false.
-func isZeroValue(v any) bool {
-	if v == nil {
-		return true
-	}
-	switch val := v.(type) {
-	case string:
-		return val == ""
-	case float64:
-		return val == 0
-	case bool:
-		return !val
-	}
-	return false
+// isEmptyValue reports whether v is null or the empty string, which the audit
+// description omits.
+//
+// any is the natural type produced by jsonx.Unmarshal for JSON values.
+func isEmptyValue(v any) bool {
+	return v == nil || v == ""
 }

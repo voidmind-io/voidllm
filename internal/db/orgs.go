@@ -335,6 +335,7 @@ func (d *DB) UpdateOrg(ctx context.Context, id string, params UpdateOrgParams) (
 // were before the delete.
 // It returns ErrNotFound if the organization does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
+// It returns ErrSoleOrgOfSystemAdmin when a system admin belongs to no other organization.
 func (d *DB) DeleteOrg(ctx context.Context, id string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
 	query := "UPDATE organizations SET slug = slug || ':deleted:' || id, " +
@@ -353,6 +354,14 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) ([]MCPServer, error) {
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		// Two deletions of the two organizations of one admin take turns on
+		// the locks of the system admins.
+		if _, err := d.lockSystemAdmins(ctx, q); err != nil {
+			return err
+		}
+		if err := d.guardSystemAdminOrgs(ctx, q, id, ""); err != nil {
+			return err
 		}
 		servers, err = d.deleteOrgMCPServers(ctx, q, id)
 		if err != nil {

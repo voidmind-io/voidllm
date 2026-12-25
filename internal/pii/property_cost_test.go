@@ -7,6 +7,7 @@ package pii_test
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -57,27 +58,37 @@ func costEngine(t *testing.T) *pii.Engine {
 	return pii.NewEngine([]byte("cost-test-secret-32-bytes-000000"), []pii.Detector{rules, names})
 }
 
-// fastest returns the shortest of a few runs, which leaves out most of the
-// noise of a busy machine.
-func fastest(run func()) time.Duration {
-	best := time.Duration(1 << 62)
-	for range 3 {
-		start := time.Now()
-		run()
-		best = min(best, time.Since(start))
-		if best > 200*time.Millisecond {
-			break
-		}
-	}
-	return best
+// costRuns is how often the large size is measured at most.
+const costRuns = 3
+
+// measureCost returns the CPU time of one run. CPU time covers the whole
+// process, so the cost tests must not run in parallel with other tests. The
+// collection before the run keeps earlier garbage out of the measurement.
+func measureCost(t *testing.T, run func()) time.Duration {
+	t.Helper()
+	runtime.GC()
+	start := cpuTime(t)
+	run()
+	return cpuTime(t) - start
 }
 
 // checkLinear fails when the large run costs far more than four times the small
-// one. Runs too short to measure are not judged.
-func checkLinear(t *testing.T, small, large time.Duration) {
+// one. The shortest run of each size counts, which leaves out most of the noise.
+// The small size runs twice. The large one is repeated only while it would fail
+// the test, so no single run of it can do that. Runs too short to measure are
+// not judged.
+func checkLinear(t *testing.T, smallRun, largeRun func()) {
 	t.Helper()
+	small := min(measureCost(t, smallRun), measureCost(t, smallRun))
+	tooCostly := func(large time.Duration) bool {
+		return large > 40*time.Millisecond && large > 10*max(small, time.Millisecond)
+	}
+	large := measureCost(t, largeRun)
+	for i := 1; i < costRuns && tooCostly(large); i++ {
+		large = min(large, measureCost(t, largeRun))
+	}
 	t.Logf("quarter size %v, full size %v, ratio %.1f", small, large, float64(large)/float64(small))
-	if large > 40*time.Millisecond && large > 10*max(small, time.Millisecond) {
+	if tooCostly(large) {
 		t.Errorf("full size takes %v, a quarter %v: the cost does not grow linearly", large, small)
 	}
 }
@@ -89,17 +100,17 @@ func scanGrowth(t *testing.T, first, last int) {
 	engine := costEngine(t)
 	for _, shape := range costShapes[first:last] {
 		t.Run(shape.name, func(t *testing.T) {
-			measure := func(size int) time.Duration {
+			measure := func(size int) func() {
 				body, err := json.Marshal(object{"model": "m", "messages": []any{object{"role": "user", "content": shape.text(size)}}})
 				if err != nil {
 					t.Fatal(err)
 				}
-				return fastest(func() {
+				return func() {
 					// A refusal is a result too; only its cost counts here.
 					if _, err := engine.NewFilter("o").AnonymizeJSON(body); err != nil {
 						t.Logf("refused: %v", err)
 					}
-				})
+				}
 			}
 			checkLinear(t, measure(costLarge/4), measure(costLarge))
 		})
@@ -124,7 +135,7 @@ func restoreGrowth(t *testing.T, first, last int) {
 	f := newRestoreFixture(t)
 	for _, c := range streamCases()[first:last] {
 		t.Run(c.name, func(t *testing.T) {
-			measure := func(fragments int) time.Duration {
+			measure := func(fragments int) func() {
 				frags := make([]string, fragments)
 				for i := range frags {
 					frags[i] = " x " + f.pseudo[i%len(f.pseudo)][:17]
@@ -137,7 +148,7 @@ func restoreGrowth(t *testing.T, first, last int) {
 					frags[len(frags)-1] += `"}`
 				}
 				events := c.events(t, frags)
-				return fastest(func() {
+				return func() {
 					r := c.new(f.filter)
 					for _, e := range events {
 						for _, line := range [][]byte{[]byte("data: " + e), {}} {
@@ -150,7 +161,7 @@ func restoreGrowth(t *testing.T, first, last int) {
 							}
 						}
 					}
-				})
+				}
 			}
 			checkLinear(t, measure(costFragments/4), measure(costFragments))
 		})

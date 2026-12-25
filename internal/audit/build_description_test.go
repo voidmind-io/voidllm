@@ -128,15 +128,16 @@ func TestBuildDescription(t *testing.T) {
 			},
 		},
 		// ------------------------------------------------------------------
-		// Drop behaviour: zero/empty/null/false values for non-sensitive fields
+		// Drop behaviour: null and empty string only
 		// ------------------------------------------------------------------
 		{
-			name: "zero-value non-sensitive fields are dropped",
-			body: `{"name":"","count":0,"flag":false,"x":null,"kept":"value"}`,
+			name: "null and empty string are dropped, false and 0 are recorded",
+			body: `{"name":"","count":0,"flag":false,"x":null,"kept":"value","nested":{"limit":0}}`,
 			checks: []func(t *testing.T, got string){
 				notContainsStr(`"name"`),
-				notContainsStr(`"count"`),
-				notContainsStr(`"flag"`),
+				containsStr(`"count":0`),
+				containsStr(`"flag":false`),
+				containsStr(`"nested":{"limit":0}`),
 				notContainsStr(`"x"`),
 				containsStr(`"kept":"value"`),
 			},
@@ -185,16 +186,16 @@ func TestBuildDescription(t *testing.T) {
 			},
 		},
 		// ------------------------------------------------------------------
-		// Body that is all-zero after dropping: returns empty string
+		// Body that holds nothing after dropping: returns empty string
 		// ------------------------------------------------------------------
 		{
-			name: "body with only zero-value fields returns empty string",
-			body: `{"name":"","count":0,"active":false,"data":null}`,
+			name: "body with only null and empty string fields returns empty string",
+			body: `{"name":"","data":null}`,
 			checks: []func(t *testing.T, got string){
 				func(t *testing.T, got string) {
 					t.Helper()
 					if got != "" {
-						t.Errorf("buildDescription(all-zero) = %q, want empty string", got)
+						t.Errorf("buildDescription(all-empty) = %q, want empty string", got)
 					}
 				},
 			},
