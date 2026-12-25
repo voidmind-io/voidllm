@@ -80,8 +80,8 @@ func TestLogger_StoredCreatedAtEqualsEventTime(t *testing.T) {
 // TestLogger_BudgetCounterSeed_CountsTodayEventAfterRestart reproduces the
 // #226 "daily token budget resets on restart" regression end-to-end: an event
 // is logged and flushed to a real database with an explicit CreatedAt set to
-// today (a date chosen relative to the actual time.Now() so the test is not
-// sensitive to when it happens to run, including near a calendar boundary),
+// the
+// counter's fixed day (so the test does not depend on when it happens to run),
 // then a brand new budget counter — standing in for a freshly restarted
 // process — is seeded from that same database. The daily counter must
 // already reflect the persisted event's tokens.
@@ -92,8 +92,7 @@ func TestLogger_BudgetCounterSeed_CountsTodayEventAfterRestart(t *testing.T) {
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
-	now := time.Now().UTC()
-	todayEarly := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 5, 0, time.UTC)
+	todayEarly := time.Date(budgetTestNow.Year(), budgetTestNow.Month(), budgetTestNow.Day(), 0, 0, 5, 0, time.UTC)
 
 	ev := makeEvent()
 	ev.KeyID = "seed-restart-key"
@@ -106,7 +105,7 @@ func TestLogger_BudgetCounterSeed_CountsTodayEventAfterRestart(t *testing.T) {
 
 	// Simulate a process restart: a brand new budget counter with no in-memory
 	// state, seeded fresh from the database Logger just wrote to.
-	restarted := ratelimit.NewMemoryBudgetCounter()
+	restarted := newFixedBudgetCounter()
 	if err := restarted.Seed(context.Background(), dbUsageSeeder{d}); err != nil {
 		t.Fatalf("Seed() error = %v, want nil", err)
 	}

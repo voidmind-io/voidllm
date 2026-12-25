@@ -30,7 +30,6 @@ func TestBudgetLineage_EndToEndThroughRotateEndpoint(t *testing.T) {
 	up := jsonUpstream(t, http.StatusOK, ceChatJSON(10, 10))
 	env := newNHEnv(t, nhOpts{
 		budgetCounter: true,
-		budgetClock:   ceClock,
 		models:        []config.ModelConfig{oaiModel("gpt", "openai", up.srv.URL)},
 	})
 

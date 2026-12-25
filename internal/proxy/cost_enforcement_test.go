@@ -34,8 +34,8 @@ const (
 	ceStreamCost = money.Micros(25)
 )
 
-// ceNow is the instant the budget counter of every cost enforcement test
-// reads as the current time: mid-day and mid-month, so no test can straddle a
+// ceNow is the instant the limit counters of every newNHEnv environment
+// read as the current time: mid-day and mid-month, so no test can straddle a
 // UTC midnight or month boundary. It is 12h before the next UTC midnight and
 // 15.5 days before the 1st of the next month.
 var ceNow = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
@@ -154,7 +154,6 @@ func newCEEnv(t *testing.T, ep ceEndpoint, stream bool, lic *license.Holder, mut
 	priced.Pricing = cePricing
 	env := newNHEnv(t, nhOpts{
 		budgetCounter: true,
-		budgetClock:   ceClock,
 		models:        []config.ModelConfig{priced, oaiModel(ceUnpriced, ep.provider, up.srv.URL)},
 		mutateKey: func(k *auth.KeyInfo) {
 			k.UserID = ceUserID
@@ -536,7 +535,6 @@ func TestCostEnforcement_CountTokens(t *testing.T) {
 	priced.Pricing = cePricing
 	env := newNHEnv(t, nhOpts{
 		budgetCounter: true,
-		budgetClock:   ceClock,
 		models:        []config.ModelConfig{priced},
 		mutateKey: func(k *auth.KeyInfo) {
 			k.UserID, k.TeamID = ceUserID, ceTeamID

@@ -16,7 +16,6 @@ func blEnv(t *testing.T) *nhEnv {
 	up := jsonUpstream(t, http.StatusOK, ceChatJSON(10, 10))
 	return newNHEnv(t, nhOpts{
 		budgetCounter: true,
-		budgetClock:   ceClock,
 		rateLimiter:   true,
 		models:        []config.ModelConfig{oaiModel("gpt", "openai", up.srv.URL)},
 		mutateKey:     func(k *auth.KeyInfo) { k.DailyTokenLimit = 20 },
@@ -114,7 +113,6 @@ func TestBudgetLineage_RequestRateLimitStaysPerKey(t *testing.T) {
 	up := jsonUpstream(t, http.StatusOK, ceChatJSON(1, 1))
 	env := newNHEnv(t, nhOpts{
 		budgetCounter: true,
-		budgetClock:   ceClock,
 		rateLimiter:   true,
 		models:        []config.ModelConfig{oaiModel("gpt", "openai", up.srv.URL)},
 		mutateKey:     func(k *auth.KeyInfo) { k.RequestsPerMinute = 1 },

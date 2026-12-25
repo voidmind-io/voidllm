@@ -73,9 +73,7 @@ type nhOpts struct {
 	fallbackDepth int
 	rateLimiter   bool
 	budgetCounter bool
-	// budgetClock, when set, is the clock of the budget counter.
-	budgetClock func() time.Time
-	access      func(keyID string) *proxy.ModelAccessCache
+	access        func(keyID string) *proxy.ModelAccessCache
 }
 
 type nhEnv struct {
@@ -109,11 +107,7 @@ func newNHEnv(t *testing.T, o nhOpts) *nhEnv {
 	// counting disabled) when no counter is wanted.
 	var tc ratelimit.BudgetCounter
 	if o.budgetCounter {
-		if o.budgetClock != nil {
-			tc = ratelimit.NewMemoryBudgetCounterWithClock(o.budgetClock)
-		} else {
-			tc = ratelimit.NewMemoryBudgetCounter()
-		}
+		tc = ratelimit.NewMemoryBudgetCounterWithClock(ceClock)
 	}
 	ul := usage.NewLogger(d, config.UsageConfig{BufferSize: 64, FlushInterval: 20 * time.Millisecond}, log, tc)
 	ul.Start()
@@ -127,7 +121,7 @@ func newNHEnv(t *testing.T, o nhOpts) *nhEnv {
 	h.BudgetCounter = tc
 	h.FallbackMaxDepth = o.fallbackDepth
 	if o.rateLimiter {
-		h.RateLimiter = ratelimit.NewRateLimiter()
+		h.RateLimiter = ratelimit.NewRateLimiterWithClock(ceClock)
 	}
 	var cbr *circuitbreaker.Registry
 	if o.breaker != nil {

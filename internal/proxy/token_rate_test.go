@@ -24,7 +24,7 @@ import (
 func tpmApp(t *testing.T, info auth.KeyInfo) (*ProxyHandler, *ratelimit.RateLimiter, string, func(path string) *http.Response) {
 	t.Helper()
 	app, h, key := limitApp(t, info)
-	rl := ratelimit.NewRateLimiter()
+	rl := ratelimit.NewRateLimiterWithClock(limitTestClock)
 	h.TokenRate = rl
 	return h, rl, key, func(path string) *http.Response { return postLimited(t, app, path, key) }
 }
@@ -49,7 +49,7 @@ func TestTokenRateRejection_Shape(t *testing.T) {
 			if err != nil || secs < 1 || secs > 60 {
 				t.Errorf("Retry-After = %q, want 1..60", resp.Header.Get("Retry-After"))
 			}
-			now := time.Now().UTC()
+			now := limitTestNow
 			if want := int(now.Truncate(time.Minute).Add(time.Minute).Sub(now).Seconds()); secs < want-2 || secs > want+2 {
 				t.Errorf("Retry-After = %d, want about %d (time to the minute boundary)", secs, want)
 			}

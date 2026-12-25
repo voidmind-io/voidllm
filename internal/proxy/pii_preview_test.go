@@ -449,7 +449,7 @@ func TestPIIPreview_FallbackAccessDeniedEndsChain(t *testing.T) {
 func TestPIIPreview_OwnLimiterNotRequestCounters(t *testing.T) {
 	upstream, _, _ := captureUpstream(t, http.StatusOK, `{"choices":[]}`, map[string]string{"Content-Type": "application/json"})
 	h := piiHandler(t, piiRegistryExternal(t, upstream.URL))
-	h.RateLimiter = ratelimit.NewRateLimiter()
+	h.RateLimiter = ratelimit.NewRateLimiterWithClock(limitTestClock)
 	env := newPreviewEnvFor(t, h, auth.KeyInfo{ID: "key-1", OrgID: "org-1", Role: "member", RequestsPerMinute: 1})
 
 	for range 3 {

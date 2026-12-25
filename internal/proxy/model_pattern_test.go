@@ -452,7 +452,6 @@ func TestPattern_UnpricedModelFailsClosedWithCostLimit(t *testing.T) {
 			m.Pricing = tt.price
 			env := newNHEnv(t, nhOpts{
 				budgetCounter: true,
-				budgetClock:   ceClock,
 				models:        []config.ModelConfig{m},
 				mutateKey: func(k *auth.KeyInfo) {
 					if tt.limit {
