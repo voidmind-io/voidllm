@@ -57,12 +57,13 @@ func TestChecker_PrunesRemovedTargets(t *testing.T) {
 	}
 	reg.ReplaceAll(reg.Version(), []proxy.Model{
 		single("prune-kept"), single("prune-gone"), single("prune-split"),
-		balanced("prune-multi", "one", "two"),
+		balanced("prune-multi", "one", "two", ""),
 	})
 	checker := health.NewChecker(reg, cfg(true, false, false), newLogger())
 	checker.RunHealthPassForTest()
 
-	all := []string{"prune-kept", "prune-gone", "prune-split", "prune-multi/one", "prune-multi/two"}
+	// A deployment can have an empty name.
+	all := []string{"prune-kept", "prune-gone", "prune-split", "prune-multi/one", "prune-multi/two", "prune-multi/"}
 	for _, key := range all {
 		if _, ok := checker.GetHealth(key); !ok || !hasHealthSeries(t, key) {
 			t.Fatalf("%s was not probed", key)
@@ -70,12 +71,12 @@ func TestChecker_PrunesRemovedTargets(t *testing.T) {
 	}
 
 	reg.ReplaceAll(reg.Version(), []proxy.Model{
-		single("prune-kept"), balanced("prune-split", "a"), balanced("prune-multi", "one"),
+		single("prune-kept"), balanced("prune-split", "a"), balanced("prune-multi", "one", ""),
 	})
 	checker.RunHealthPassForTest()
 
 	want := map[string]bool{
-		"prune-kept": true, "prune-multi/one": true, "prune-split/a": true,
+		"prune-kept": true, "prune-multi/one": true, "prune-multi/": true, "prune-split/a": true,
 		"prune-gone": false, "prune-split": false, "prune-multi/two": false,
 	}
 	for key, present := range want {

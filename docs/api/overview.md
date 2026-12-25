@@ -225,7 +225,7 @@ This applies to `PATCH` on a model and on a deployment. The address is the whole
 - a default port 80 or 443 written out or left away, or leading zeros of a port,
 - a user name and password in the URL.
 
-Everything else is a change, also the letter case of the path: `%2F` is not the same as `/`, `%41` is not the same as `A`, and `..` or double slashes are not resolved. A change of the Azure deployment name or API version, or of the Vertex project or location, keeps the key. `azure_deployment`, `gcp_project` and `gcp_location` must not contain `/`, `\`, `?`, `#`, `%` or `..`; a create, update or connection test that sends such a value is rejected with `400`. Values already stored or set in `voidllm.yaml` are not checked.
+Everything else is a change, also the letter case of the path: `%2F` is not the same as `/`, `%41` is not the same as `A`, and `..` or double slashes are not resolved. A change of the Azure deployment name or API version, or of the Vertex project or location, keeps the key. `azure_deployment`, `gcp_project` and `gcp_location` must not contain `/`, `\`, `?`, `#`, `%`, `..` or control characters, and must not be `.`; a create, update or connection test that sends such a value is rejected with `400`. Values already stored or set in `voidllm.yaml` are not checked.
 
 If the provider or address changes on an entry with a stored key and the request has no `api_key` field, it is rejected with `400 api_key_required` and nothing is changed. Send the new key as `api_key`, or send `"api_key": ""` to remove the stored one. The rule also applies to the model's own key while the model is load balanced. A `409` means another request changed the address in the meantime; reload and retry.
 

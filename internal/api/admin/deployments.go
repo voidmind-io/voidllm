@@ -175,7 +175,7 @@ func validateDeploymentBaseURL(baseURL, providerName string) string {
 // createDeployment handles POST /api/v1/models/:model_id/deployments.
 //
 // @Summary      Create a deployment
-// @Description  Creates a new upstream deployment for the specified model. The API key is encrypted at rest. Requires system admin. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % or .. (400).
+// @Description  Creates a new upstream deployment for the specified model. The API key is encrypted at rest. Requires system admin. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400).
 // @Tags         deployments
 // @Accept       json
 // @Produce      json
@@ -354,7 +354,7 @@ func (h *Handler) listDeployments(c fiber.Ctx) error {
 // is encrypted using the stable deployment ID as AAD.
 //
 // @Summary      Update a deployment
-// @Description  Partially updates a deployment and publishes a registry reload. Requires system admin. The API key has to be entered again when the provider or the address changes: a change of provider, scheme, host, port or path of base_url, including its query (for Bedrock without base_url also of region), on a deployment with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % or .. (400). 409 is returned when the destination was changed concurrently.
+// @Description  Partially updates a deployment and publishes a registry reload. Requires system admin. The API key has to be entered again when the provider or the address changes: a change of provider, scheme, host, port or path of base_url, including its query or fragment (for Bedrock without base_url also of region), on a deployment with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). 409 is returned when the destination was changed concurrently.
 // @Tags         deployments
 // @Accept       json
 // @Produce      json

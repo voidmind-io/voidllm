@@ -99,29 +99,42 @@ func TestProbeHealth_Success(t *testing.T) {
 // TestProbeHealth_AnyHTTPResponseIsHealthy verifies that any HTTP response —
 // including 500 — is treated as healthy by the health probe, because receiving
 // a response means the server is reachable. Only connection errors are unhealthy.
+// The probe needs no credential for that and sends none.
 func TestProbeHealth_AnyHTTPResponseIsHealthy(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
+	for _, providerName := range []string{"openai", "anthropic", "azure", "gemini", "vertex"} {
+		t.Run(providerName, func(t *testing.T) {
+			t.Parallel()
 
-	reg := newRegistry(t, srv.URL)
-	c := health.NewChecker(reg, cfg(true, false, false), newLogger())
-	stop := c.Start()
-	t.Cleanup(stop)
+			var credentials atomic.Value
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				credentials.Store(r.Header.Get("Authorization") + r.Header.Get("x-api-key") +
+					r.Header.Get("api-key") + r.Header.Get("x-goog-api-key") + r.URL.RawQuery)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
 
-	mh, ok := c.GetHealth("test-model")
-	if !ok {
-		t.Fatal("GetHealth returned false; probe did not run")
-	}
-	// A 500 response still means the server is reachable — health probe passes.
-	if mh.HealthOK == nil || !*mh.HealthOK {
-		t.Errorf("HealthOK = %v, want true (any HTTP response = reachable)", mh.HealthOK)
-	}
-	if mh.Status != "healthy" {
-		t.Errorf("Status = %q, want %q", mh.Status, "healthy")
+			reg := newRegistryWithConfig(t, config.ModelConfig{Provider: providerName, BaseURL: srv.URL, APIKey: "secret"})
+			c := health.NewChecker(reg, cfg(true, false, false), newLogger())
+			stop := c.Start()
+			t.Cleanup(stop)
+
+			mh, ok := c.GetHealth("test-model")
+			if !ok {
+				t.Fatal("GetHealth returned false; probe did not run")
+			}
+			// A 500 response still means the server is reachable — health probe passes.
+			if mh.HealthOK == nil || !*mh.HealthOK {
+				t.Errorf("HealthOK = %v, want true (any HTTP response = reachable)", mh.HealthOK)
+			}
+			if mh.Status != "healthy" {
+				t.Errorf("Status = %q, want %q", mh.Status, "healthy")
+			}
+			if got := credentials.Load(); got != "" {
+				t.Errorf("probe sent %q, want no credential", got)
+			}
+		})
 	}
 }
 

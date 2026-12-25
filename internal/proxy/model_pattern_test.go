@@ -310,6 +310,7 @@ func TestModelAccessCache_CheckMatrix(t *testing.T) {
 		{"team list restricts exact entry", "team", "k-entry", "gpt-4o", "gpt-4o", false},
 		{"no team skips team level", "", "k-entry", "gpt-4o", "gpt-4o", true},
 		{"pattern in list covers exact entry it matches", "team", "k-pattern", "claude-3", "claude-3", true},
+		{"pattern in list covers exact entry with a dot segment", "team", "k-pattern", "claude-/../x", "claude-/../x", true},
 		{"unknown key unconfigured", "team", "other", "claude-1", "claude-*", true},
 		{"org list denies other models", "", "other", "llama-3", "llama-*", false},
 	}

@@ -185,7 +185,8 @@ and a model removed from the file stays until it is deleted through the Admin AP
 
 Changes made through the Admin API reach other instances through Redis at once. Every instance
 also reads the model list again every `cache.model_ttl` (default 60s), so a deleted, renamed or
-deactivated model disappears everywhere at the latest after that time.
+deactivated model disappears everywhere, usually within that time. A reload that fails is tried
+again at the next one.
 
 ### API keys of YAML models
 
@@ -272,8 +273,8 @@ name that matches only itself.
   concrete id that a pattern serves.
 - **Untyped model lists.** For `openai`, `anthropic`, `vllm`, `ollama` and `custom` the provider list carries no model type, so ids missing from the price catalog are classified by name: a chat entry drops ids with a token such as `tts`, `transcribe`, `audio`, `realtime`, `image`, `whisper`, `embedding`, `moderation` or `translate`, and an embedding entry keeps only embedding ids.
 - **Requested ids.** A pattern is only applied to ids of 1 to 128 characters from
-  `A-Z a-z 0-9 . _ : / @ -`. Any other id gets `404 model_not_found`, and so does asking for
-  the pattern name itself.
+  `A-Z a-z 0-9 . _ : / @ -` in which no part between slashes is `.` or `..`. Any other id gets
+  `404 model_not_found`, and so does asking for the pattern name itself.
 - **Providers.** `openai`, `anthropic`, `gemini`, `vertex`, `vllm`, `ollama` and `custom`.
   `bedrock` and `azure` are rejected (their upstream id comes from `bedrock_model_id` or
   `azure_deployment`), also on a deployment of a pattern entry. All deployments of a

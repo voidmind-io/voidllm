@@ -387,11 +387,12 @@ func (c *Checker) registered(t probeTarget) bool {
 	if !ok {
 		return false
 	}
-	if t.deploymentName == "" {
-		return len(m.Deployments) == 0
+	// Keys are compared because a deployment name can be empty.
+	if len(m.Deployments) == 0 {
+		return t.key == m.Name
 	}
 	return slices.ContainsFunc(m.Deployments, func(d proxy.Deployment) bool {
-		return d.Name == t.deploymentName
+		return t.key == deploymentKey(m.Name, d.Name)
 	})
 }
 
@@ -646,15 +647,14 @@ func serverRoot(baseURL string) string {
 // probeHealth performs a GET to the target's server root. Any HTTP response —
 // even 4xx or 5xx — is treated as success because receiving a response means
 // the server is reachable. Only connection-level errors (refused, timeout,
-// DNS failure) indicate an unhealthy host.
+// DNS failure) indicate an unhealthy host. The request carries no credential:
+// the server root is not the address the provider key was entered for.
 func probeHealth(ctx context.Context, client *http.Client, t probeTarget) (int64, error) {
 	rawURL := serverRoot(t.baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return 0, err
 	}
-
-	setAuthHeaders(req, t)
 
 	start := time.Now()
 	resp, err := client.Do(req)
@@ -745,27 +745,6 @@ func doProbeRequest(client *http.Client, req *http.Request) (int64, error) {
 		return 0, fmt.Errorf("http %d", resp.StatusCode)
 	}
 	return latencyMs, nil
-}
-
-// setAuthHeaders adds the appropriate authentication headers to req based on
-// the target's provider. It is used only by probeHealth: probeModels and
-// probeFunctional build their requests via BuildProbeRequest, which sets
-// provider-correct headers through the same proxy.Adapter.SetHeaders logic
-// the real proxy hot path uses. probeHealth intentionally stays independent
-// of BuildProbeRequest because it hits the bare server root, not a
-// provider-shaped endpoint, and treats any HTTP response as success — the
-// exact header scheme used barely matters for that check, but Anthropic's
-// x-api-key scheme is still applied for parity with a normal request.
-func setAuthHeaders(req *http.Request, t probeTarget) {
-	if t.apiKey == "" || t.asProbeTarget().IsBedrockIAM() {
-		return
-	}
-	if t.provider == "anthropic" {
-		req.Header.Set("x-api-key", t.apiKey)
-		req.Header.Set("anthropic-version", "2023-06-01")
-	} else {
-		req.Header.Set("Authorization", "Bearer "+t.apiKey)
-	}
 }
 
 // deriveLastError picks the single error message to expose as LastError for

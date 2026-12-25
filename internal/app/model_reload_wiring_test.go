@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -69,13 +70,9 @@ func TestModelReloadChild(t *testing.T) {
 
 	dir := t.TempDir()
 	yaml := `
-server:
-  proxy:
-    port: 0
 settings:
   license: "` + licenseKey + `"
   update_check: false
-  admin_key: ` + strings.Repeat("a", 32) + `
   encryption_key: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
 cache:
   model_ttl: 20ms
@@ -90,6 +87,15 @@ database:
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
+	// Port 0 in the file means the default port, so a free one is picked here.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	cfg.Server.Proxy.Port = free.Addr().(*net.TCPAddr).Port
+	if err := free.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 	start := func() *Application {
 		a, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), false)
 		if err != nil {
@@ -103,13 +109,16 @@ database:
 	prometheus.DefaultRegisterer = prometheus.NewRegistry()
 	second := start()
 
-	// reloads counts the finished periodic reloads of the second instance.
+	// reloads counts the successful periodic reloads of the second instance.
 	var reloads atomic.Int64
 	if scenario == "periodic" {
 		load := second.adminHandler.ReloadModels
 		second.adminHandler.ReloadModels = func(ctx context.Context) error {
-			defer reloads.Add(1)
-			return load(ctx)
+			err := load(ctx)
+			if err == nil {
+				reloads.Add(1)
+			}
+			return err
 		}
 		if err := second.Start(); err != nil {
 			t.Fatalf("Start: %v", err)
@@ -154,7 +163,7 @@ database:
 			waitFor(t, what, done)
 			return
 		}
-		// Of two reloads finishing from now on, the second one started after
+		// Of two reloads succeeding from now on, the second one started after
 		// the change.
 		seen := reloads.Load()
 		waitFor(t, "two periodic reloads", func() bool { return reloads.Load() >= seen+2 })

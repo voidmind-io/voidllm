@@ -159,6 +159,12 @@ func TestUpstreamPathFields_RejectPathCharacters(t *testing.T) {
 		{"azure_deployment", "a#b"},
 		{"azure_deployment", "a%2Fb"},
 		{"azure_deployment", ".."},
+		{"azure_deployment", "."},
+		{"gcp_project", "."},
+		{"gcp_location", "."},
+		{"azure_deployment", "a\x00b"},
+		{"gcp_project", "a\nb"},
+		{"gcp_location", "a\x7fb"},
 		{"gcp_project", "a/b"},
 		{"gcp_location", "a/b"},
 	}

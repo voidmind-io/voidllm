@@ -92,13 +92,13 @@ func Prefix(pattern string) string {
 // Match reports whether the pattern entry name matches id. It is false when
 // pattern is not a pattern name or id is not a valid model id.
 func Match(pattern, id string) bool {
-	return ValidID(id) && grants(pattern, id)
+	return ValidID(id) && Grants(pattern, id)
 }
 
-// grants reports whether an allowlist entry pattern grants name. Unlike Match
-// it accepts "." and ".." segments, because name can be the exact name of a
-// configured entry; a requested id is checked where it is resolved.
-func grants(pattern, name string) bool {
+// Grants reports whether the pattern entry of an allowlist grants name. Unlike
+// Match it accepts "." and ".." segments, because name can be the exact name of
+// a configured entry; a requested id is checked where it is resolved.
+func Grants(pattern, name string) bool {
 	return IsPattern(pattern) && hasIDShape(name) && strings.HasPrefix(name, Prefix(pattern))
 }
 
@@ -153,7 +153,7 @@ func Covered(allowlist []string, name string, isPattern func(string) bool) bool 
 			}
 			continue
 		}
-		if grants(entry, name) {
+		if Grants(entry, name) {
 			return true
 		}
 	}

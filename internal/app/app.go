@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"sync"
 	"syscall"
 	"time"
 
@@ -452,11 +451,16 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// loadModelsIntoRegistry makes the active models of the DB the content of
 	// the registry. It is called at startup, after admin changes, on a
 	// ChannelModels invalidation received via Redis pub/sub and periodically
-	// (see Start). The mutex keeps two loads from finishing in the wrong order.
-	var modelLoadMu sync.Mutex
+	// (see Start). Only one load runs at a time, so two cannot finish in the
+	// wrong order; waiting for the running one ends with loadCtx.
+	modelLoad := make(chan struct{}, 1)
 	loadModelsIntoRegistry := func(loadCtx context.Context) error {
-		modelLoadMu.Lock()
-		defer modelLoadMu.Unlock()
+		select {
+		case modelLoad <- struct{}{}:
+		case <-loadCtx.Done():
+			return fmt.Errorf("wait for the running model load: %w", loadCtx.Err())
+		}
+		defer func() { <-modelLoad }()
 		return proxy.LoadDBModels(loadCtx, database, encKey, registry, log)
 	}
 

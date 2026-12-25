@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
@@ -588,7 +590,7 @@ const apiKeyRequiredMessage = "the api_key has to be entered again when the prov
 
 // upstreamPathForbidden lists what a value that becomes part of the upstream
 // URL path must not contain, so that it stays a single path segment below the
-// configured address.
+// configured address. Control characters and the value "." are refused too.
 var upstreamPathForbidden = []string{"/", `\`, "?", "#", "%", ".."}
 
 // validateUpstreamPathFields returns a non-empty error message when one of the
@@ -607,10 +609,11 @@ func validateUpstreamPathFields(azureDeployment, gcpProject, gcpLocation *string
 		if field.value == nil {
 			continue
 		}
-		for _, forbidden := range upstreamPathForbidden {
-			if strings.Contains(*field.value, forbidden) {
-				return field.name + ` must not contain / \ ? # % or ..`
-			}
+		v := *field.value
+		forbidden := func(s string) bool { return strings.Contains(v, s) }
+		if v == "." || strings.ContainsFunc(v, unicode.IsControl) ||
+			slices.ContainsFunc(upstreamPathForbidden, forbidden) {
+			return field.name + ` must not contain / \ ? # % .. or control characters, and must not be "."`
 		}
 	}
 	return ""
@@ -735,7 +738,7 @@ func (h *Handler) resolveMissingFallbackNames(ctx context.Context, models []db.M
 // adds it to the in-memory registry so proxy requests can immediately use it.
 //
 // @Summary      Create a model
-// @Description  Persists a new model and adds it to the live registry. The API key is encrypted at rest. Requires system admin.
+// @Description  Persists a new model and adds it to the live registry. The API key is encrypted at rest. Requires system admin. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400).
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1085,7 +1088,7 @@ func (h *Handler) GetModel(c fiber.Ctx) error {
 // re-encryption. The registry is refreshed after every successful update.
 //
 // @Summary      Update a model
-// @Description  Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or the address changes: a change of provider, scheme, host, port or path of base_url, including its query (for Bedrock without base_url also of region), on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % or .. (400). 409 is returned when the destination was changed concurrently.
+// @Description  Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or the address changes: a change of provider, scheme, host, port or path of base_url, including its query or fragment (for Bedrock without base_url also of region), on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). 409 is returned when the destination was changed concurrently.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1891,7 +1894,7 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // and authentication without persisting any data.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % or .. (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
+// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
