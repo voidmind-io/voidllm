@@ -50,7 +50,7 @@ func getCatalog(t *testing.T, h *admin.Handler, role string) (included map[strin
 
 	req := httptest.NewRequest("GET", "/api/v1/license", nil)
 	req.Header.Set("Authorization", "Bearer "+addTestKey(t, h.KeyCache, role, "org-catalog"))
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

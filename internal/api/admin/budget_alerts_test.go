@@ -84,7 +84,7 @@ func (f *alertFixture) call(t *testing.T, method, path, token string, body any) 
 	req := httptest.NewRequest(method, path, rdr)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -565,7 +565,7 @@ func TestBudgetAlerts_TestCooldownIsPerChannelAndSetsRetryAfter(t *testing.T) {
 	}
 	req := httptest.NewRequest("POST", f.path("/"+a["id"].(string)+"/test"), nil)
 	req.Header.Set("Authorization", "Bearer "+f.orgAdmin)
-	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

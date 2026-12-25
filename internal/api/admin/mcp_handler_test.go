@@ -1097,7 +1097,7 @@ func TestMCPHandler_SSE_GetOpensStream(t *testing.T) {
 	req := httptest.NewRequest("GET", mcpURL, nil)
 	req.Header.Set("Authorization", "Bearer "+key)
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: sseReadTimeout})
 	if err != nil {
 		t.Fatalf("app.Test (GET): %v", err)
 	}
@@ -1159,7 +1159,7 @@ func TestMCPHandler_SSE_GetHeaders(t *testing.T) {
 	req := httptest.NewRequest("GET", mcpURL, nil)
 	req.Header.Set("Authorization", "Bearer "+key)
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: sseReadTimeout})
 	if err != nil {
 		t.Fatalf("app.Test (GET headers): %v", err)
 	}
@@ -1620,7 +1620,7 @@ func TestMCPHandler_GET_LegacyHeader_StillSSE(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: sseReadTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

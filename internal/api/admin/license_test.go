@@ -110,7 +110,7 @@ func TestSetLicense_InvokesReloadModels(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestSetLicense_LicenseStoredBeforeReload(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestSetLicense_ReloadModelsNilIsNoOp(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestSetLicense_ReloadModelsError(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestSetLicense_InvalidKey(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestGetLicense_InstanceID(t *testing.T) {
 		token := addTestKey(t, keyCache, role, "org-instance-id-"+role)
 		req := httptest.NewRequest("GET", "/api/v1/license", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 		if err != nil {
 			t.Fatalf("app.Test: %v", err)
 		}
@@ -424,7 +424,7 @@ func TestGetLicense_Plan(t *testing.T) {
 			token := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-plan-"+tt.name)
 			req := httptest.NewRequest("GET", "/api/v1/license", nil)
 			req.Header.Set("Authorization", "Bearer "+token)
-			resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 			if err != nil {
 				t.Fatalf("app.Test: %v", err)
 			}
@@ -464,7 +464,7 @@ func TestSetLicense_ReportsProPlan(t *testing.T) {
 	req := httptest.NewRequest("PUT", "/api/v1/settings/license", bodyJSON(t, map[string]string{"key": jwtKey}))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestGetLicense_ExpiredPlan(t *testing.T) {
 	token := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-expired-plan")
 	req := httptest.NewRequest("GET", "/api/v1/license", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

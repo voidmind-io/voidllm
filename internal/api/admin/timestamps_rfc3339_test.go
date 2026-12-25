@@ -89,7 +89,7 @@ func (e *tsEnv) call(method, path, body string) (int, any) {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+e.sysKey)
-	resp, err := e.app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+	resp, err := e.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		e.t.Fatalf("%s %s: %v", method, path, err)
 	}
