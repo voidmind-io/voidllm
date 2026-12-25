@@ -48,7 +48,7 @@ func TestTestConnection_LogsOnlySchemeAndHost(t *testing.T) {
 		noQuery bool
 	}{
 		{name: "request build", server: deadURL, message: "build request failed", noQuery: true,
-			extra: map[string]any{"provider": "azure", "azure_deployment": "%zz"}},
+			extra: map[string]any{"provider": "azure", "azure_deployment": "dep", "azure_api_version": "\x7f"}},
 		{name: "request", server: deadURL, message: "request failed"},
 		{name: "redirect location", server: redirect.URL, message: "request failed"},
 		{name: "response read", server: ok.URL, message: "read response failed"},

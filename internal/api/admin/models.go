@@ -562,7 +562,7 @@ type upstreamTarget struct {
 	provider, baseURL, region string
 }
 
-// destination returns the server t points to.
+// destination returns the address t points to.
 func (t upstreamTarget) destination() provider.Destination {
 	return provider.NewDestination(t.provider, t.baseURL, t.region)
 }
@@ -583,8 +583,38 @@ func (t upstreamTarget) apply(providerName, baseURL, region *string) upstreamTar
 
 // apiKeyRequiredMessage is the response to a change of destination that leaves
 // a stored API key without a decision about it.
-const apiKeyRequiredMessage = "the api_key has to be entered again when the provider or server changes: " +
-	"send it as api_key, or send an empty api_key to remove the stored one"
+const apiKeyRequiredMessage = "the api_key has to be entered again when the provider or the address, " +
+	"including its path, changes: send it as api_key, or send an empty api_key to remove the stored one"
+
+// upstreamPathForbidden lists what a value that becomes part of the upstream
+// URL path must not contain, so that it stays a single path segment below the
+// configured address.
+var upstreamPathForbidden = []string{"/", `\`, "?", "#", "%", ".."}
+
+// validateUpstreamPathFields returns a non-empty error message when one of the
+// request values that become part of the upstream URL path holds a character
+// that is not allowed there. A nil value is a field the request does not set.
+// Stored values are not checked, so existing entries can still be edited.
+func validateUpstreamPathFields(azureDeployment, gcpProject, gcpLocation *string) string {
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"azure_deployment", azureDeployment},
+		{"gcp_project", gcpProject},
+		{"gcp_location", gcpLocation},
+	} {
+		if field.value == nil {
+			continue
+		}
+		for _, forbidden := range upstreamPathForbidden {
+			if strings.Contains(*field.value, forbidden) {
+				return field.name + ` must not contain / \ ? # % or ..`
+			}
+		}
+	}
+	return ""
+}
 
 // guardKeyDestination applies the rule that a stored upstream API key belongs
 // to the destination it was entered for to a partial update. stored is the row
@@ -749,6 +779,9 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 	}
 	if req.Provider != "" && !provider.ValidProviders[req.Provider] {
 		return apierror.BadRequest(c, "provider must be one of: "+strings.Join(provider.Names(), ", "))
+	}
+	if msg := validateUpstreamPathFields(&req.AzureDeployment, &req.GCPProject, &req.GCPLocation); msg != "" {
+		return apierror.BadRequest(c, msg)
 	}
 	if msg := validateModelPattern(req.Name, req.MatchPrefix, false, req.Provider, req.ProbeModel, hasNonBlank(req.Aliases), nil); msg != "" {
 		return apierror.BadRequest(c, msg)
@@ -1052,7 +1085,7 @@ func (h *Handler) GetModel(c fiber.Ctx) error {
 // re-encryption. The registry is refreshed after every successful update.
 //
 // @Summary      Update a model
-// @Description  Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.
+// @Description  Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or the address changes: a change of provider, scheme, host, port or path of base_url, including its query (for Bedrock without base_url also of region), on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % or .. (400). 409 is returned when the destination was changed concurrently.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1105,6 +1138,9 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 	}
 	if req.Provider != nil && *req.Provider != "" && !provider.ValidProviders[*req.Provider] {
 		return apierror.BadRequest(c, "provider must be one of: "+strings.Join(provider.Names(), ", "))
+	}
+	if msg := validateUpstreamPathFields(req.AzureDeployment, req.GCPProject, req.GCPLocation); msg != "" {
+		return apierror.BadRequest(c, msg)
 	}
 	// In single-endpoint mode, explicitly setting provider or base_url to an
 	// empty string is not meaningful. In deployment mode it is fine — the
@@ -1851,7 +1887,7 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // and authentication without persisting any data.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
+// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % or .. (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1877,6 +1913,9 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	var req testConnectionRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
+	}
+	if msg := validateUpstreamPathFields(&req.AzureDeployment, &req.GCPProject, &req.GCPLocation); msg != "" {
+		return apierror.BadRequest(c, msg)
 	}
 	if req.BaseURL == "" && req.Provider == provider.Bedrock {
 		// Surface missing or invalid region/model ID with a specific message

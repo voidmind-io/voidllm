@@ -252,7 +252,7 @@ func TestUpdate_UpstreamKeyDestination(t *testing.T) {
 		{"userinfo in front of another host", openai, url("https://api.example.com@other.example.com/v1"), outcomeRefused},
 		{"default port", openai, url("https://api.example.com:443/v1"), outcomeKept},
 		{"host case", openai, url("https://API.example.COM/v1"), outcomeKept},
-		{"path only", openai, url("https://api.example.com/v2"), outcomeKept},
+		{"path only", openai, url("https://api.example.com/v2"), outcomeRefused},
 		{"trailing slash", openai, url(base + "/"), outcomeKept},
 		{"same values", openai, map[string]any{"base_url": base, "provider": "openai"}, outcomeKept},
 		{"null api_key counts as absent", openai, map[string]any{"base_url": other, "api_key": nil}, outcomeRefused},

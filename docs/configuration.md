@@ -182,14 +182,15 @@ DB models take precedence over YAML models on name collision.
 
 The file is applied to its models and deployments at every start. An `api_key` in the entry
 always wins. An entry without `api_key` keeps the key that was stored through the Admin API or
-the UI only while the provider and server stay the same as stored. The server is the scheme,
-host and port of `base_url`, or the `region` for Bedrock without a `base_url`; a change of path
-keeps the key.
+the UI only while the provider and address stay the same as stored. The address is the whole
+of `base_url`, including its path, or the `region` for Bedrock without a `base_url`; see
+[Stored upstream API keys](api/overview.md#stored-upstream-api-keys) for which spellings count
+as the same address.
 
 If they differ, the stored key is removed, a warning naming the model (and deployment) is
-logged and a new API key is needed. This also applies when the entry was moved to another
-server through the Admin API and the start puts the address from the file back: the key
-entered for the other server is removed. To keep a key across such changes, set `api_key` in
+logged and a new API key is needed. This also applies when the address of the entry, or only
+its path, was changed through the Admin API and the start puts the address from the file back:
+the key entered for the other address is removed. To keep a key across such changes, set `api_key` in
 the file and change it together with `base_url`.
 
 A `base_url` taken from an environment variable that is empty at one start counts as a changed

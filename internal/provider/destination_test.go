@@ -19,8 +19,8 @@ func TestNewDestination(t *testing.T) {
 		same bool
 	}{
 		{"identical", openai("https://api.example.com/v1"), openai("https://api.example.com/v1"), true},
-		{"path", openai("https://api.example.com/v1"), openai("https://api.example.com/v2/x"), true},
-		{"query and fragment", openai("https://api.example.com"), openai("https://api.example.com?a=1#f"), true},
+		{"path", openai("https://api.example.com/v1"), openai("https://api.example.com/v2/x"), false},
+		{"query and fragment", openai("https://api.example.com"), openai("https://api.example.com?a=1#f"), false},
 		{"trailing slash", openai("https://api.example.com/v1"), openai("https://api.example.com/v1/"), true},
 		{"host case", openai("https://api.example.com"), openai("https://API.Example.COM"), true},
 		{"scheme case", openai("https://api.example.com"), openai("HTTPS://api.example.com"), true},
