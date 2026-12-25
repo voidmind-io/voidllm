@@ -16,6 +16,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/licensetest"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
+	"github.com/voidmind-io/voidllm/internal/redistest"
 )
 
 // newWiringApp runs the real startup path against a temporary SQLite database
@@ -64,6 +65,7 @@ func TestNew_RedisWiring(t *testing.T) {
 		"community", "pro", "invalid_url", "legacy_sso", "legacy_audit", "multi_instance", "unreachable",
 	} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel() // each child has its own process, database and Redis
 			cmd := exec.Command(os.Args[0], "-test.run=^TestNewRedisWiringChild$", "-test.v")
 			cmd.Env = append(os.Environ(), wiringScenarioEnv+"="+scenario)
 			out, err := cmd.CombinedOutput()
@@ -113,7 +115,9 @@ func TestNewRedisWiringChild(t *testing.T) {
 		key, wantStatus, wantRedis = sign(license.FeatureMultiInstance), admin.RedisStatusActive, true
 	case "unreachable":
 		key, wantStatus = sign(license.FeatureMultiInstance), admin.RedisStatusUnreachable
-		mr.Close()
+		down := redistest.RunT(t)
+		down.Close()
+		url = down.URL()
 	default:
 		t.Fatalf("unknown scenario %q", scenario)
 	}

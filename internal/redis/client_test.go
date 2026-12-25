@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/alicebob/miniredis/v2"
+	"github.com/voidmind-io/voidllm/internal/redistest"
 )
 
 // TestNewUnverified verifies that a client can be created while Redis is
@@ -13,8 +13,8 @@ import (
 func TestNewUnverified(t *testing.T) {
 	t.Parallel()
 
-	mr := miniredis.RunT(t)
-	url := "redis://" + mr.Addr()
+	mr := redistest.RunT(t)
+	url := mr.URL()
 	mr.Close()
 	ctx := context.Background()
 

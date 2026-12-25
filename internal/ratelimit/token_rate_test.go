@@ -10,15 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
+	"github.com/voidmind-io/voidllm/internal/redistest"
 )
 
 // restartRedis brings mr back and waits until client reaches it again, so the
 // probe a test drives next does not race the pool's reconnect against the
 // short Redis call timeouts.
-func restartRedis(t *testing.T, mr *miniredis.Miniredis, client *voidredis.Client) {
+func restartRedis(t *testing.T, mr *redistest.Server, client *voidredis.Client) {
 	t.Helper()
 	if err := mr.Restart(); err != nil {
 		t.Fatalf("restart miniredis: %v", err)
@@ -63,11 +62,11 @@ func newMemoryTPM(t *testing.T) *tpmHarness {
 	return &tpmHarness{backend: NewRateLimiterWithClock(clock.Now), clock: clock, settle: func() {}}
 }
 
-func newRedisTPM(t *testing.T) (*tpmHarness, *miniredis.Miniredis) {
+func newRedisTPM(t *testing.T) (*tpmHarness, *redistest.Server) {
 	t.Helper()
-	mr := miniredis.RunT(t)
+	mr := redistest.RunT(t)
 	mr.SetTime(tpmNow)
-	client, err := voidredis.New("redis://"+mr.Addr(), "t")
+	client, err := voidredis.New(mr.URL(), "t")
 	if err != nil {
 		t.Fatalf("voidredis.New: %v", err)
 	}
@@ -401,9 +400,9 @@ func TestTokenRate_EvictStaleKeepsCurrentWindow(t *testing.T) {
 
 func TestTokenRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 	t.Parallel()
-	mr := miniredis.RunT(t)
+	mr := redistest.RunT(t)
 	mr.SetTime(tpmNow)
-	client, err := voidredis.New("redis://"+mr.Addr(), "t")
+	client, err := voidredis.New(mr.URL(), "t")
 	if err != nil {
 		t.Fatalf("voidredis.New: %v", err)
 	}
@@ -475,8 +474,8 @@ func TestTokenRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 
 func TestRequestRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 	t.Parallel()
-	mr := miniredis.RunT(t)
-	client, err := voidredis.New("redis://"+mr.Addr(), "t")
+	mr := redistest.RunT(t)
+	client, err := voidredis.New(mr.URL(), "t")
 	if err != nil {
 		t.Fatalf("voidredis.New: %v", err)
 	}
@@ -500,9 +499,9 @@ func TestRequestRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 
 func TestRedisOutage_TPMOnlyKeyLogsOneWarnAndNoFalseRecovery(t *testing.T) {
 	t.Parallel()
-	mr := miniredis.RunT(t)
+	mr := redistest.RunT(t)
 	mr.SetTime(tpmNow)
-	client, err := voidredis.New("redis://"+mr.Addr(), "t")
+	client, err := voidredis.New(mr.URL(), "t")
 	if err != nil {
 		t.Fatalf("voidredis.New: %v", err)
 	}
