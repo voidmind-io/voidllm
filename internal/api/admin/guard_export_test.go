@@ -75,7 +75,7 @@ func RunInCtx(fn func(c fiber.Ctx) error) (status int, body string, helperErr er
 		helperErr = fn(c)
 		return nil
 	})
-	resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/", nil), fiber.TestConfig{Timeout: 0})
 	if err != nil {
 		return 0, "", nil, err
 	}

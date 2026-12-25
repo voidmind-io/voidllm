@@ -24,7 +24,7 @@ Download the latest binary for your platform from the [releases page](https://gi
 
 ```bash
 # Linux (amd64)
-curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-amd64.tar.gz | tar xz
+curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-amd64.tar.gz | tar xz voidllm
 export VOIDLLM_ADMIN_KEY=$(openssl rand -base64 32)
 export VOIDLLM_ENCRYPTION_KEY=$(openssl rand -base64 32)
 ./voidllm

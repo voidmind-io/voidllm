@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -44,7 +43,7 @@ func TestGetLicense_PIINER(t *testing.T) {
 		admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
 		req := httptest.NewRequest("GET", "/api/v1/license", nil)
 		req.Header.Set("Authorization", "Bearer "+addTestKey(t, keyCache, tt.role, "org-ner"))
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 4 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 		if err != nil {
 			t.Fatalf("app.Test: %v", err)
 		}

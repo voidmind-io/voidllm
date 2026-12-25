@@ -165,7 +165,7 @@ func (f *piiFixture) call(t *testing.T, method, path, token string, body any) (i
 	req := httptest.NewRequest(method, path, rdr)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}
@@ -881,6 +881,7 @@ func TestPIIPolicy_FailedLocalReloadStillPublishes(t *testing.T) {
 	if !strings.Contains(f.logs.String(), "refresh pii policy cache") {
 		t.Error("the local reload failure must be logged")
 	}
+	deadline = time.Now().Add(5 * time.Second) // the request above may have used it up
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		n := seen

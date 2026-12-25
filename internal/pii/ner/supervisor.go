@@ -60,6 +60,10 @@ const (
 	maxSocketDirLen = 60
 )
 
+// stuckTimeoutEnv names the environment variable with the longest one model
+// run may take before the helper ends itself. VoidLLM passes it on.
+const stuckTimeoutEnv = "VOIDLLM_NER_STUCK_TIMEOUT"
+
 // readyLineRe matches the line the helper prints once it is ready.
 var readyLineRe = regexp.MustCompile(`^ready ([0-9a-f]{64})$`)
 
@@ -109,6 +113,10 @@ type SupervisorOptions struct {
 type instance struct {
 	client *Client
 	sha    string
+	// suspect carries reports of failed requests of a managed helper to its
+	// instance loop. Every helper has its own, so a report that was still
+	// queued when it ended cannot take the place of one about its successor.
+	suspect chan struct{}
 }
 
 // Supervisor starts the helper, keeps it running and reports its state. The
@@ -120,9 +128,6 @@ type Supervisor struct {
 	log  *slog.Logger
 
 	cur atomic.Pointer[instance]
-
-	// suspectCh carries reports of failed requests to the instance loop.
-	suspectCh chan struct{}
 
 	// mu guards cancel and stopped, so a Stop that races with a Start in
 	// another goroutine can neither miss the helper nor leave one behind.
@@ -154,7 +159,7 @@ func NewSupervisor(opts SupervisorOptions, log *slog.Logger) *Supervisor {
 	if opts.BackoffMax < opts.BackoffMin {
 		opts.BackoffMax = max(defaultBackoffMax, opts.BackoffMin)
 	}
-	return &Supervisor{opts: opts, log: log, done: make(chan struct{}), first: make(chan error, 1), suspectCh: make(chan struct{}, 1)}
+	return &Supervisor{opts: opts, log: log, done: make(chan struct{}), first: make(chan error, 1)}
 }
 
 // Start prepares the socket directory, starts the helper and waits until it
@@ -300,15 +305,20 @@ func (s *Supervisor) snapshot() (State, string) {
 
 // reportFailure tells the supervisor that a request to the helper failed. For
 // a failure at the transport level the instance loop probes the helper at once
-// and marks it down if the probe fails too. It never blocks.
-func (s *Supervisor) reportFailure(_ *Client, err error) {
+// and marks it down if the probe fails too. A late failure of an earlier
+// helper than the current one is ignored. It never blocks.
+func (s *Supervisor) reportFailure(client *Client, err error) {
 	// A busy helper is there: a suspicion would probe it and could restart it
 	// under load.
 	if !errors.Is(err, errTransport) || errors.Is(err, errBusy) {
 		return
 	}
+	inst := s.cur.Load()
+	if inst == nil || inst.client != client {
+		return
+	}
 	select {
-	case s.suspectCh <- struct{}{}:
+	case inst.suspect <- struct{}{}:
 	default:
 	}
 }
@@ -384,14 +394,19 @@ func (s *Supervisor) deviceArgs() []string {
 	return []string{"-device", deviceCUDA, "-gpu-id", strconv.Itoa(s.opts.GPUID)}
 }
 
-// helperEnv builds the environment of the helper: PATH, and the switch that
-// keeps ONNX Runtime from setting up its telemetry, which a helper older than
-// VoidLLM does not set itself. With the GPU also the variables that decide
+// helperEnv builds the environment of the helper: PATH, the switch that keeps
+// ONNX Runtime from setting up its telemetry, which a helper older than
+// VoidLLM does not set itself, and the limit of one model run when the
+// operator set it. With the GPU also the variables that decide
 // where the NVIDIA libraries are found, which cards are visible and how they
 // are numbered, and where the driver keeps its compiled kernels, when VoidLLM
 // has them.
 func (s *Supervisor) helperEnv() []string {
 	env := []string{"PATH=" + os.Getenv("PATH"), "ORT_DISABLE_TELEMETRY=1"}
+	// An environment variable and not a flag: an older helper ignores it.
+	if v := os.Getenv(stuckTimeoutEnv); v != "" {
+		env = append(env, stuckTimeoutEnv+"="+v)
+	}
 	if s.opts.Device != deviceCUDA {
 		return env
 	}
@@ -560,7 +575,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 		s.log.LogAttrs(ctx, slog.LevelWarn, "ner model does not support some configured labels",
 			slog.Any("labels", dropped))
 	}
-	inst := &instance{client: client, sha: sha}
+	inst := &instance{client: client, sha: sha, suspect: make(chan struct{}, 1)}
 	s.cur.Store(inst)
 	metrics.PIINERUp.Set(1)
 	s.setFirst(nil)
@@ -594,24 +609,35 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 		}
 		return restart
 	}
+	logExit := func() {
+		s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper exited",
+			slog.String("reason", exitInfo()), slog.Int("exit_code", exitCode(waitErr)))
+	}
+	// restartNow ends an unresponsive helper. One that was already ending
+	// itself, which also breaks the requests in flight, said why.
+	restartNow := func() {
+		terminate()
+		if code.Load() != nil {
+			logExit()
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			terminate()
 			return nil
 		case <-exited:
-			s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper exited",
-				slog.String("reason", exitInfo()), slog.Int("exit_code", exitCode(waitErr)))
+			logExit()
 			return nil
-		case <-s.suspectCh:
+		case <-inst.suspect:
 			tracker.suspect()
 			if probe() {
-				terminate()
+				restartNow()
 				return nil
 			}
 		case <-ticker.C:
 			if probe() {
-				terminate()
+				restartNow()
 				return nil
 			}
 		}
@@ -690,9 +716,13 @@ func scanReady(r io.Reader, ready chan<- string) {
 	})
 }
 
-// stderrCodes maps fixed fragments of known helper startup errors to codes.
-// The helper's error lines are never logged themselves.
+// stderrCodes maps fixed fragments of known helper errors to codes. All but
+// inference_stuck end a helper during its start; that one ends a running
+// helper whose model hangs, and the supervisor restarts it. The helper's error
+// lines are never logged themselves.
 var stderrCodes = []struct{ fragment, code string }{
+	{"inference_stuck", "inference_stuck"},
+	{"stuck timeout", "stuck_timeout_invalid"},
 	{"another helper already holds", "socket_locked"},
 	{"socket directory", "socket_dir_invalid"},
 	{"quantized model cannot run on a gpu", "gpu_model_quantized"},

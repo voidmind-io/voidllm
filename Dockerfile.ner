@@ -109,9 +109,11 @@ ENTRYPOINT ["/usr/local/bin/voidllm-ner", "serve"]
 # Stage 5: Runtime of the -ner image. The distroless nonroot-style user 101:102
 # matches the default image so a /data volume works with both.
 FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
+LABEL org.opencontainers.image.licenses="BUSL-1.1"
 COPY --from=go-builder /voidllm /usr/local/bin/voidllm
 COPY --from=ner-builder /out/voidllm-ner /usr/local/bin/voidllm-ner
 COPY --from=ner-builder /out/usr/lib/voidllm-ner/ /usr/lib/voidllm-ner/
+COPY LICENSE NOTICE /usr/share/doc/voidllm/
 COPY --from=ner-builder --chown=101:102 /out/data /data
 VOLUME ["/data"]
 ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db \

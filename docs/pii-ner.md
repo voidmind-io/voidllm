@@ -52,12 +52,21 @@ What the helper does to keep that boundary tight. This list describes the helper
 With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child process (managed mode, no license needed) and adds the model spans to the PII rules. The details, the keys and the limits are in [PII Pseudonymization](security/pii.md#model-detection-ner-beta) and the [configuration reference](configuration.md#pii-pseudonymization). What VoidLLM does with the helper:
 
 - It creates a private directory (mode `0700`, owned by the user running VoidLLM) for each helper start, writes a random 256 bit bearer token to a file in it (mode `0600`, created exclusively) and starts the helper with `-socket`, `-token-file`, `-model-dir` and `-kind` (plus `-onnx`, `-ort-dir`, `-workers` and `-threads` when configured, and `-device` and `-gpu-id` with `device: cuda`). The token never appears in the environment or in arguments.
-- The helper gets an environment that holds `PATH` and `ORT_DISABLE_TELEMETRY=1` and nothing else (with `device: cuda` also `LD_LIBRARY_PATH`, `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER` and `CUDA_CACHE_PATH` when they are set for VoidLLM), runs in its own process group, and on Linux is killed by the kernel if VoidLLM dies. On shutdown it gets `SIGTERM`, then `SIGKILL` after 10 seconds, and its directory is removed. The helper also gets `-parent-pid` with the pid of VoidLLM and exits at its first check, and then every 2 seconds, when its parent has another id (this is what protects Unix systems other than Linux, which have no parent death signal).
-- It waits for the `ready <sha256>` line and checks `GET /readyz` before it serves. The helper's standard output and error are never logged or kept. Startup errors are logged as a fixed status code (`model_load_failed`, `ort_unavailable`, `onnx_missing`, `onnx_ambiguous`, `socket_locked`, `socket_dir_invalid`, `token_invalid`, and with a GPU `gpu_unavailable`, `gpu_model_quantized`, `gpu_warmup_failed`).
-- It probes `GET /readyz` every 10 seconds with a 5 second timeout. A helper that exits is restarted with backoff from 1 to 30 seconds; one that stops answering is marked down and restarted after three consecutive failed probes. The `/readyz` of VoidLLM reports that last known state and sends no probe.
+- The helper gets an environment that holds `PATH` and `ORT_DISABLE_TELEMETRY=1` and nothing else (with `device: cuda` also `LD_LIBRARY_PATH`, `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER` and `CUDA_CACHE_PATH` when they are set for VoidLLM; in both cases also `VOIDLLM_NER_STUCK_TIMEOUT` when it is set, see [A model run that hangs](#a-model-run-that-hangs)), runs in its own process group, and on Linux is killed by the kernel if VoidLLM dies. On shutdown it gets `SIGTERM`, then `SIGKILL` after 10 seconds, and its directory is removed. The helper also gets `-parent-pid` with the pid of VoidLLM and exits at its first check, and then every 2 seconds, when its parent has another id (this is what protects Unix systems other than Linux, which have no parent death signal).
+- It waits for the `ready <sha256>` line and checks `GET /readyz` before it serves. The helper's standard output and error are never logged or kept. Startup errors are logged as a fixed status code (`model_load_failed`, `ort_unavailable`, `onnx_missing`, `onnx_ambiguous`, `socket_locked`, `socket_dir_invalid`, `token_invalid`, `stuck_timeout_invalid`, and with a GPU `gpu_unavailable`, `gpu_model_quantized`, `gpu_warmup_failed`).
+- It probes `GET /readyz` every 10 seconds with a 5 second timeout. A helper that exits is restarted with backoff from 1 to 30 seconds; one that stops answering is marked down and restarted after three consecutive failed probes. A helper whose model hangs ends itself and is restarted the same way, logged with the reason `inference_stuck`, see [A model run that hangs](#a-model-run-that-hangs). The `/readyz` of VoidLLM reports that last known state and sends no probe.
 - It asks for the configured labels that the model supports (from `/readyz`), validates every span of every response against the contract below, and fails the request on any violation.
 
 The managed mode makes no network connection of its own. The one connection VoidLLM itself can make is the one-time download of a catalog model, described under [Models by id](#models-by-id).
+
+## A model run that hangs
+
+A call into the model runtime cannot be interrupted, and a helper whose model hangs still answers `/healthz` and `/readyz`. The helper therefore times every single run of its model, one batch and not a whole request. When one run takes longer than `-stuck-timeout` (`VOIDLLM_NER_STUCK_TIMEOUT`, default `3m`), it logs the code `inference_stuck` with the two durations, no content, and ends itself with exit status 1. Waiting for a free worker, loading the model and the first run on a GPU are not part of a run; preparing and decoding the texts of a request count towards its batches.
+
+- **Who restarts it.** In managed mode VoidLLM does, with the backoff described above. As a [service of its own](#as-a-service-of-its-own), sidecar included, Kubernetes or the restart policy of the container does; the [examples](../examples/ner-service/README.md) set one. A helper you start yourself needs a supervisor.
+- **Until then** requests run into their timeout and are refused. Nothing is sent without the detection that was asked for.
+- **Changing the limit.** The default is several times the longest normal run: one full batch of `gliner-multi-pii-v1` on a Ryzen 9 7900X with one thread per session and all sessions busy took up to 27 s on a machine that also had other work, DistilBERT is much faster. Raise it on much slower hardware, when the log shows `inference_stuck` although the machine works. For the helper VoidLLM starts, set `VOIDLLM_NER_STUCK_TIMEOUT` in the environment of VoidLLM, which passes it on.
+- **Not covered:** a process the system itself cannot end, for example when the GPU driver is blocked in the kernel. Such a process needs a restart of the machine or of the driver.
 
 ## GPU
 
@@ -111,7 +120,7 @@ Requests share one card and wait for each other, so the default `settings.pii.ne
 **Limits.**
 
 - The card needs about 3.5 GB of memory for the model, the helper about 2.5 GB of RAM. A card that also serves an LLM may not have that left.
-- When the GPU fails while the helper runs, requests are refused, but `/readyz` can still report ready. Restart the helper.
+- When the GPU fails while the helper runs, requests are refused, but `/readyz` can still report ready. A run that hangs ends the helper, see [A model run that hangs](#a-model-run-that-hangs); when runs fail with an error instead, restart the helper. A process that is blocked in the kernel by the GPU driver cannot be ended.
 - AMD and Intel GPUs and arm64 with a GPU are not supported.
 
 ## As a service of its own
@@ -132,6 +141,7 @@ Every setting is a flag of `voidllm-ner serve` and an environment variable: `VOI
 | `VOIDLLM_NER_TOKEN` or `VOIDLLM_NER_TOKEN_FILE` | required | Bearer token, at least 32 characters (`openssl rand -hex 32`) |
 | `VOIDLLM_LICENSE` or `VOIDLLM_NER_LICENSE_FILE` | | Enterprise license key, or a file holding it |
 | `VOIDLLM_NER_DEVICE`, `VOIDLLM_NER_GPU_ID` | `cpu`, `0` | `cuda` runs the model on an NVIDIA [GPU](#gpu); the GPU number only with `cuda` |
+| `VOIDLLM_NER_STUCK_TIMEOUT` | `3m` | Longest one run of the model may take before the helper ends itself, see [A model run that hangs](#a-model-run-that-hangs) |
 | `VOIDLLM_NER_DATA_DIR` | `/data` | State and downloaded models |
 | `VOIDLLM_NER_MODEL` | `distilbert-multilingual-ner-int8` | Catalog model id |
 | `VOIDLLM_NER_REGISTRY` | `ghcr.io` | Mirror for the catalog models |
@@ -328,6 +338,7 @@ These are the flags of the managed invocation (without a subcommand). `voidllm-n
 | `-max-total-bytes` | 4194304 | Summed text bytes per request |
 | `-max-inflight` | 4 per worker; 16 with `-device cuda` | Requests admitted at once (running, or waiting for a free worker); the next one gets `503` immediately |
 | `-timeout` | 30s | Deadline per request: body read, wait for a worker and inference |
+| `-stuck-timeout` | `3m` | Longest one run of the model (one batch) may take before the helper ends itself, see [A model run that hangs](#a-model-run-that-hangs); also read from `VOIDLLM_NER_STUCK_TIMEOUT` |
 | `-expect-model-sha` | | Model hash (the sha256 of the ready line) the loaded files must have. The helper hashes the files before and after it opens the model and refuses to start on a mismatch. VoidLLM sets it for catalog models |
 | `-token-file` | | Token file (recommended); the alternative to `VOIDLLM_NER_TOKEN` |
 | `-parent-pid` | parent at start | Process id of the supervisor. The helper checks at start and every 2 seconds that its parent still has this id and exits at once when it does not (no parent death signal exists outside Linux). VoidLLM passes its own pid |
