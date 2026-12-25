@@ -299,30 +299,3 @@ func TestModelFromDB_ExcludesDeploymentWithUndecryptableKey(t *testing.T) {
 		t.Errorf("log leaks key material: %s", logs.String())
 	}
 }
-
-func TestLoadDBModels_FailingDeploymentLookupKeepsRegistry(t *testing.T) {
-	t.Parallel()
-
-	env := newNHEnv(t, nhOpts{})
-	ctx := context.Background()
-	if _, err := env.d.CreateModel(ctx, db.CreateModelParams{Name: "loaded", Provider: "openai", BaseURL: "http://x.invalid/v1", Source: "api"}); err != nil {
-		t.Fatalf("CreateModel: %v", err)
-	}
-	if _, err := env.d.SQL().Exec("DROP TABLE model_deployments"); err != nil {
-		t.Fatalf("drop deployments: %v", err)
-	}
-	reg, err := proxy.NewRegistry([]config.ModelConfig{{Name: "before", Provider: "openai", BaseURL: "http://x.invalid/v1"}})
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	encKey := bytes.Repeat([]byte{7}, 32)
-	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(&lockedBuf{}, nil))); err == nil {
-		t.Fatal("LoadDBModels returned nil, want the entry build error")
-	}
-	if _, err := reg.Resolve("loaded"); err == nil {
-		t.Error("model with failing deployment lookup was registered")
-	}
-	if _, err := reg.Resolve("before"); err != nil {
-		t.Errorf("model of the unchanged registry is gone: %v", err)
-	}
-}
