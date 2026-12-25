@@ -109,7 +109,8 @@ type piiReportResponse struct {
 	GeneratedAt string          `json:"generated_at"`
 	Version     string          `json:"version"`
 	// StoredPoliciesMatch is false when the stored policies differ from those
-	// this instance enforces, which the report describes.
+	// this instance enforces, which the report describes, or when one of them
+	// cannot be read.
 	StoredPoliciesMatch bool                     `json:"stored_policies_match"`
 	Policy              piiReportPolicy          `json:"policy"`
 	Detectors           piiReportDetectors       `json:"detectors"`
@@ -174,9 +175,9 @@ type piiReportPolicy struct {
 	Configured bool   `json:"configured"`
 	Version    int    `json:"version"`
 	UpdatedAt  string `json:"updated_at,omitempty"`
-	// Unreadable is set when the stored organization policy cannot be read: the
-	// requests of the organization that need the filter are refused, and the
-	// other fields describe the global configuration.
+	// Unreadable is set when this instance has loaded an organization policy
+	// that cannot be read: it refuses the requests of the organization that
+	// need the filter, and the other fields describe the global configuration.
 	Unreadable bool `json:"unreadable,omitempty"`
 }
 
@@ -230,14 +231,17 @@ type piiReportTeam struct {
 }
 
 type piiReportTeams struct {
-	// Total counts every team policy, also those cut from Items and those that
-	// cannot be read; EnablingPII counts the readable ones that switch PII on.
+	// Total counts the team policies this instance has loaded, also those cut
+	// from Items and those that cannot be read. While the organization policy
+	// cannot be read, no team is listed and Total counts the stored team
+	// policies. EnablingPII counts the listed ones that switch PII on, also
+	// those cut from Items.
 	Total       int             `json:"total"`
 	EnablingPII int             `json:"enabling_pii"`
 	Truncated   bool            `json:"truncated"`
 	Items       []piiReportTeam `json:"items"`
-	// Unreadable lists the teams whose stored policy cannot be read, so that
-	// their requests that need the filter are refused.
+	// Unreadable lists the teams whose policy this instance has loaded and
+	// cannot read, so that it refuses their requests that need the filter.
 	Unreadable []string `json:"unreadable_team_ids,omitempty"`
 }
 
@@ -384,7 +388,7 @@ func (h *Handler) piiReportRequest(c fiber.Ctx) (org *db.Org, f db.PIIUsageFilte
 // GetOrgPIIReport handles GET /api/v1/orgs/:org_id/pii/report.
 //
 // @Summary      Get the data protection report
-// @Description  Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model the PII filter applies to (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
+// @Description  Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model the PII filter applies to (fallbacks included), the detection counts of the period and the configured name recognition model. It describes what the instance has loaded: teams.total counts the team policies it holds, or the stored ones while the organization policy cannot be read. stored_policies_match is false when that differs from what is stored or a policy cannot be read. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true   "Organization ID"

@@ -43,7 +43,8 @@ type piiPolicyResponse struct {
 	// another write. The license plays no part.
 	Active bool `json:"active"`
 	// Unreadable is set when a stored policy that applies to this scope cannot
-	// be read: its requests that need the PII filter are refused until the
+	// be read. An instance that has loaded it, which active then reports,
+	// refuses the requests of the scope that need the PII filter until the
 	// policy is replaced or removed.
 	Unreadable bool `json:"unreadable,omitempty"`
 	// Configured reports whether a policy is stored for this scope.
@@ -65,6 +66,8 @@ type piiPolicyResponse struct {
 	Policy piipolicy.Policy `json:"policy"`
 	// Inherited is the effective policy of the level above: the global
 	// configuration for an org, global merged with the org policy for a team.
+	// While the org policy cannot be read it is the global configuration alone,
+	// for inherited and locked_by of a team.
 	Inherited piipolicy.View `json:"inherited"`
 	// Effective is what the stored settings amount to for requests of this
 	// scope. While active is false it is not what applies right now. It is left
@@ -81,7 +84,8 @@ type piiEffectiveResponse struct {
 	// the scope.
 	Active bool `json:"active"`
 	// Unreadable is set when a stored policy that applies to this scope cannot
-	// be read, so that its requests that need the PII filter are refused.
+	// be read. An instance that has loaded it, which active then reports,
+	// refuses the requests of the scope that need the PII filter.
 	Unreadable bool `json:"unreadable,omitempty"`
 	// Effective is what the stored settings amount to for requests of the
 	// scope. While active is false it is not what applies right now. Term lists
@@ -426,7 +430,7 @@ func (h *Handler) requireOrgForPII(c fiber.Ctx, orgID string) bool {
 // GetOrgPIIPolicy handles GET /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Get organization PII policy
-// @Description  Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused and effective is left out.
+// @Description  Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when the stored policy cannot be read; effective is then left out, and an instance refuses the requests that need the PII filter once it has loaded that state, which active reports.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
@@ -456,7 +460,7 @@ func (h *Handler) GetOrgPIIPolicy(c fiber.Ctx) error {
 // PutOrgPIIPolicy handles PUT /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Set organization PII policy
-// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted. A policy the PII filter cannot be built from is refused, also together with the terms of a team policy. 202 with active false means the policy is saved but this instance does not enforce the stored state.
+// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted. A policy the PII filter cannot be built from is refused, also together with the terms of a team policy. 409 also answers a write that another write, of this policy or of a team policy, overtakes while it is processed. 202 with active false means the policy is saved but this instance does not enforce the stored state.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
@@ -628,7 +632,7 @@ func (h *Handler) deletePIIPolicy(c fiber.Ctx, ifMatch piiIfMatch, op, id string
 // GetOrgPIIEffective handles GET /api/v1/orgs/:org_id/pii-policy/effective.
 //
 // @Summary      Get effective organization PII policy
-// @Description  Returns the PII policy that applies to the organization: global settings merged with the organization policy. Members see term lists as counts only.
+// @Description  Returns what the stored settings of the organization amount to: global settings merged with the organization policy. Term lists are shown as counts only, except to organization admins. It needs no license. active is false while this instance does not enforce exactly the stored state; effective is then not what applies right now. unreadable is set when the stored policy cannot be read; effective is then left out, and an instance refuses the requests that need the PII filter once it has loaded that state, which active reports.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
@@ -681,7 +685,7 @@ func hideTerms(v piipolicy.View) piipolicy.View {
 // GetTeamPIIPolicy handles GET /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Get team PII policy
-// @Description  Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused and effective is left out.
+// @Description  Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when a stored policy that applies cannot be read; effective is then left out, and an instance refuses the requests of the team that need the PII filter once it has loaded that state, which active reports. While the organization policy cannot be read, inherited and locked_by show the global configuration only.
 // @Tags         pii
 // @Produce      json
 // @Param        team_id  path      string  true  "Team ID"
@@ -714,7 +718,7 @@ func (h *Handler) GetTeamPIIPolicy(c fiber.Ctx) error {
 // PutTeamPIIPolicy handles PUT /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Set team PII policy
-// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy. A policy the PII filter cannot be built from is refused. Only an organization admin can replace a stored policy that cannot be read. While the organization policy cannot be read, a team write is refused with 409 pii_policy_org_unreadable. 202 with active false means the policy is saved but this instance does not enforce the stored state.
+// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy adds to the organization policy and cannot switch anything off, and a rule family it turns on only adds to what is replaced: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy. A policy the PII filter cannot be built from is refused. 409 also answers a write that another write, of this policy or of the organization policy, overtakes while it is processed. Only an organization admin can replace a stored policy that cannot be read. While the organization policy cannot be read, a team write is refused with 409 pii_policy_org_unreadable. 202 with active false means the policy is saved but this instance does not enforce the stored state.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
@@ -824,7 +828,7 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 // DeleteTeamPIIPolicy handles DELETE /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Delete team PII policy
-// @Description  Removes the PII policy of the team, its term lists and author included. It needs no license, but an organization admin, because removing a policy loosens it. The organization policy applies afterwards. 202 means the policy is removed but this instance does not enforce the stored state yet.
+// @Description  Removes the PII policy of the team, its term lists and author included. It needs no license, but an organization admin, because removing a policy loosens it. The organization policy, or without one the global configuration, applies afterwards. 202 means the policy is removed but this instance does not enforce the stored state yet.
 // @Tags         pii
 // @Param        team_id  path  string  true  "Team ID"
 // @Param        If-Match  header  string  false  "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins."
@@ -874,7 +878,7 @@ func (h *Handler) DeleteTeamPIIPolicy(c fiber.Ctx) error {
 // GetTeamPIIEffective handles GET /api/v1/teams/:team_id/pii-policy/effective.
 //
 // @Summary      Get effective team PII policy
-// @Description  Returns the PII policy that applies to requests of the team: global settings merged with the organization and team policies. Term lists are shown as counts only, except to organization admins.
+// @Description  Returns what the stored settings amount to for requests of the team: global settings merged with the organization and team policies. Term lists are shown as counts only, except to organization admins. It needs no license. active is false while this instance does not enforce exactly the stored state; effective is then not what applies right now. unreadable is set when a stored policy that applies cannot be read; effective is then left out, and an instance refuses the requests of the team that need the PII filter once it has loaded that state, which active reports.
 // @Tags         pii
 // @Produce      json
 // @Param        team_id  path      string  true  "Team ID"

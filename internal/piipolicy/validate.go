@@ -74,13 +74,15 @@ func Normalize(p Policy) (Policy, error) {
 	if len(p.NeverMask) > MaxTerms {
 		return Policy{}, invalid("never_mask", "at most %d entries", MaxTerms)
 	}
+	never := make([]string, 0, len(p.NeverMask))
 	for i, s := range p.NeverMask {
 		term, err := cleanTerm(s, fmt.Sprintf("never_mask[%d]", i))
 		if err != nil {
 			return Policy{}, err
 		}
-		out.NeverMask = appendStrings(out.NeverMask, []string{term})
+		never = append(never, term)
 	}
+	out.NeverMask = appendStrings(out.NeverMask, never)
 	if out.NER != nil {
 		if err := checkScore("ner.min_score", out.NER.MinScore); err != nil {
 			return Policy{}, err
