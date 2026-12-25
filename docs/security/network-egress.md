@@ -85,7 +85,7 @@ The container `voidllm-ner` in `sidecar` and `remote` setups is a program of its
 
 - **Target:** the base URL of each configured model or deployment. Code: `internal/health/checker.go`, `internal/health/probe_request.go`.
 - **Trigger:** only when enabled under `settings.health_check` (`health`, `models`, `functional`). Default is off. Intervals default to 30 s, 60 s and 5 min and are bounded below at 10 s, 10 s and 60 s.
-- **Data sent:** `health`: `GET` to the server root. `models`: `GET` to the model list endpoint. `functional`: a minimal real inference request (for example a one-token Bedrock Converse call), which **is billable** by the provider. VoidLLM logs a warning when the functional probe is enabled.
+- **Data sent:** `health`: `GET` to the server root, without the API key or any other credential. Any HTTP answer counts as reachable, also `401` or `403`. A gateway that drops requests without a key instead of answering them is shown as unhealthy even if other probes succeed; leave the `health` probe off then (one setting for the whole instance) and rely on the `models` or `functional` probe. `models`: `GET` to the model list endpoint. `functional`: a minimal real inference request (for example a one-token Bedrock Converse call), which **is billable** by the provider. VoidLLM logs a warning when the functional probe is enabled.
 - **How to disable:** leave the probes disabled, or turn off `functional_probe` per model.
 
 ### 7. MCP servers

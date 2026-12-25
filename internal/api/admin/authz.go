@@ -323,3 +323,9 @@ func (h *Handler) canActOnUser(ctx context.Context, caller *auth.KeyInfo, orgID,
 func isMachineKey(ki *auth.KeyInfo) bool {
 	return ki.KeyType == keygen.KeyTypeSA || ki.KeyType == keygen.KeyTypeTeam
 }
+
+// teamMachineKey reports whether ki is a team key or a service account of a
+// team.
+func teamMachineKey(ki *auth.KeyInfo) bool {
+	return ki != nil && ki.UserID == "" && ki.Role == auth.RoleTeamAdmin
+}

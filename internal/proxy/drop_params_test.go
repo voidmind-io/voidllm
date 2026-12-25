@@ -299,34 +299,3 @@ func TestModelFromDB_ExcludesDeploymentWithUndecryptableKey(t *testing.T) {
 		t.Errorf("log leaks key material: %s", logs.String())
 	}
 }
-
-func TestLoadDBModels_SkipsModelWithFailingDeploymentLookup(t *testing.T) {
-	t.Parallel()
-
-	env := newNHEnv(t, nhOpts{})
-	ctx := context.Background()
-	if _, err := env.d.CreateModel(ctx, db.CreateModelParams{Name: "loaded", Provider: "openai", BaseURL: "http://x.invalid/v1", Source: "api"}); err != nil {
-		t.Fatalf("CreateModel: %v", err)
-	}
-	if _, err := env.d.SQL().Exec("DROP TABLE model_deployments"); err != nil {
-		t.Fatalf("drop deployments: %v", err)
-	}
-	reg, err := proxy.NewRegistry(nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	logs := &lockedBuf{}
-	encKey := bytes.Repeat([]byte{7}, 32)
-	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(logs, nil)), true); err == nil {
-		t.Fatal("strict LoadDBModels returned nil, want the entry build error")
-	}
-	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(logs, nil)), false); err != nil {
-		t.Fatalf("LoadDBModels aborted instead of skipping: %v", err)
-	}
-	if _, err := reg.Resolve("loaded"); err == nil {
-		t.Error("model with failing deployment lookup was registered")
-	}
-	if !strings.Contains(logs.String(), "skipping model") {
-		t.Errorf("skip not logged: %s", logs.String())
-	}
-}

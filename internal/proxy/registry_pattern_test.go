@@ -68,6 +68,27 @@ func TestRegistry_ResolveRejectsInvalidAndPatternNames(t *testing.T) {
 	}
 }
 
+// A requested id with a "." or ".." path segment is as unknown as any other id,
+// while an exact name set by an admin still resolves.
+func TestRegistry_ResolveRejectsDotSegments(t *testing.T) {
+	t.Parallel()
+
+	r := patternRegistry(t,
+		config.ModelConfig{Name: "gemini-*", Match: "prefix", Provider: "gemini", BaseURL: "http://a"},
+		config.ModelConfig{Name: "gemini-/../exact", Provider: "gemini", BaseURL: "http://a"},
+	)
+	for _, id := range []string{"gemini-/..", "gemini-/../../other", "gemini-/./other"} {
+		if _, err := r.Resolve(id); !errors.Is(err, ErrModelNotFound) {
+			t.Errorf("Resolve(%q) error = %v, want ErrModelNotFound", id, err)
+		}
+	}
+	for _, id := range []string{"gemini-/model-1.5", "gemini-a..b", "gemini-/../exact"} {
+		if _, err := r.Resolve(id); err != nil {
+			t.Errorf("Resolve(%q): %v", id, err)
+		}
+	}
+}
+
 func TestRegistry_PatternOnUnsupportedProviderNeverResolves(t *testing.T) {
 	t.Parallel()
 

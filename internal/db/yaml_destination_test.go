@@ -79,7 +79,7 @@ func TestSyncYAMLModels_KeyDestination(t *testing.T) {
 		{name: "address changed", first: openai, next: yamlEntry("openai", other, ""), warning: needsKey},
 		{name: "port changed", first: openai, next: yamlEntry("openai", "https://a.example.com:8443/v1", ""), warning: needsKey},
 		{name: "provider changed", first: openai, next: yamlEntry("vllm", home, ""), warning: needsKey},
-		{name: "path only", first: openai, next: yamlEntry("openai", "https://A.example.com:443/v2", ""), wantKey: "old"},
+		{name: "path only", first: openai, next: yamlEntry("openai", "https://A.example.com:443/v2", ""), warning: needsKey},
 		{name: "unchanged", first: openai, next: yamlEntry("openai", home, ""), wantKey: "old"},
 		{name: "yaml key present", first: openai, next: yamlEntry("openai", other, "new"), wantKey: "new"},
 		{name: "no stored key", first: yamlEntry("openai", home, ""), next: yamlEntry("openai", other, "")},
@@ -275,8 +275,8 @@ func TestSyncYAMLModels_PostgresWaitsForWriter(t *testing.T) {
 		warnModel bool
 		warnDep   bool
 	}{
-		{name: "model path edit", table: "models", set: "base_url = '" + home + "/v2'", wantKey: true},
-		{name: "deployment path edit", table: "model_deployments", set: "base_url = '" + home + "/v2'", wantKey: true},
+		{name: "model trailing slash edit", table: "models", set: "base_url = '" + home + "/'", wantKey: true},
+		{name: "deployment trailing slash edit", table: "model_deployments", set: "base_url = '" + home + "/'", wantKey: true},
 		{name: "model moved", table: "models", set: "base_url = 'https://b.example.com'", warnModel: true},
 		{name: "deployment moved", table: "model_deployments", set: "base_url = 'https://b.example.com'", warnDep: true},
 		{name: "model key removed and moved", table: "models", set: "base_url = 'https://b.example.com', api_key_encrypted = NULL"},

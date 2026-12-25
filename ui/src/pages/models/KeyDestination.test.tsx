@@ -51,9 +51,10 @@ describe('destinationOf', () => {
 
   it.each<[string, Target, Target]>([
     ['identical', openai(`${api}/v1`), openai(`${api}/v1`)],
-    ['path', openai(`${api}/v1`), openai(`${api}/v2/x`)],
-    ['query and fragment', openai(api), openai(`${api}?a=1#f`)],
     ['trailing slash', openai(`${api}/v1`), openai(`${api}/v1/`)],
+    ['several trailing slashes', openai(`${api}/v1`), openai(`${api}/v1//`)],
+    ['slash alone', openai(api), openai(`${api}/`)],
+    ['userinfo ignored', openai(`${api}/v1`), openai('https://user:secret@api.example.com/v1')],
     ['host case', openai(api), openai('https://API.Example.COM')],
     ['scheme case', openai(api), openai('HTTPS://api.example.com')],
     ['default https port', openai(api), openai(`${api}:443`)],
@@ -74,6 +75,17 @@ describe('destinationOf', () => {
   it.each<[string, Target, Target]>([
     ['port zero is not the default', openai(api), openai(`${api}:0`)],
     ['ipv6 zone case', openai('https://[fe80::1%25En0]'), openai('https://[fe80::1%25en0]')],
+    ['path', openai(`${api}/v1`), openai(`${api}/v2/x`)],
+    ['path case', openai(`${api}/v1`), openai(`${api}/V1`)],
+    ['escaped slash', openai(`${api}/a/b`), openai(`${api}/a%2Fb`)],
+    ['escaped letter', openai(`${api}/A`), openai(`${api}/%41`)],
+    ['dot segments', openai(`${api}/v1`), openai(`${api}/a/../v1`)],
+    ['double slash inside', openai(`${api}/a/b`), openai(`${api}/a//b`)],
+    ['query and fragment', openai(api), openai(`${api}?a=1#f`)],
+    ['empty query', openai(`${api}/v1`), openai(`${api}/v1?`)],
+    ['empty fragment', openai(`${api}/v1`), openai(`${api}/v1#`)],
+    ['slash before a query', openai(`${api}/v1?a=1`), openai(`${api}/v1/?a=1`)],
+    ['slash after a query', openai(`${api}/v1?a=1`), openai(`${api}/v1?a=1/`)],
     ['provider', openai(api), ['vllm', api]],
     ['scheme', openai(api), openai('http://api.example.com')],
     ['scheme with same port', openai(`${api}:8000`), openai('http://api.example.com:8000')],
@@ -97,6 +109,7 @@ describe('model page', () => {
     const server = await open()
     type(baseUrlBox(), OTHER)
     expect(keyBox()).toHaveAccessibleDescription(KEY_AGAIN_ERROR)
+    expect(keyBox()).toHaveAttribute('placeholder', 'Enter the API key')
     expect(message()).toBeInTheDocument()
     expect(keyBox()).toHaveAttribute('aria-invalid', 'true')
     await save()
@@ -112,22 +125,70 @@ describe('model page', () => {
     expect(server.writes).toHaveLength(0)
   })
 
-  it('saves a change of the path alone', async () => {
+  it('asks after a change of the path alone', async () => {
     const server = await open()
     type(baseUrlBox(), 'https://API.openai.com:443/v2')
+    expect(message()).toBeInTheDocument()
+    await save()
+    await waitFor(() => expect(keyBox()).toHaveFocus())
+    expect(server.writes).toHaveLength(0)
+  })
+
+  it('shows the message before saving, with the first changed character', async () => {
+    const server = await open()
+    expect(message()).toBeNull()
+    await userEvent.type(baseUrlBox(), 'x')
+    expect(keyBox()).toHaveAccessibleDescription(KEY_AGAIN_ERROR)
+    expect(removeOption()).toBeInTheDocument()
+    expect(server.writes).toHaveLength(0)
+  })
+
+  it('drops the message when the address is changed back', async () => {
+    await open()
+    type(baseUrlBox(), OTHER)
+    type(baseUrlBox(), URL_A)
+    expect(message()).toBeNull()
+    expect(removeOption()).toBeNull()
+  })
+
+  it('keeps the key after undo', async () => {
+    const server = await open()
+    type(baseUrlBox(), `${URL_A}/x`)
+    expect(message()).toBeInTheDocument()
+    expect(keyBox()).toHaveAttribute('placeholder', 'Enter the API key')
+    type(baseUrlBox(), URL_A)
+    expect(message()).toBeNull()
+    expect(keyBox()).toHaveAttribute('placeholder', 'Leave empty to keep current key')
+    type(screen.getByRole('textbox', { name: /^name$/i }), 'renamed')
+    await save()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ name: 'renamed' })
+  })
+
+  it('ignores a trailing slash', async () => {
+    const server = await open()
+    type(baseUrlBox(), `${URL_A}//`)
     expect(message()).toBeNull()
     expect(removeOption()).toBeNull()
     await save()
     await waitFor(() => expect(server.writes).toHaveLength(1))
-    expect(server.writes[0].body).toEqual({ base_url: 'https://API.openai.com:443/v2' })
+    expect(server.writes[0].body).toEqual({ base_url: `${URL_A}//` })
   })
 
-  it('drops the message when the server is changed back', async () => {
-    await open()
-    type(baseUrlBox(), OTHER)
+  it('saves a path change without a key only after the choice', async () => {
+    const server = await open()
     type(baseUrlBox(), `${URL_A}/x`)
-    expect(message()).toBeNull()
-    expect(removeOption()).toBeNull()
+    await save()
+    expect(server.writes).toHaveLength(0)
+    await userEvent.click(removeOption()!)
+    type(baseUrlBox(), `${URL_A}/y`)
+    expect(removeOption()).not.toBeChecked()
+    await save()
+    expect(server.writes).toHaveLength(0)
+    await userEvent.click(removeOption()!)
+    await save()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ provider: 'openai', base_url: `${URL_A}/y`, api_key: '' })
   })
 
   it('sends a new key with the new server', async () => {
@@ -145,6 +206,7 @@ describe('model page', () => {
     type(baseUrlBox(), OTHER)
     await userEvent.click(removeOption()!)
     expect(message()).toBeNull()
+    expect(keyBox()).toHaveAttribute('placeholder', '')
     type(baseUrlBox(), 'https://third.example')
     expect(removeOption()).not.toBeChecked()
     expect(message()).toBeInTheDocument()
@@ -157,11 +219,11 @@ describe('model page', () => {
   it('shows a refusal of the server at the field and keeps the input', async () => {
     const server = await open()
     server.fail = () => required
-    type(baseUrlBox(), `${URL_A}/x`)
+    type(baseUrlBox(), `${URL_A}/`)
     await save()
     expect(await screen.findByText(KEY_AGAIN_ERROR)).toBeInTheDocument()
     await waitFor(() => expect(keyBox()).toHaveFocus())
-    expect(baseUrlBox()).toHaveValue(`${URL_A}/x`)
+    expect(baseUrlBox()).toHaveValue(`${URL_A}/`)
     expect(screen.queryByText(required.message)).toBeNull()
     expect(removeOption()).toBeInTheDocument()
   })
@@ -169,7 +231,7 @@ describe('model page', () => {
   it('offers a reload after a conflict and keeps the input', async () => {
     const server = await open()
     server.fail = () => changed
-    type(baseUrlBox(), `${URL_A}/x`)
+    type(baseUrlBox(), `${URL_A}/`)
     await save()
     const reload = await screen.findByRole('button', { name: 'Reload' })
     expect(screen.getByText('This entry was changed meanwhile.')).toBeInTheDocument()
@@ -177,7 +239,7 @@ describe('model page', () => {
     await userEvent.click(reload)
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull())
     expect(screen.getByRole('textbox', { name: /^name$/i })).toHaveValue('renamed')
-    expect(baseUrlBox()).toHaveValue(`${URL_A}/x`)
+    expect(baseUrlBox()).toHaveValue(`${URL_A}/`)
   })
 
   it('does not offer a reload for another conflict', async () => {
@@ -270,6 +332,7 @@ describe('deployment card', () => {
     const { server, card, url, submit } = await openCard()
     type(url, OTHER)
     expect(message()).toBeInTheDocument()
+    expect(keyBox(card)).toHaveAttribute('placeholder', 'Enter the API key')
     await submit()
     await waitFor(() => expect(keyBox(card)).toHaveFocus())
     expect(server.writes).toHaveLength(0)
@@ -283,13 +346,72 @@ describe('deployment card', () => {
     expect(server.writes).toHaveLength(0)
   })
 
-  it('saves a change of the path alone', async () => {
-    const { server, url, submit } = await openCard()
+  it('asks after a change of the path alone', async () => {
+    const { server, card, url, submit } = await openCard()
     type(url, 'https://a.example/v2')
+    expect(message()).toBeInTheDocument()
+    await submit()
+    await waitFor(() => expect(keyBox(card)).toHaveFocus())
+    expect(server.writes).toHaveLength(0)
+  })
+
+  it('shows the message before saving, with the first changed character', async () => {
+    const { server, card, url } = await openCard()
     expect(message()).toBeNull()
+    await userEvent.type(url, 'x')
+    expect(keyBox(card)).toHaveAccessibleDescription(KEY_AGAIN_ERROR)
+    expect(removeOption()).toBeInTheDocument()
+    expect(server.writes).toHaveLength(0)
+  })
+
+  it('keeps the key after undo', async () => {
+    const { server, card, url, submit } = await openCard()
+    type(url, 'https://a.example/v2')
+    expect(message()).toBeInTheDocument()
+    expect(keyBox(card)).toHaveAttribute('placeholder', 'Enter the API key')
+    type(url, deployment.base_url)
+    expect(message()).toBeNull()
+    expect(keyBox(card)).toHaveAttribute('placeholder', 'Leave empty to keep current')
+    expect(keyBox(card)).toHaveAccessibleDescription('Leave empty to keep current key')
+    type(within(card).getByRole('textbox', { name: /^name$/i }), 'renamed')
     await submit()
     await waitFor(() => expect(server.writes).toHaveLength(1))
-    expect(server.writes[0].body).toEqual({ base_url: 'https://a.example/v2' })
+    expect(server.writes[0].body).toEqual({ name: 'renamed' })
+  })
+
+  it('ignores a trailing slash', async () => {
+    const { server, url, submit } = await openCard()
+    type(url, `${deployment.base_url}/`)
+    expect(message()).toBeNull()
+    expect(removeOption()).toBeNull()
+    await submit()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ base_url: `${deployment.base_url}/` })
+  })
+
+  it('saves a path change without a key only after the choice', async () => {
+    const { server, url, submit } = await openCard()
+    type(url, 'https://a.example/v2')
+    await submit()
+    expect(server.writes).toHaveLength(0)
+    await userEvent.click(removeOption()!)
+    type(url, 'https://a.example/v3')
+    expect(removeOption()).not.toBeChecked()
+    await submit()
+    expect(server.writes).toHaveLength(0)
+    await userEvent.click(removeOption()!)
+    await submit()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ provider: 'openai', base_url: 'https://a.example/v3', api_key: '' })
+  })
+
+  it('does not count spaces around a stored URL as a change', async () => {
+    const { server, card, submit } = await openCard({ base_url: `${deployment.base_url} ` })
+    expect(message()).toBeNull()
+    type(within(card).getByRole('textbox', { name: /^name$/i }), 'renamed')
+    await submit()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ name: 'renamed' })
   })
 
   it('drops the message when changed back or emptied', async () => {
@@ -312,10 +434,11 @@ describe('deployment card', () => {
   })
 
   it('removes the key when asked to', async () => {
-    const { server, url, submit } = await openCard()
+    const { server, card, url, submit } = await openCard()
     type(url, OTHER)
     await userEvent.click(removeOption()!)
     expect(message()).toBeNull()
+    expect(keyBox(card)).toHaveAttribute('placeholder', '')
     await submit()
     await waitFor(() => expect(server.writes).toHaveLength(1))
     expect(server.writes[0].body).toEqual({ provider: 'openai', base_url: OTHER, api_key: '' })
@@ -324,18 +447,18 @@ describe('deployment card', () => {
   it('shows a refusal of the server at the field and keeps the input', async () => {
     const { server, card, url, submit } = await openCard()
     server.fail = () => required
-    type(url, 'https://a.example/v2')
+    type(url, 'https://a.example/v1/')
     await submit()
     expect(await screen.findByText(KEY_AGAIN_ERROR)).toBeInTheDocument()
     await waitFor(() => expect(keyBox(card)).toHaveFocus())
-    expect(url).toHaveValue('https://a.example/v2')
+    expect(url).toHaveValue('https://a.example/v1/')
     expect(screen.queryByText(required.message)).toBeNull()
   })
 
   it('reloads after a conflict, keeps the input and compares with the fresh entry', async () => {
     const { server, url, submit } = await openCard()
     server.fail = () => changed
-    type(url, 'https://a.example/v2')
+    type(url, 'https://a.example/v1/')
     await submit()
     const reload = await screen.findByRole('button', { name: 'Reload' })
     server.models = [
@@ -343,7 +466,7 @@ describe('deployment card', () => {
     ]
     await userEvent.click(reload)
     expect(await screen.findByText(KEY_AGAIN_ERROR)).toBeInTheDocument()
-    expect(url).toHaveValue('https://a.example/v2')
+    expect(url).toHaveValue('https://a.example/v1/')
     expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
   })
 
@@ -508,7 +631,7 @@ describe('saving after a conflict', () => {
   it('waits for the reload on the model page', async () => {
     const { server } = await mount(model())
     server.fail = () => changed
-    type(baseUrlBox(), `${URL_A}/x`)
+    type(baseUrlBox(), `${URL_A}/`)
     await save()
     const reload = await screen.findByRole('button', { name: 'Reload' })
     expect(saveButton()).toBeDisabled()
@@ -522,7 +645,7 @@ describe('saving after a conflict', () => {
     const { server } = await mount(withDeployment())
     const { url, button } = await editCard()
     server.fail = () => changed
-    type(url, 'https://a.example/v2')
+    type(url, 'https://a.example/v1/')
     await userEvent.click(button())
     const reload = await screen.findByRole('button', { name: 'Reload' })
     expect(button()).toBeDisabled()
@@ -575,10 +698,10 @@ describe('an open card and its stored row', () => {
     const { server } = await mount(withDeployment())
     const { url, button } = await editCard()
     server.hold = (method) => (method === 'GET' ? new Promise(() => {}) : undefined)
-    type(url, 'https://a.example/v2')
+    type(url, 'https://a.example/v1/')
     await userEvent.click(button())
     await screen.findByText('Deployment updated')
-    expect((await editCard()).url).toHaveValue('https://a.example/v2')
+    expect((await editCard()).url).toHaveValue('https://a.example/v1/')
   })
 })
 

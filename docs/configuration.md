@@ -178,18 +178,29 @@ models:
 Models can also be created via the Admin API and stored in the database.
 DB models take precedence over YAML models on name collision.
 
+The models served are the active ones in the database, which includes the YAML models. A model
+that is deactivated through the Admin API or the UI is not served, also not after a restart and
+also when `voidllm.yaml` defines it. A deleted YAML model is created again at the next start,
+and a model removed from the file stays until it is deleted through the Admin API or the UI.
+
+Changes made through the Admin API reach other instances through Redis at once. Every instance
+also reads the model list again every `cache.model_ttl` (default 60s), so a deleted, renamed or
+deactivated model disappears everywhere, usually within that time. A reload that fails is tried
+again at the next one.
+
 ### API keys of YAML models
 
 The file is applied to its models and deployments at every start. An `api_key` in the entry
 always wins. An entry without `api_key` keeps the key that was stored through the Admin API or
-the UI only while the provider and server stay the same as stored. The server is the scheme,
-host and port of `base_url`, or the `region` for Bedrock without a `base_url`; a change of path
-keeps the key.
+the UI only while the provider and address stay the same as stored. The address is the whole
+of `base_url`, including its path, or the `region` for Bedrock without a `base_url`; see
+[Stored upstream API keys](api/overview.md#stored-upstream-api-keys) for which spellings count
+as the same address.
 
 If they differ, the stored key is removed, a warning naming the model (and deployment) is
-logged and a new API key is needed. This also applies when the entry was moved to another
-server through the Admin API and the start puts the address from the file back: the key
-entered for the other server is removed. To keep a key across such changes, set `api_key` in
+logged and a new API key is needed. This also applies when the address of the entry, or only
+its path, was changed through the Admin API and the start puts the address from the file back:
+the key entered for the other address is removed. To keep a key across such changes, set `api_key` in
 the file and change it together with `base_url`.
 
 A `base_url` taken from an environment variable that is empty at one start counts as a changed
@@ -262,8 +273,9 @@ name that matches only itself.
   concrete id that a pattern serves.
 - **Untyped model lists.** For `openai`, `anthropic`, `vllm`, `ollama` and `custom` the provider list carries no model type, so ids missing from the price catalog are classified by name: a chat entry drops ids with a token such as `tts`, `transcribe`, `audio`, `realtime`, `image`, `whisper`, `embedding`, `moderation` or `translate`, and an embedding entry keeps only embedding ids.
 - **Requested ids.** A pattern is only applied to ids of 1 to 128 characters from
-  `A-Z a-z 0-9 . _ : / @ -`. Any other id gets `404 model_not_found`, and so does asking for
-  the pattern name itself.
+  `A-Z a-z 0-9 . _ : / @ -` in which no part between slashes is `.` or `..`. Any other id gets
+  `404 model_not_found`, and so does asking for the pattern name itself. The rule covers only ids
+  served through a pattern; an exact configured name or alias is not affected.
 - **Providers.** `openai`, `anthropic`, `gemini`, `vertex`, `vllm`, `ollama` and `custom`.
   `bedrock` and `azure` are rejected (their upstream id comes from `bedrock_model_id` or
   `azure_deployment`), also on a deployment of a pattern entry. All deployments of a
@@ -969,7 +981,7 @@ still work as before and allow everything for their area.
 ```yaml
 cache:
   key_ttl: 30s              # Periodic full key cache refresh from DB (see below)
-  model_ttl: 60s            # Model access cache refresh
+  model_ttl: 60s            # Refresh of the model list and the model access rules
   alias_ttl: 60s            # Alias cache refresh
 ```
 

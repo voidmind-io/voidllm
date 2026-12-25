@@ -27,7 +27,9 @@ RUN apk upgrade --no-cache \
     && apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 102 voidllm && adduser -S -u 101 -G voidllm voidllm \
     && mkdir -p /data && chown voidllm:voidllm /data
+LABEL org.opencontainers.image.licenses="BUSL-1.1"
 COPY --from=go-builder /voidllm /usr/local/bin/voidllm
+COPY LICENSE NOTICE /usr/share/doc/voidllm/
 VOLUME ["/data"]
 ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db
 EXPOSE 8080 8443

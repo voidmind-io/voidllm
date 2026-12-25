@@ -8,7 +8,7 @@ interface RemoveKeyOptionProps {
   disabled?: boolean
 }
 
-/** The choice to remove the stored key when the provider or server changes. */
+/** The choice to remove the stored key when the provider or address changes. */
 export function RemoveKeyOption({ checked, onChange, disabled }: RemoveKeyOptionProps) {
   return (
     <div>

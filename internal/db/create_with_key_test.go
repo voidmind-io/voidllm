@@ -76,7 +76,7 @@ func TestCreate_SealAPIKey(t *testing.T) {
 
 // TestSyncYAMLModels_Keys covers the keys of YAML-sourced entries: they are
 // stored with the new row, and a later sync without a key keeps them while the
-// server stays the same.
+// address stays the same.
 func TestSyncYAMLModels_Keys(t *testing.T) {
 	t.Parallel()
 
@@ -100,7 +100,7 @@ func TestSyncYAMLModels_Keys(t *testing.T) {
 
 		for _, step := range []struct{ baseURL, key, depKey string }{
 			{"https://a.example.com", "model-key", "dep-key"},
-			{"https://a.example.com/v1", "", ""},
+			{"https://a.example.com/", "", ""},
 		} {
 			if err := d.SyncYAMLModels(ctx, models(step.baseURL, step.key, step.depKey), encKey, slog.Default()); err != nil {
 				t.Fatalf("sync %s: %v", step.baseURL, err)

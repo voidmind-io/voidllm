@@ -75,7 +75,7 @@ func (d *DB) writeWithoutYAMLKey(
 // needsKey says whether the entry needs a new one, which a Bedrock entry in IAM
 // mode does not. attrs name the affected entry.
 func warnKeyRemoved(ctx context.Context, log *slog.Logger, needsKey bool, attrs ...slog.Attr) {
-	msg := "removed the stored upstream API key because voidllm.yaml points to another provider or server"
+	msg := "removed the stored upstream API key because voidllm.yaml points to another provider or address"
 	if needsKey {
 		msg += "; a new API key is needed"
 	}

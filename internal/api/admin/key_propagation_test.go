@@ -164,6 +164,9 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 
 	do("PATCH", keyItemURL(org.ID, created["id"].(string)), map[string]any{"daily_token_limit": float64(4242)})
 	waitPeer(hash, func(ki auth.KeyInfo) bool { return ki.DailyTokenLimit == 4242 })
+	// The update reloaded the local key cache from the DB, which drops the
+	// test-only token.
+	token = addTestKeyWithUser(t, keyCache, auth.RoleOrgAdmin, org.ID, user.ID)
 
 	if err := database.SetKeyModelAccess(ctx, created["id"].(string), []string{testModelName}); err != nil {
 		t.Fatalf("SetKeyModelAccess: %v", err)

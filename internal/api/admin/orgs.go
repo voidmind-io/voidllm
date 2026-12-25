@@ -498,7 +498,29 @@ func (h *Handler) DeleteOrg(c fiber.Ctx) error {
 	}
 
 	h.auditServersDeleted(c, "removed_with_org", id, servers)
-	h.refreshKeyCaches(c.Context(), "delete org", auth.KeyInvalidationOrgPrefix+id)
+
+	// Evict every cached key of the organization by its hash, so the keys stop
+	// authenticating also when the reload below fails. The hashes come from the
+	// database so that keys created on other instances are found too. A lookup
+	// failure is logged and not fatal.
+	hashes, err := h.DB.ListActiveKeyHashesByOrg(c.Context(), id)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "delete org: list key hashes for cache eviction", slog.String("error", err.Error()))
+	}
+	for _, keyHash := range hashes {
+		h.KeyCache.Delete(keyHash)
+	}
+	if h.Redis != nil && len(hashes) > 0 {
+		go h.publishKeyInvalidations("delete org", hashes)
+	}
+
+	// A failed reload leaves whatever is cached: keys the lookup above did not
+	// return, or keys that a load already running has put back. Remove them.
+	if !h.refreshKeyCaches(c.Context(), "delete org", auth.KeyInvalidationOrgPrefix+id) {
+		h.removeCachedKeys(func(ki auth.KeyInfo) bool { return ki.OrgID == id })
+	}
+
+	// Keys go first, see DeleteTeam for the reason.
 	h.refreshPIIPolicies(c)
 	// The org's MCP servers were removed with it.
 	h.afterMCPServersDeleted(c.Context(), servers...)

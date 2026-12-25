@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"sync"
@@ -583,6 +584,36 @@ func (r *Registry) ReplaceModel(oldName string, m Model) {
 	r.addModelLocked(m)
 }
 
+// ReplaceAll makes models the complete content of the registry. It changes
+// nothing and returns false when the registry changed since version was read
+// with Version. Content equal to the current one is kept without raising the
+// version, so cached expansions stay valid. The fallback gate and the upstream
+// model source are not affected.
+func (r *Registry) ReplaceAll(version uint64, models []Model) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.version != version {
+		return false
+	}
+
+	entries := make(map[string]*Model, len(models))
+	aliases := make(map[string]string)
+	for _, m := range models {
+		entry := newEntry(m)
+		entries[entry.Name] = entry
+		for _, alias := range entry.Aliases {
+			aliases[alias] = entry.Name
+		}
+	}
+	if reflect.DeepEqual(entries, r.models) && reflect.DeepEqual(aliases, r.aliases) {
+		return true
+	}
+	r.models, r.aliases = entries, aliases
+	r.rebuildSorted()
+	return true
+}
+
 // addModelLocked inserts or replaces m. It must be called with r.mu held for writing.
 func (r *Registry) addModelLocked(m Model) {
 	// Remove aliases belonging to the existing model with this name, if any.
@@ -592,6 +623,19 @@ func (r *Registry) addModelLocked(m Model) {
 		}
 	}
 
+	entry := newEntry(m)
+	r.models[m.Name] = entry
+
+	for _, alias := range entry.Aliases {
+		r.aliases[alias] = m.Name
+	}
+
+	r.rebuildSorted()
+}
+
+// newEntry builds the registry entry for m. It shares no slice with m, resolves
+// the effective base URLs and classifies the destinations.
+func newEntry(m Model) *Model {
 	aliases := make([]string, len(m.Aliases))
 	copy(aliases, m.Aliases)
 
@@ -608,7 +652,7 @@ func (r *Registry) addModelLocked(m Model) {
 	}
 
 	baseURL := provider.EffectiveBaseURL(m.Provider, m.BaseURL, m.Region)
-	entry := &Model{
+	return &Model{
 		Name:              m.Name,
 		Provider:          m.Provider,
 		Type:              m.Type,
@@ -637,13 +681,6 @@ func (r *Registry) addModelLocked(m Model) {
 		ProbeModel:        m.ProbeModel,
 		MatchPrefix:       m.MatchPrefix,
 	}
-	r.models[m.Name] = entry
-
-	for _, alias := range aliases {
-		r.aliases[alias] = m.Name
-	}
-
-	r.rebuildSorted()
 }
 
 // RemoveModel removes a model by name and all of its aliases from the registry.

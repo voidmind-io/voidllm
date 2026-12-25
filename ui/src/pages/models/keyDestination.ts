@@ -1,14 +1,14 @@
 /**
- * Whether a change of provider or server leaves a stored upstream API key
+ * Whether a change of provider or address leaves a stored upstream API key
  * without an owner. This only helps the person at the form: the server decides,
  * with NewDestination in internal/provider/destination.go.
  */
 import { ApiError } from '../../api/client'
 import { BEDROCK_REGION_PATTERN, normalizeBedrockRegion, type BedrockAuth } from './bedrock'
 
-export const KEY_AGAIN_ERROR = 'Enter the API key again. The stored key belongs to the previous provider or server.'
+export const KEY_AGAIN_ERROR = 'Enter the API key again. The stored key belongs to the previous provider or address.'
 
-export const SERVER_CHANGED_ERROR = 'The server changed meanwhile. Enter the API key again.'
+export const SERVER_CHANGED_ERROR = 'The address changed meanwhile. Enter the API key again.'
 
 const DEFAULT_PORTS: Record<string, string> = { http: '80', https: '443' }
 
@@ -36,8 +36,22 @@ function decodeHost(host: string): string | null {
   }
 }
 
-/** Scheme, host and port of a URL. Anything without a scheme and host is kept as it is. */
-function origin(url: string): string {
+/**
+ * Path, query and fragment as typed: nothing is decoded or cleaned. Trailing
+ * slashes do not count, unless there is a query or fragment.
+ */
+function comparedPath(path: string): string {
+  if (/[?#]/.test(path)) return path
+  let end = path.length
+  while (path[end - 1] === '/') end--
+  return path.slice(0, end)
+}
+
+/**
+ * The address of a URL: scheme, host, port and path, without user name and
+ * password. Anything without a scheme and host is kept as it is.
+ */
+function address(url: string): string {
   const match = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)/i.exec(url)
   if (!match) return url
   const authority = match[2].slice(match[2].lastIndexOf('@') + 1)
@@ -47,14 +61,14 @@ function origin(url: string): string {
   if (host === null) return url
   const scheme = lowerAscii(match[1])
   const port = parts[2]?.replace(/^0+(?=\d)/, '') || DEFAULT_PORTS[scheme] || ''
-  return `${scheme}://${lowerHost(host)}:${port}`
+  return `${scheme}://${lowerHost(host)}:${port}${comparedPath(url.slice(match[0].length))}`
 }
 
-/** Identifies the server a key is sent to. The region counts for Bedrock without a URL only. */
+/** Identifies the address a key is sent to. The region counts for Bedrock without a URL only. */
 export function destinationOf(provider: string, baseUrl: string, region: string): string {
   const regional =
     provider === 'bedrock' && BEDROCK_REGION_PATTERN.test(region) ? `https://bedrock-runtime.${region}.amazonaws.com` : ''
-  return `${provider} ${origin(baseUrl || regional)}`
+  return `${provider} ${address(baseUrl || regional)}`
 }
 
 /** What a stored model or deployment says about itself. */
@@ -94,9 +108,9 @@ export interface KeyState {
   error: string
 }
 
-/** The destination the form shows. */
+/** The destination the form shows. A URL is sent without surrounding spaces. */
 function targetOf(v: KeyValues, keptUrl: string): string {
-  return destinationOf(v.provider, v.baseUrl.trim() || keptUrl, normalizeBedrockRegion(v.region))
+  return destinationOf(v.provider, v.baseUrl.trim() || keptUrl.trim(), normalizeBedrockRegion(v.region))
 }
 
 /**
@@ -123,7 +137,7 @@ export function keyState(v: KeyValues, stored: StoredDestination, keptUrl = ''):
   // A key can be stored after the entry was read; the server's refusal says so.
   const refused = v.refusedFor === target
   const hasKey = stored.has_api_key || refused
-  const moved = target !== destinationOf(stored.provider, stored.base_url ?? '', stored.region ?? '')
+  const moved = target !== destinationOf(stored.provider, stored.base_url?.trim() ?? '', stored.region ?? '')
   const changed = v.changedUnder === target
   const asking =
     !(isBedrock && v.bedrockAuth === 'iam') && !v.apiKey.trim() && (refused || changed || (hasKey && moved))
