@@ -114,11 +114,11 @@ func TestPIIWiring_OrgPolicyTurnsOnWhileGlobalIsOff(t *testing.T) {
 		t.Errorf("the org policy is on, yet the email reached the upstream: %s", up.last())
 	}
 
-	// The same stored policy without the license changes nothing.
+	// The same stored policy stays in force without the license.
 	a, up = newPIIPolicyApp(t, config.PIIConfig{}, entries, false)
 	piiPolicyRequest(t, a)
-	if !strings.Contains(up.last(), piiPolicyEmail) {
-		t.Errorf("without the license the stored policy must be ignored: %s", up.last())
+	if strings.Contains(up.last(), piiPolicyEmail) {
+		t.Errorf("without the license the stored policy must stay in force: %s", up.last())
 	}
 }
 

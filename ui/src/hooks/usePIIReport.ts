@@ -82,8 +82,20 @@ export interface PIIReport {
     configured: boolean
     version: number
     updated_at?: string
+    /**
+     * The organization policy cannot be read: requests that need the filter are
+     * refused, and the other fields describe the server configuration.
+     */
+    unreadable?: boolean
   }
-  teams: { total: number; enabling_pii: number; truncated: boolean; items: PIIReportTeam[] }
+  teams: {
+    total: number
+    enabling_pii: number
+    truncated: boolean
+    items: PIIReportTeam[]
+    /** Teams whose stored policy cannot be read. */
+    unreadable_team_ids?: string[]
+  }
   models: {
     total: number
     unprotected: number

@@ -25,6 +25,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
 	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/sso"
 )
@@ -269,6 +270,16 @@ func TestGetLicense_CatalogStates(t *testing.T) {
 		}, want: all("not_configured", license.FeaturePIINERService, license.FeatureFallbackChains)},
 		{name: "member", lic: dev, role: auth.RoleMember, want: all("", hidden...)},
 		{name: "org admin", lic: dev, role: auth.RoleOrgAdmin, want: all("", hidden...)},
+		// A policy stored under a license stays in force without it.
+		{name: "community with a stored policy", lic: community, modify: func(h *admin.Handler) {
+			unconfigured(h)
+			h.PIIPolicies = proxy.NewPIIPolicyCache(piiGlobalConfig(false))
+			h.PIIPolicies.Load([]piipolicy.Entry{{OrgID: "o1"}})
+		}, want: func() map[string]string {
+			m := all("not_configured", license.CatalogCodeMode)
+			m[license.CatalogPIIMasking] = ""
+			return m
+		}()},
 		{name: "community masking not configured", lic: community, modify: unconfigured, want: all("not_configured", license.CatalogPIIMasking, license.CatalogCodeMode)},
 	}
 	for _, tt := range tests {
