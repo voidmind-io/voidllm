@@ -652,7 +652,8 @@ settings:
   encryption_key: ${VOIDLLM_ENCRYPTION_KEY}
 
   # Enterprise license key. A key stored in the database (entered in the UI or
-  # renewed) wins over this one, see enterprise/license.md.
+  # renewed) wins over this one, except that a paid key issued after a stored
+  # trial replaces it. See enterprise/license.md.
   license: ${VOIDLLM_LICENSE}
   # Or as a file path:
   # license_file: /etc/voidllm/license.jwt

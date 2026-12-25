@@ -189,6 +189,58 @@ func supersedes(ctx context.Context, db SettingsReadWriter, instanceID string, i
 	return lic, nil
 }
 
+// ReplaceStoredTrial applies the one case in which the configured key wins over
+// the stored one at the start: both are valid for this installation, stored is a
+// trial, configured is a paid key and was issued after the trial. It then writes
+// configured over the trial, so the instances that share the database take it
+// over like an activation, and returns it. In every other case it returns
+// stored.
+//
+// The write happens only while the trial is still stored. When another value is
+// found, it is read and judged once more. An error means that configured wins
+// but could not be stored.
+func ReplaceStoredTrial(ctx context.Context, db SettingsReadWriter, stored, configured, instanceID string) (string, error) {
+	for range 2 {
+		if !paidAfterTrial(ctx, db, stored, configured, instanceID) {
+			return stored, nil
+		}
+		swapped, err := db.CompareAndSwapSetting(ctx, licenseSetting, stored, configured)
+		if err != nil {
+			return "", fmt.Errorf("replace stored trial: %w", err)
+		}
+		if swapped {
+			return configured, nil
+		}
+		if stored, err = db.GetSetting(ctx, licenseSetting); err != nil {
+			return "", fmt.Errorf("read stored license: %w", err)
+		}
+	}
+	if !paidAfterTrial(ctx, db, stored, configured, instanceID) {
+		return stored, nil
+	}
+	return "", errors.New("replace stored trial: the stored key kept changing")
+}
+
+// paidAfterTrial reports whether configured is a valid paid key that was issued
+// after the valid trial key stored. A trial whose end cannot be looked up counts
+// as valid, as at the start.
+func paidAfterTrial(ctx context.Context, db SettingsReadWriter, stored, configured, instanceID string) bool {
+	trial, err := ValidateKeyForInstance(stored, instanceID)
+	if err != nil || !IsTrial(trial) || errors.Is(CheckTrialNotEnded(ctx, db, trial), ErrTrialEnded) {
+		return false
+	}
+	paid, err := ValidateKeyForInstance(configured, instanceID)
+	if err != nil || IsTrial(paid) {
+		return false
+	}
+	before, err := InspectKey(stored)
+	if err != nil || before.IssuedAt.IsZero() {
+		return false
+	}
+	after, err := InspectKey(configured)
+	return err == nil && after.IssuedAt.After(before.IssuedAt)
+}
+
 // StartSync runs Sync every cfg.Interval and whenever cfg.Trigger fires. The
 // returned function stops the goroutine and blocks until it exits.
 func StartSync(holder *Holder, cfg SyncConfig) func() {

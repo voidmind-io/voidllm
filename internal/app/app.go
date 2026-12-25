@@ -286,12 +286,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			slog.String("error", cachedErr.Error()))
 	}
 
-	// Prefer DB-cached key (refreshed by heartbeat), fall back to config.
-	licenseKey := configKey
-	if cachedKey != "" {
-		licenseKey = cachedKey
-	}
-
 	// The instance ID binds trial keys to this installation. If it cannot be
 	// resolved, bound trial keys are rejected while unbound keys still work.
 	licenseInstanceID, instErr := license.GetOrCreateInstanceID(ctx, database)
@@ -299,6 +293,24 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		log.LogAttrs(ctx, slog.LevelWarn, "license: instance ID unavailable, bound trial keys will be rejected",
 			slog.String("error", instErr.Error()))
 		licenseInstanceID = ""
+	}
+
+	// A paid key bought after the stored trial takes its place before anything
+	// uses the stored key.
+	if !enterpriseDev {
+		next, err := license.ReplaceStoredTrial(ctx, database, cachedKey, configKey, licenseInstanceID)
+		if err != nil {
+			log.LogAttrs(ctx, slog.LevelWarn, "license: failed to store the configured key, using it for this run",
+				slog.String("error", err.Error()))
+			next = ""
+		}
+		cachedKey = next
+	}
+
+	// Prefer DB-cached key (refreshed by heartbeat), fall back to config.
+	licenseKey := configKey
+	if cachedKey != "" {
+		licenseKey = cachedKey
 	}
 
 	loadLicense := func(key string) license.License {
@@ -320,7 +332,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	}
 
 	if !enterpriseDev && licenseKey == cachedKey {
-		warnUnusedConfiguredKey(ctx, log, lic, cachedKey, configKey, licenseInstanceID)
+		warnUnusedConfiguredKey(ctx, log, lic, configKey, licenseInstanceID)
 	}
 
 	licHolder := license.NewHolder(lic)
@@ -1624,13 +1636,14 @@ func warnGuardedDestinationsDirect(log *slog.Logger, proxyGuarded bool) {
 
 // warnUnusedConfiguredKey logs that the configured license key is not used
 // because the stored one, whose License is stored, wins. It does so only when
-// both are different, valid, paid keys. No key is logged.
-func warnUnusedConfiguredKey(ctx context.Context, log *slog.Logger, stored license.License, storedKey, configKey, instanceID string) {
-	if configKey == "" || configKey == storedKey || stored.Edition() != license.EditionEnterprise || license.IsTrial(stored) {
+// both are valid paid keys of different licenses: a renewal keeps the license
+// ID. No key is logged.
+func warnUnusedConfiguredKey(ctx context.Context, log *slog.Logger, stored license.License, configKey, instanceID string) {
+	if stored.Edition() != license.EditionEnterprise || license.IsTrial(stored) {
 		return
 	}
 	configured, err := license.ValidateKeyForInstance(configKey, instanceID)
-	if err != nil || license.IsTrial(configured) {
+	if err != nil || license.IsTrial(configured) || license.LicenseID(configured) == license.LicenseID(stored) {
 		return
 	}
 	log.LogAttrs(ctx, slog.LevelWarn, "license: the configured key is not used, the key stored in the database wins")

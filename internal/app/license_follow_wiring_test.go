@@ -17,6 +17,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/licensetest"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
@@ -29,7 +30,7 @@ const followScenarioEnv = "VOIDLLM_TEST_LICENSE_FOLLOW"
 // TestNew_LicenseFollowUps checks, through the real startup path, what follows
 // a license that changes while the process runs.
 func TestNew_LicenseFollowUps(t *testing.T) {
-	for _, scenario := range []string{"yaml_fallback", "unreachable_redis", "lapsed_trial"} {
+	for _, scenario := range []string{"yaml_fallback", "unreachable_redis", "lapsed_trial", "paid_over_trial"} {
 		t.Run(scenario, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestNewLicenseFollowChild$", "-test.v")
 			cmd.Env = append(os.Environ(), followScenarioEnv+"="+scenario)
@@ -70,8 +71,80 @@ func TestNewLicenseFollowChild(t *testing.T) {
 		if err != nil || !used {
 			t.Errorf("trial that ran out while stopped: recorded = %v, error = %v", used, err)
 		}
+	case "paid_over_trial":
+		sign := func(id string, trial bool, issued time.Duration) string {
+			claims := licensetest.NewEnterpriseClaims(nil)
+			claims.ID, claims.Trial = id, trial
+			claims.IssuedAt = jwt.NewNumericDate(time.Now().Add(issued))
+			return licensetest.SignTestJWT(t, priv, claims)
+		}
+		followPaidOverTrial(t, sign("trial", true, -2*time.Hour), sign("paid", false, -time.Hour))
 	default:
 		t.Fatalf("unknown scenario %q", scenario)
+	}
+}
+
+// followPaidOverTrial starts with a trial stored in the database and a paid key
+// in the configuration that was issued after it.
+func followPaidOverTrial(t *testing.T, trial, paid string) {
+	path := filepath.Join(t.TempDir(), "voidllm.yaml")
+	yaml := `
+server:
+  proxy:
+    port: 0
+settings:
+  license: "` + paid + `"
+  admin_key: ` + strings.Repeat("a", 32) + `
+  encryption_key: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+database:
+  driver: sqlite
+  dsn: ` + filepath.Join(filepath.Dir(path), "v.db") + `
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, _, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// The database of an earlier run, on which the trial was activated.
+	earlier, err := db.Open(t.Context(), cfg.Database)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := db.RunMigrations(t.Context(), earlier.SQL(), earlier.Dialect(), log); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := earlier.SetSetting(t.Context(), "license_jwt", trial); err != nil {
+		t.Fatalf("store the trial: %v", err)
+	}
+	if err := earlier.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+
+	a, err := New(cfg, log, false)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { a.cleanup(t.Context()) })
+
+	stored, err := a.database.GetSetting(t.Context(), "license_jwt")
+	if err != nil || stored != paid {
+		t.Errorf("paid key stored = %v, error = %v", stored == paid, err)
+	}
+	if lic := a.licHolder.Load(); license.LicenseID(lic) != "paid" || license.IsTrial(lic) || a.rawLicenseKey != paid {
+		t.Errorf("license in force = %q, want the paid one", license.LicenseID(lic))
+	}
+	// Start gives the holder its key when it starts the heartbeat.
+	if err := a.licHolder.Activate(a.licHolder.Load(), a.rawLicenseKey, nil); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if license.Sync(t.Context(), a.licHolder, license.SyncConfig{DB: a.database, Log: log}) {
+		t.Error("a sync replaced the license")
+	}
+	if used, err := license.HasEndedTrial(t.Context(), a.database); err != nil || used {
+		t.Errorf("replaced trial recorded as ended = %v, error = %v", used, err)
 	}
 }
 

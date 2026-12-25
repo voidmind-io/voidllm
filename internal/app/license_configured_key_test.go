@@ -19,13 +19,17 @@ func TestWarnUnusedConfiguredKey(t *testing.T) {
 		return licensetest.SignTestJWT(t, priv, claims)
 	}
 	paid, other, trial := sign("paid", false), sign("other", false), sign("trial", true)
+	claims := licensetest.NewEnterpriseClaims(nil)
+	claims.ID, claims.MaxTeams = "paid", 7
+	renewal := licensetest.SignTestJWT(t, priv, claims)
 
 	tests := []struct {
 		name               string
 		stored, configured string
 		want               bool
 	}{
-		{"two paid keys", paid, other, true},
+		{"two paid licenses", paid, other, true},
+		{"a renewal of the same license", renewal, paid, false},
 		{"the same key", paid, paid, false},
 		{"nothing configured", paid, "", false},
 		{"configured is no key", paid, "not-a-key", false},
@@ -37,7 +41,7 @@ func TestWarnUnusedConfiguredKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			warnUnusedConfiguredKey(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)),
-				license.Verify(tt.stored, false), tt.stored, tt.configured, "i")
+				license.Verify(tt.stored, false), tt.configured, "i")
 			if got := strings.Contains(logs.String(), "the configured key is not used"); got != tt.want {
 				t.Errorf("warned = %v, want %v", got, tt.want)
 			}
