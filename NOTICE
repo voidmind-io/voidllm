@@ -1,10 +1,13 @@
 VoidLLM
-Copyright (c) Christian Romeni (VoidMind)
+Copyright (c) 2026 Christian Romeni (VoidMind)
 
 This product includes software and data derived from third party sources.
-The sections below give the required notices. The VoidLLM license in the
-LICENSE file applies to the VoidLLM code as a whole; the notices here apply to
-the parts named.
+The sections below give the required notices; they apply to the parts named.
+
+VoidLLM itself is licensed under the Apache License 2.0, see the LICENSE file,
+except for the files that carry the line
+"SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise", which are under the
+VoidLLM Enterprise License, see the LICENSE-ENTERPRISE file.
 
 --------------------------------------------------------------------------------
 Presidio (MIT License)

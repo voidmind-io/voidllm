@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { Button } from '../../../ui/Button'
 import { LANGUAGES, messages } from './locale'
 import type { Language } from './locale'

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package admin
 
 import "testing"

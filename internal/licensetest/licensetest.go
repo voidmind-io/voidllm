@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package licensetest provides test helpers for packages that need to generate
 // valid VoidLLM enterprise license JWTs in tests. It uses go:linkname to swap
 // the license package's embedded Ed25519 public key so that ValidateKey

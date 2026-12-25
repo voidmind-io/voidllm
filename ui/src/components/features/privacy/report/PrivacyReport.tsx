@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useEffect } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../../../../api/client'

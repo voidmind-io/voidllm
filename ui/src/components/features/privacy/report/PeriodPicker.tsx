@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useState } from 'react'
 import { REPORT_PRESETS, validateDates } from '../../../../lib/reportPeriod'
 import type { DateErrors, ReportPeriod } from '../../../../lib/reportPeriod'

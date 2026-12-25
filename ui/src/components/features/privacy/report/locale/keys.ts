@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 /*
  * The stable values of the report that have words of their own. Every language
  * words each of them: its maps are records over these types, so a missing one

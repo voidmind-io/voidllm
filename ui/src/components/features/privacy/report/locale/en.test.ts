@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { describe, expect, it } from 'vitest'
 import { en as t } from './en'
 

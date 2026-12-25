@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { Navigate } from 'react-router-dom'
 import { PrivacyManager } from '../components/features/privacy/PrivacyView'
 import { useMe } from '../hooks/useMe'

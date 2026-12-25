@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package redis provides a Redis client wrapper for VoidLLM with key prefixing,
 // distributed rate limiting, token budget tracking, and cache invalidation
 // pub/sub. All operations accept a context.Context as the first parameter.

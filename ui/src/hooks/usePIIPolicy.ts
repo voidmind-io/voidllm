@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient, { ApiError, apiStatus } from '../api/client'
 import { resolveRange } from '../lib/timeRange'

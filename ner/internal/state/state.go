@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package state is the small store of serve mode: a few string settings in
 // one JSON file. It implements license.SettingsReadWriter. A store that cannot
 // use its directory keeps the settings in memory, so the helper always starts.

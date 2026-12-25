@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 /** Names of the statistics categories of replaced values. */
 const labels = {
   NAME: 'Person names',

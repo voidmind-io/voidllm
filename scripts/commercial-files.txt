@@ -1,0 +1,72 @@
+# Files under the VoidLLM Enterprise License (LICENSE-ENTERPRISE), one git
+# pathspec per line; ":!path" takes a file out again. Every file matched here
+# carries the SPDX header in line 1, and no other file does.
+# scripts/check-license-headers.sh checks both.
+
+# Budget alerts
+internal/alerts/*
+internal/api/admin/budget_alerts*.go
+internal/db/budget_alerts*.go
+ui/src/components/features/BudgetAlertsView*
+ui/src/hooks/useBudgetAlerts.ts
+ui/src/pages/OrgAlertsTab.tsx
+ui/src/pages/OrgDetailAlertsTab.tsx
+
+# Cost reports
+ui/src/pages/CostReportsPage*
+
+# PII governance
+internal/api/admin/pii_*.go
+internal/api/admin/export_pii_report_test.go
+internal/db/pii_report*.go
+ui/src/components/features/privacy/*
+:!ui/src/components/features/privacy/LoadError.tsx
+ui/src/hooks/usePIIPolicy.ts
+ui/src/hooks/usePIIReport.ts
+ui/src/lib/reportPeriod*
+ui/src/pages/*Privacy*
+
+# SSO
+internal/sso/*
+internal/api/admin/org_sso*.go
+internal/api/admin/oidc*.go
+internal/db/org_sso*.go
+ui/src/pages/SSOConfigPage*
+ui/src/pages/SSOUpgradePrompt.test.tsx
+ui/src/pages/OrgDetailSSOTab*
+ui/src/hooks/useOrgSSO*
+
+# Audit log
+internal/audit/*
+internal/api/admin/audit*.go
+internal/db/audit*.go
+internal/app/mcp_oauth_audit.go
+ui/src/pages/AuditLogPage*
+ui/src/hooks/useAuditLog*
+ui/src/components/features/audit/*
+
+# OpenTelemetry tracing
+internal/otel/otel.go
+internal/proxy/pii_trace*.go
+
+# Redis (multiple instances)
+internal/redis/*
+internal/ratelimit/redis_*.go
+
+# Fallback chains
+internal/proxy/fallback.go
+internal/db/fallback_cycle*.go
+
+# PII detection as a service
+internal/pii/ner/remote*.go
+internal/app/pii_ner_remote*.go
+ner/internal/licensing/*
+ner/internal/state/*
+ner/internal/secretfile/*
+ner/internal/server/tcp*.go
+ner/cmd/voidllm-ner/serve*.go
+ner/cmd/voidllm-ner/healthcheck.go
+
+# License check
+internal/license/*
+internal/licensetest/*

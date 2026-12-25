@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 /**
  * The period of a data protection report, as kept in its URL: a preset
  * (?range=30d) or two UTC days (?from=2026-01-01&to=2026-03-31, both included).

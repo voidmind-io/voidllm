@@ -1,0 +1,74 @@
+VoidLLM Enterprise License
+
+Copyright (c) 2026 Christian Romeni (VoidMind)
+
+1. What this license covers
+
+This license applies to the files of VoidLLM that carry the line
+"SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise" (the "Enterprise Files"),
+in source form and as part of a compiled version. All other files of VoidLLM are
+licensed under the Apache License 2.0, see the LICENSE file. Third party
+components keep their own licenses, see the NOTICE file.
+
+2. What you may do without a subscription
+
+You may, free of charge:
+
+a) read and copy the Enterprise Files;
+b) run VoidLLM, also in production, as published by VoidMind and with the
+   features that it makes available without a license key. This includes the
+   parts of the Enterprise Files that run in every installation, and access to
+   data and settings that were created while a license key was valid;
+c) modify the Enterprise Files and run them with all features for development
+   and testing, but not in production;
+d) pass on unmodified copies of VoidLLM, in source or compiled form, together
+   with this license.
+
+3. What needs a subscription
+
+Using the features that VoidLLM makes available only with a license key in
+production requires a valid VoidLLM Pro or Enterprise subscription, a trial, or
+another written agreement with VoidMind that covers these features. With it you
+may also run modified Enterprise Files in production, within the scope of your
+plan and for as long as it is valid.
+
+4. What you may not do
+
+a) You may not remove, change, disable or work around the license key check in
+   the Enterprise Files, or use another way to make features available in
+   production that your license key does not cover.
+b) You may not offer the Enterprise Files, or features that they provide, to
+   third parties as a hosted or managed service, unless VoidMind has agreed in
+   writing.
+c) You may not sell, rent or sublicense the Enterprise Files, or pass on
+   modified copies of them. Changes proposed to the VoidLLM project itself are
+   allowed.
+d) You may not remove or change copyright and license notices.
+
+5. Your changes
+
+You keep the rights to your own changes. They may be used only together with the
+Enterprise Files and under the terms of this license.
+
+6. Names
+
+This license grants no right to use the names and logos "VoidLLM" and
+"VoidMind", except to state truthfully where the software comes from.
+
+7. End of this license
+
+If you violate this license, your rights under it end. They come back if you
+stop the violation within 30 days after you learn of it.
+
+8. No warranty
+
+The Enterprise Files are provided "as is", without warranty of any kind, express
+or implied. As far as the law allows, VoidMind and the authors are not liable for
+any damage arising from them or from their use. Agreements in a subscription
+contract and liability that the law does not allow to be excluded remain
+unaffected.
+
+9. Earlier versions
+
+Versions of VoidLLM published under the Business Source License 1.1 stay under
+that license.

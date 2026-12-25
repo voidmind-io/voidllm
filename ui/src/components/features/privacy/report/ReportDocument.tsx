@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import type { ReactNode } from 'react'
 import type { PIIReport, PIIReportModel, PIIReportSwitch, PIIReportTeam } from '../../../../hooks/usePIIReport'
 import { cn } from '../../../../lib/utils'

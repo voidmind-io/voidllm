@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { createContext, useContext } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { de } from './de'

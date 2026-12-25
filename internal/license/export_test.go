@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package license
 
 // This file is intentionally empty. Internal test helpers (newTestKeypair,

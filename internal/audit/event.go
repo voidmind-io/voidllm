@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package audit provides async audit logging for admin API mutations.
 // Events are collected in a buffered channel and flushed to the database in
 // batches, following the same pattern as the usage logger. The proxy hot path

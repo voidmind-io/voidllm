@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package audit_test
 
 // End-to-end redaction tests for the audit middleware. These tests send a real

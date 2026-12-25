@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { Navigate } from 'react-router-dom'
 import { BudgetAlertsView } from '../components/features/BudgetAlertsView'
 import { useMe } from '../hooks/useMe'

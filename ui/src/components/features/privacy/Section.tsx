@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import type { ReactNode } from 'react'
 
 export interface SectionProps {

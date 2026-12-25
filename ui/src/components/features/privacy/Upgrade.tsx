@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { UpgradePrompt } from '../../ui/UpgradePrompt'
 
 export function Upgrade() {

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { shortenId } from '../../../../../lib/utils'
 import type { DateError } from '../../../../../lib/reportPeriod'
 import type { TypeId } from '../../typeLabels'

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { RULES } from '../privacy/policyForm'
 import type { PIIRuleKey, PIIScope } from '../../../hooks/usePIIPolicy'
 

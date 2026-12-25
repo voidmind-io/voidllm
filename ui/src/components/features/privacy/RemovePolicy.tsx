@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useRef, useState } from 'react'
 import { ApiError } from '../../../api/client'
 import { useDeletePIIPolicy } from '../../../hooks/usePIIPolicy'
