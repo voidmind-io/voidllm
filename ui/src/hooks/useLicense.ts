@@ -62,6 +62,15 @@ const ENDED_RETRIES = 5
 const MAX_TIMER_MS = 2 ** 31 - 1
 
 /**
+ * The License page announces the end of a paid license from this much time
+ * left. The heartbeat renews a short-term key once less than 7 days are left,
+ * and it may be up to two days until it runs. GET /license does not say whether
+ * a key is renewed that way, so four days is chosen so that a normal renewal is
+ * over by then. It does not prove that a renewal failed.
+ */
+export const END_NOTICE_MS = 4 * 24 * 60 * 60 * 1000
+
+/**
  * Milliseconds left at the monotonic time `at`, counted from the duration the
  * server sent, so the client's wall clock has no say. Null without an expiry.
  */
@@ -87,6 +96,26 @@ function expiryRefetchDelay(license: LicenseInfo | undefined): number | false {
   return -left < EXPIRY_RETRY_MS ? EXPIRY_RETRY_SOON_MS : EXPIRY_RETRY_MS
 }
 
+/**
+ * Time until a paid license should be asked for again because its end has come
+ * close: the key may have been renewed since the last answer. False once an
+ * answer was read that close to the end, and after a request made since then
+ * has failed, so that neither repeats it.
+ */
+function endNoticeRefetchDelay(
+  license: LicenseInfo | undefined,
+  dataUpdatedAt: number,
+  errorUpdatedAt: number,
+): number | false {
+  if (license === undefined || license.trial === true || license.valid === false) return false
+  if (typeof license.expires_in_seconds !== 'number') return false
+  const untilNear = license.expires_in_seconds * 1000 - END_NOTICE_MS
+  if (untilNear < 0 || errorUpdatedAt > dataUpdatedAt + untilNear) return false
+  const left = licenseRemainingMs(license, performance.now()) ?? 0
+  // A second past the mark, so that the answer is below it.
+  return Math.min(Math.max(0, left - END_NOTICE_MS) + 1000, MAX_TIMER_MS)
+}
+
 /** Whether the license's time is up and the server has not reported it as ended yet. */
 function awaitsEnd(license: LicenseInfo | undefined): boolean {
   if (license === undefined || license.expired === true || license.valid === false) return false
@@ -101,8 +130,8 @@ function piiNerRefetchDelay(license: LicenseInfo | undefined): number | false {
 }
 
 /**
- * The license. watchLive refetches what changes on its own: the expiry and the
- * detection container. A hidden tab skips the timed requests, so returning to
+ * The license. watchLive refetches what changes on its own: the expiry, a
+ * renewal shortly before it and the detection container. A hidden tab skips the timed requests, so returning to
  * it (or to the network) after the time is up asks again although the cached
  * answer still counts as fresh.
  */
@@ -128,7 +157,12 @@ export function useLicense({ watchLive = false }: { watchLive?: boolean } = {}) 
     refetchOnReconnect: onReturn,
     refetchInterval: (query) => {
       if (!watchLive) return false
-      const delays = [expiryRefetchDelay(query.state.data), piiNerRefetchDelay(query.state.data)]
+      const { data, dataUpdatedAt, errorUpdatedAt } = query.state
+      const delays = [
+        expiryRefetchDelay(data),
+        endNoticeRefetchDelay(data, dataUpdatedAt, errorUpdatedAt),
+        piiNerRefetchDelay(data),
+      ]
         .filter((d): d is number => d !== false)
       return delays.length > 0 ? Math.min(...delays) : false
     },

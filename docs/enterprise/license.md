@@ -110,10 +110,12 @@ VoidLLM can run with a license key that is valid for a long term on a host witho
 
 Enter the key in any of the ways under [Activate](#activate), or under System -> License in the UI.
 
-Without access to the license server:
+When no instance that shares the database can reach the license server:
 
 - the key is not renewed automatically,
 - a trial that was ended early is not noticed.
+
+One instance that can reach it is enough for all of them.
 
 Before the key ends, enter the new one under System -> License. A key that was entered in the UI or renewed by the heartbeat is stored in the database, and a stored paid key wins over `VOIDLLM_LICENSE`, `settings.license` and `settings.license_file` for as long as it is valid. Changing only the configuration does not replace it. In the last four days of a paid license the License page shows a notice with the end date.
 

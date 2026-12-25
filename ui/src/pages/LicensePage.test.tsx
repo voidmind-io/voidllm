@@ -741,9 +741,19 @@ describe('LicensePage notice before a paid license ends', () => {
     plan: 'pro',
     max_orgs: -1,
     max_teams: -1,
+    features: ['cost_reports'],
+    entitled_features: ['cost_reports'],
+    days_left: Math.floor(ms / DAY),
     ...expiring(ms),
     ...extra,
   })
+
+  /** What an Enterprise license adds: it includes the detection service. */
+  const ENTERPRISE = {
+    plan: 'enterprise',
+    features: ['cost_reports', 'multi_instance'],
+    entitled_features: ['cost_reports', 'multi_instance', 'pii_ner_service'],
+  }
 
   beforeEach(() => {
     vi.unstubAllGlobals()
@@ -768,19 +778,29 @@ describe('LicensePage notice before a paid license ends', () => {
     expect(screen.queryByText(NOTICE)).not.toBeInTheDocument()
   }
 
-  it.each(['pro', 'enterprise'])('names the end date and what to do for %s', async (plan) => {
-    const license = paid(3 * DAY + HOUR, { plan })
+  it.each([
+    ['pro', {}],
+    ['enterprise', ENTERPRISE],
+  ])('names the end date and what to do for %s', async (_, extra) => {
+    const license = paid(3 * DAY + HOUR, extra)
     await show(license)
     expect(await screen.findByText(NOTICE)).toHaveTextContent(
       `Your license expires in 3 days (${formatDate(license.expires_at as string)}).`,
     )
-    expect(screen.getByText(/Enter a new license key on this page before then/)).toBeInTheDocument()
-    expect(screen.queryByText(/voidllm-ner/)).not.toBeInTheDocument()
+    expect(screen.getByText(
+      'If your license renews automatically, check that VoidLLM can reach license.voidllm.ai. Otherwise enter a new key on this page before the end.',
+    )).toBeInTheDocument()
   })
 
-  it('mentions the detection container of a sidecar setup', async () => {
-    await show(paid(2 * DAY, { pii_ner: { mode: 'sidecar', state: 'ready' } }))
-    expect(await screen.findByText(/voidllm-ner container needs the new key separately/)).toBeInTheDocument()
+  it('says to replace a separate key of the detection container with Enterprise', async () => {
+    await show(paid(2 * DAY, { ...ENTERPRISE, pii_ner: { mode: 'sidecar', state: 'ready' } }))
+    expect(await screen.findByText(/A key entered for the voidllm-ner container separately must be replaced there too/)).toBeInTheDocument()
+  })
+
+  it('does not mention the detection container when Pro runs a sidecar', async () => {
+    await show(paid(2 * DAY, { pii_ner: { mode: 'sidecar', state: 'license_required' } }))
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    expect(screen.queryByText(/voidllm-ner/)).not.toBeInTheDocument()
   })
 
   it('stays silent while a normal renewal can still be on its way', async () => {
@@ -803,5 +823,101 @@ describe('LicensePage notice before a paid license ends', () => {
   it('leaves an expired license to the expired notice', async () => {
     await expectNoNoticeFor({ ...COMMUNITY, expired: true, days_left: 0, ...expiring(-DAY) })
     expect(screen.getByText(/Your license has expired/)).toBeInTheDocument()
+  })
+})
+
+describe('LicensePage notice on a page left open', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const NOTICE = /Your license expires/
+
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    window.dispatchEvent(new Event('visibilitychange'))
+  })
+
+  /** A server whose key ends 4 days and 10 seconds from now until `renew` or `failing` changes that. */
+  function server() {
+    let end = performance.now() + 4 * DAY + 10_000
+    const state = {
+      calls: 0,
+      failing: false,
+      renew: () => { end += 30 * DAY },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (!url.endsWith('/api/v1/license')) {
+        const body = url.endsWith('/api/v1/me') ? ME_ADMIN : {}
+        return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+      }
+      state.calls += 1
+      if (state.failing) {
+        const body = { error: { code: 'internal_error', message: 'unavailable' } }
+        return { ok: false, status: 500, statusText: 'Internal Server Error', json: () => Promise.resolve(body) }
+      }
+      const left = end - performance.now()
+      const body = {
+        ...COMMUNITY,
+        edition: 'enterprise',
+        plan: 'pro',
+        ...expiring(left),
+        expires_in_seconds: Math.ceil(left / 1000),
+      }
+      return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+    }))
+    return state
+  }
+
+  const advance = (ms: number) => act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+
+  async function open() {
+    const srv = server()
+    renderPage()
+    await screen.findByRole('heading', { name: 'Current Plan' })
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument()
+    return srv
+  }
+
+  it('shows no notice when the key was renewed meanwhile', async () => {
+    const srv = await open()
+    srv.renew()
+    await advance(15_000)
+    expect(srv.calls).toBe(2)
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument()
+    await advance(5 * 60_000)
+    expect(srv.calls).toBe(2)
+  })
+
+  it('shows the notice after one more answer when nothing changed', async () => {
+    const srv = await open()
+    await advance(15_000)
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    expect(srv.calls).toBe(2)
+    await advance(5 * 60_000)
+    expect(srv.calls).toBe(2)
+  })
+
+  it('asks once when that request fails and shows the notice after a later answer', async () => {
+    const srv = await open()
+    srv.failing = true
+    await advance(15_000)
+    await advance(6 * 60_000)
+    expect(srv.calls).toBe(2)
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument()
+
+    srv.failing = false
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    expect(srv.calls).toBe(3)
   })
 })

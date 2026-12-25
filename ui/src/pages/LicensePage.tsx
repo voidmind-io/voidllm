@@ -10,7 +10,7 @@ import { StatCard } from '../components/ui/StatCard'
 import { Card, Section } from '../components/ui/Card'
 import { FeatureGroups } from '../components/features/license/FeatureGroups'
 import { useMe } from '../hooks/useMe'
-import { useLicense, useActivateLicense } from '../hooks/useLicense'
+import { END_NOTICE_MS, useLicense, useActivateLicense } from '../hooks/useLicense'
 import type { LicenseFeature, LicenseInfo } from '../hooks/useLicense'
 import { useLicenseClock } from '../hooks/useLicenseClock'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
@@ -249,12 +249,6 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
   )
 }
 
-// The license heartbeat renews a short-term key once less than 7 days are left,
-// and it may be up to two days until it runs. GET /license does not say whether
-// a key is renewed that way, so the notice starts only after a normal renewal
-// has happened.
-const END_NOTICE_MS = 4 * 24 * 60 * 60 * 1000
-
 // ---------------------------------------------------------------------------
 // LicenseStatusBanners
 // ---------------------------------------------------------------------------
@@ -387,17 +381,22 @@ function LicenseLifecycleBanner({ license, remainingMs }: { license: LicenseInfo
       </div>
     )
   }
-  // Only a paid license gets here: community and dev have no expiry.
-  if (license.expires_at != null && remainingMs !== null && remainingMs < END_NOTICE_MS) {
-    const helper = license.pii_ner !== undefined && license.pii_ner.mode !== 'managed'
+  // Only a paid license gets here: community and dev have no expiry. The answer
+  // itself has to be that close to the end: an older one may predate a renewal.
+  const answeredSeconds = license.expires_in_seconds
+  if (license.expires_at != null && answeredSeconds !== undefined && answeredSeconds * 1000 < END_NOTICE_MS) {
+    const helper =
+      license.entitled_features?.includes('pii_ner_service') === true &&
+      license.pii_ner !== undefined &&
+      license.pii_ner.mode !== 'managed'
     return (
       <div className="mb-6">
         <Banner
           variant="warning"
           title={`Your license ${timeLeft} (${formatDate(license.expires_at)}).`}
           description={[
-            'Enter a new license key on this page before then. If your license renews automatically, check that VoidLLM can reach license.voidllm.ai.',
-            helper ? 'The voidllm-ner container needs the new key separately.' : '',
+            'If your license renews automatically, check that VoidLLM can reach license.voidllm.ai. Otherwise enter a new key on this page before the end.',
+            helper ? 'A key entered for the voidllm-ner container separately must be replaced there too.' : '',
           ].join(' ').trim()}
         />
       </div>
