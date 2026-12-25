@@ -118,13 +118,14 @@ func TestMCPServer_TeamMachineKeyFields(t *testing.T) {
 	const alias = "cannot change the alias of an MCP server"
 	tests := []struct {
 		name    string
-		body    map[string]any
+		body    any
 		message string
 	}{
 		{"alias, current", map[string]any{"alias": before.Alias}, alias},
 		{"alias, new", map[string]any{"alias": "other"}, alias},
 		{"url, current", map[string]any{"url": before.URL}, address + "url"},
 		{"url, new", map[string]any{"url": "https://elsewhere.example"}, address + "url"},
+		{"url in another letter case", json.RawMessage(`{"URL":"https://elsewhere.example"}`), address + "url"},
 		{"url with allowed name", map[string]any{"name": "renamed", "url": before.URL}, address + "url"},
 		{"alias with allowed fields", map[string]any{"name": "renamed", "code_mode_enabled": true, "alias": "other"}, alias},
 		{"oauth_token_url", map[string]any{"oauth_token_url": before.OAuthTokenURL}, address + "oauth_token_url"},
@@ -159,6 +160,24 @@ func TestMCPServer_TeamMachineKeyFields(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A field sent as null counts as not sent.
+func TestMCPServer_TeamMachineKeyNullAddress(t *testing.T) {
+	t.Parallel()
+	f := newTeamSignInFixture(t, "MachineNullAddress")
+	before := f.storedServer(t, f.srvA.ID)
+
+	for who, key := range f.teamMachineKeys(t) {
+		body := json.RawMessage(`{"url":null,"name":"` + who + `"}`)
+		if status, resp := f.call(t, http.MethodPatch, "/api/v1/mcp-servers/"+f.srvA.ID, key, body); status != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200; body %s", who, status, resp)
+		}
+		after := f.storedServer(t, f.srvA.ID)
+		if after.Name != who || after.URL != before.URL {
+			t.Errorf("%s: name = %q, url = %q, want %q and %q", who, after.Name, after.URL, who, before.URL)
+		}
 	}
 }
 

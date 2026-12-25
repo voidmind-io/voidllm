@@ -540,9 +540,12 @@ func TestListActiveKeyHashesByOrg(t *testing.T) {
 		}
 		check("after the deletion")
 
-		records, _, err := d.LoadAllActiveKeys(ctx)
+		records, skipErrors, err := d.LoadAllActiveKeys(ctx)
 		if err != nil {
 			t.Fatalf("LoadAllActiveKeys: %v", err)
+		}
+		if len(skipErrors) != 0 {
+			t.Fatalf("LoadAllActiveKeys: skipped rows: %v", skipErrors)
 		}
 		var loaded []string
 		for _, r := range records {

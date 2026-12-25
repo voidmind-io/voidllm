@@ -92,12 +92,14 @@ A team key or a service account of a team has limited rights on the servers of i
 
 | Allowed | Refused with 403 |
 |---|---|
-| Read the servers, their tool lists and blocklist | Delete, activate or deactivate a server |
-| Change `name`, `code_mode_enabled` and `protocol_version` | Change `alias`, `url`, `auth_type`, `auth_header`, `auth_token` or any `oauth_` field |
+| Read the servers, their tool lists and blocklist (see below for sign-in per user) | Delete, activate or deactivate a server |
+| Change `name`, `code_mode_enabled` and `protocol_version` | Change `alias`, `url`, `auth_type`, `auth_header`, `auth_token`, `oauth_token_url`, `oauth_client_id`, `oauth_client_secret`, `oauth_scopes` or `oauth_client_registration` |
 | Block a tool | Unblock a tool |
-| Refresh the tool list and test the connection | Run OAuth discovery again |
+| Refresh the tool list (see below) and test the connection | Run OAuth discovery again |
 
-A `PATCH` is refused as soon as it carries one of the refused fields, also with the current value, and then nothing is changed. Send only the fields you want to change. These keys receive the server URL reduced to scheme, host and port. For everything else use the user key of a team admin or an org-level service account.
+A `PATCH` that sets one of the refused fields is refused, also with the current value, and then nothing is changed. A field sent as `null` counts as not sent, and unknown fields are ignored, as for every caller. Send only the fields you want to change. These keys receive the server URL reduced to scheme, host and port. For everything else use the user key of a team admin or an org-level service account.
+
+Servers with sign-in per user (`auth_type: oauth_user`) list and refresh tools with the account of the calling user. Team keys and service accounts have no user: for them a refresh answers 409 `oauth_connection_required`, and so does the tool list of an active server of this kind.
 
 ### Deleting servers
 

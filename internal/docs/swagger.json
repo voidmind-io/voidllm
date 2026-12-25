@@ -720,7 +720,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team (a user key bound to a team reads only that team's servers, unless the caller is org admin or higher); inactive team servers need the team admin of the team or an org admin. Callers who may not modify the server receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.",
+                "description": "Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team (a user key bound to a team reads only that team's servers, unless the caller is org admin or higher); inactive team servers need the team admin of the team or an org admin. Callers who may not modify the address of the server, team keys and team service accounts included, receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.",
                 "produces": [
                     "application/json"
                 ],
@@ -826,7 +826,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Partially updates an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts may change only name, code_mode_enabled and protocol_version of their team's servers: a request that carries alias, url, auth_type, auth_header, auth_token or any oauth_ field is refused with 403.",
+                "description": "Partially updates an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts may change only name, code_mode_enabled and protocol_version of their team's servers: a request that sets alias, url, auth_type, auth_header, auth_token, oauth_token_url, oauth_client_id, oauth_client_secret, oauth_scopes or oauth_client_registration is refused with 403. A field sent as null counts as not sent, and unknown fields are ignored.",
                 "consumes": [
                     "application/json"
                 ],

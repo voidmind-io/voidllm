@@ -662,6 +662,7 @@ func TestDeleteOrg_PublishesKeyHashes(t *testing.T) {
 		want[keygen.Hash(key, testHMACSecret)] = true
 	}
 	sub := mr.NewSubscriber()
+	t.Cleanup(sub.Close)
 	sub.Subscribe("test:" + voidredis.ChannelKeys)
 	// A publish blocks until its message is taken.
 	published := make(chan string)
@@ -675,8 +676,6 @@ func TestDeleteOrg_PublishesKeyHashes(t *testing.T) {
 		t.Fatalf("DELETE status = %d, want 204", status)
 	}
 
-	// Ends the wait when a publication is missing.
-	missing := time.After(testTimeout)
 	for len(want) > 0 {
 		select {
 		case payload := <-published:
@@ -684,68 +683,118 @@ func TestDeleteOrg_PublishesKeyHashes(t *testing.T) {
 				t.Errorf("unexpected payload %q", payload)
 			}
 			delete(want, payload)
-		case <-missing:
+		case <-t.Context().Done():
 			t.Fatalf("not published: %v", want)
 		}
 	}
 }
 
-// The entries an update writes to the cache are removed again when the reload
-// that follows fails; the other cached keys stay.
-func TestUpdateKey_NoStaleRoleWhenReloadFails(t *testing.T) {
+// An update writes no cache entry of its own. When the reload that brings the
+// new state fails, the updated key is removed, and after a change of a budget
+// limit every key of its lineage; the other cached keys stay.
+func TestUpdateKey_NoStaleEntryWhenReloadFails(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		patch   map[string]any
-		removed []string
-		kept    []string
+		name  string
+		patch map[string]any
+		// target is the key the request updates.
+		target string
+		// unreadable makes the read of the updated key fail.
+		unreadable bool
+		// evictedEarly is true when the key is gone before the reload runs.
+		evictedEarly bool
+		removed      []string
+		kept         []string
 	}{
-		{"name", map[string]any{"name": "renamed"}, []string{"updated"}, []string{"sibling", "other", "admin"}},
-		{"limit of a rotated key", map[string]any{"daily_token_limit": 100}, []string{"updated", "sibling"}, []string{"other", "admin"}},
+		{name: "name", patch: map[string]any{"name": "renamed"}, target: "root",
+			removed: []string{"root"}, kept: []string{"rotated", "other", "admin"}},
+		{name: "limit of a rotated key", patch: map[string]any{"daily_token_limit": 100}, target: "root",
+			removed: []string{"root", "rotated"}, kept: []string{"other", "admin"}},
+		{name: "limit of the new key", patch: map[string]any{"monthly_token_limit": 100}, target: "rotated",
+			removed: []string{"root", "rotated"}, kept: []string{"other", "admin"}},
+		{name: "expiry in the past", patch: map[string]any{"expires_at": "2020-01-01T00:00:00Z"}, target: "root",
+			evictedEarly: true, removed: []string{"root"}, kept: []string{"rotated", "other", "admin"}},
+		{name: "unreadable key", patch: map[string]any{"name": "renamed"}, target: "root", unreadable: true,
+			removed: []string{"root"}, kept: []string{"rotated", "other", "admin"}},
+		{name: "limit of an unreadable key", patch: map[string]any{"daily_token_limit": 100}, target: "root", unreadable: true,
+			removed: []string{"root", "rotated"}, kept: []string{"other", "admin"}},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var handler *admin.Handler
+			var logs strings.Builder
 			app, database, keyCache := appWithHandler(t,
 				"file:UpdateKeyReloadFails"+strings.ReplaceAll(tc.name, " ", "")+"?mode=memory&cache=private",
-				func(h *admin.Handler) { handler = h })
+				func(h *admin.Handler) {
+					h.Log = slog.New(slog.NewTextHandler(&logs, nil))
+					handler = h
+				})
 			org := mustCreateOrg(t, database, "O", "o")
 			user := mustCreateUser(t, database, "u@example.com", "U")
 			mustCreateOrgMembership(t, database, org.ID, user.ID, auth.RoleMember)
 			params := db.CreateAPIKeyParams{KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, UserID: &user.ID, CreatedBy: user.ID}
-			keys := map[string]string{"updated": storedKey(t, database, params), "other": storedKey(t, database, params)}
+			keys := map[string]string{"root": storedKey(t, database, params), "other": storedKey(t, database, params)}
 			keys["admin"] = mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
-			updated, ok := keyCache.Get(keygen.Hash(keys["updated"], testHMACSecret))
+			cached := func(name string) (auth.KeyInfo, bool) {
+				return keyCache.Get(keygen.Hash(keys[name], testHMACSecret))
+			}
+			root, ok := cached("root")
 			if !ok {
 				t.Fatal("key not cached")
 			}
 
-			status, body := doJSONBody(t, app, "POST", keyItemURL(org.ID, updated.ID)+"/rotate", keys["admin"], map[string]any{})
+			status, body := doJSONBody(t, app, "POST", keyItemURL(org.ID, root.ID)+"/rotate", keys["admin"], map[string]any{})
 			var rotated struct {
 				NewKey struct {
-					ID  string `json:"id"`
 					Key string `json:"key"`
 				} `json:"new_key"`
 			}
 			if err := json.Unmarshal(body, &rotated); err != nil || rotated.NewKey.Key == "" {
 				t.Fatalf("rotate: status %d, %v: %s", status, err, body)
 			}
-			keys["sibling"] = rotated.NewKey.Key
-			handler.KeyReloader = failingReloader(t, database, keyCache, func() {})
+			keys["rotated"] = rotated.NewKey.Key
+			target, ok := cached(tc.target)
+			if !ok {
+				t.Fatal("target key not cached")
+			}
 
-			if status := doJSON(t, app, "PATCH", keyItemURL(org.ID, updated.ID), keys["admin"], tc.patch); status != fiber.StatusOK {
-				t.Fatalf("PATCH status = %d, want 200", status)
+			var before, during auth.KeyInfo
+			var cachedDuring bool
+			before = target
+			handler.KeyReloader = failingReloader(t, database, keyCache, func() {
+				during, cachedDuring = cached(tc.target)
+			})
+			if tc.unreadable {
+				// Only the read that joins the organization scans this column.
+				if _, err := database.SQL().ExecContext(context.Background(),
+					"UPDATE organizations SET daily_token_limit = 'x' WHERE id = ?", org.ID); err != nil {
+					t.Fatalf("corrupt organization: %v", err)
+				}
+			}
+
+			if status, body := doJSONBody(t, app, "PATCH", keyItemURL(org.ID, target.ID), keys["admin"], tc.patch); status != fiber.StatusOK {
+				t.Fatalf("PATCH status = %d, want 200: %s", status, body)
+			}
+
+			if got := strings.Contains(logs.String(), "update api key: load for cache"); got != tc.unreadable {
+				t.Errorf("read of the key failed = %v, want %v", got, tc.unreadable)
+			}
+			if cachedDuring == tc.evictedEarly {
+				t.Errorf("cached during the reload = %v, want %v", cachedDuring, !tc.evictedEarly)
+			}
+			if cachedDuring && during != before {
+				t.Errorf("entry written by the request: %+v", during)
 			}
 			for _, name := range tc.removed {
-				if _, ok := keyCache.Get(keygen.Hash(keys[name], testHMACSecret)); ok {
+				if _, ok := cached(name); ok {
 					t.Errorf("%s key is still cached", name)
 				}
 			}
 			for _, name := range tc.kept {
-				if _, ok := keyCache.Get(keygen.Hash(keys[name], testHMACSecret)); !ok {
+				if _, ok := cached(name); !ok {
 					t.Errorf("%s key was removed", name)
 				}
 			}
@@ -753,8 +802,59 @@ func TestUpdateKey_NoStaleRoleWhenReloadFails(t *testing.T) {
 	}
 }
 
-// After an update the whole cache is reloaded, so that a role changed while the
-// updated entry was read does not stay.
+// A key whose expiry is moved into the past is published by its hash, so the
+// other instances drop it without a reload.
+func TestUpdateKey_PublishesHashOfExpiredKey(t *testing.T) {
+	t.Parallel()
+
+	mr := miniredis.RunT(t)
+	client, err := voidredis.New("redis://"+mr.Addr(), "test:")
+	if err != nil {
+		t.Fatalf("redis: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	app, database, keyCache := appWithHandler(t, "file:UpdateKeyPublishesExpired?mode=memory&cache=private",
+		func(h *admin.Handler) { h.Redis = client })
+	org := mustCreateOrg(t, database, "O", "o")
+	user := mustCreateUser(t, database, "u@example.com", "U")
+	mustCreateOrgMembership(t, database, org.ID, user.ID, auth.RoleMember)
+	params := db.CreateAPIKeyParams{KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, UserID: &user.ID, CreatedBy: user.ID}
+	expired := keygen.Hash(storedKey(t, database, params), testHMACSecret)
+	caller := mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
+	ki, ok := keyCache.Get(expired)
+	if !ok {
+		t.Fatal("key not cached")
+	}
+	sub := mr.NewSubscriber()
+	t.Cleanup(sub.Close)
+	sub.Subscribe("test:" + voidredis.ChannelKeys)
+	// A publish blocks until its message is taken.
+	published := make(chan string, 8)
+	go func() {
+		for m := range sub.Messages() {
+			published <- m.Message
+		}
+	}()
+
+	if status := doJSON(t, app, "PATCH", keyItemURL(org.ID, ki.ID), caller,
+		map[string]any{"expires_at": "2020-01-01T00:00:00Z"}); status != fiber.StatusOK {
+		t.Fatalf("PATCH status = %d, want 200", status)
+	}
+	want := map[string]bool{expired: true, auth.KeyInvalidationReload: true}
+	for len(want) > 0 {
+		select {
+		case payload := <-published:
+			if !want[payload] {
+				t.Errorf("unexpected payload %q", payload)
+			}
+			delete(want, payload)
+		case <-t.Context().Done():
+			t.Fatalf("not published: %v", want)
+		}
+	}
+}
+
+// After an update the whole cache is reloaded, so it holds the current roles.
 func TestUpdateKey_ReloadsKeyCache(t *testing.T) {
 	t.Parallel()
 	app, database, keyCache := appWithHandler(t, "file:UpdateKeyReloads?mode=memory&cache=private", func(*admin.Handler) {})

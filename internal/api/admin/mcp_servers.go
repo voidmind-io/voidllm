@@ -734,9 +734,10 @@ func (h *Handler) checkMCPServerScopePermission(c fiber.Ctx, server *db.MCPServe
 
 // mcpSharedServerEditDenial is the rule of who may modify a global, org or
 // team server. A team key or a service account of a team passes it for the
-// servers of its team, but the handlers limit what it may change there. It returns the reason ki may not, or an empty string when ki
-// may. administers reports whether the caller's user is team admin of a team
-// and is only asked for team servers.
+// servers of its team, but the handlers limit what it may change there. It
+// returns the reason ki may not, or an empty string when ki may. administers
+// reports whether the caller's user is team admin of a team and is only asked
+// for team servers.
 func mcpSharedServerEditDenial(server *db.MCPServer, ki *auth.KeyInfo, administers func(teamID string) (bool, error)) (string, error) {
 	if server.TeamID != nil {
 		// Team-scoped: a person needs the team_admin role in that team (by
@@ -1290,7 +1291,7 @@ func (h *Handler) ListTeamMCPServers(c fiber.Ctx) error {
 // access is granted if the caller has sufficient role for the server's scope.
 //
 // @Summary      Get an MCP server
-// @Description  Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team (a user key bound to a team reads only that team's servers, unless the caller is org admin or higher); inactive team servers need the team admin of the team or an org admin. Callers who may not modify the server receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.
+// @Description  Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team (a user key bound to a team reads only that team's servers, unless the caller is org admin or higher); inactive team servers need the team admin of the team or an org admin. Callers who may not modify the address of the server, team keys and team service accounts included, receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -1338,7 +1339,7 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 // The scope permission is checked after fetching the server.
 //
 // @Summary      Update an MCP server
-// @Description  Partially updates an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts may change only name, code_mode_enabled and protocol_version of their team's servers: a request that carries alias, url, auth_type, auth_header, auth_token or any oauth_ field is refused with 403.
+// @Description  Partially updates an MCP server. Access is scope-checked against the caller's role. Team keys and team service accounts may change only name, code_mode_enabled and protocol_version of their team's servers: a request that sets alias, url, auth_type, auth_header, auth_token, oauth_token_url, oauth_client_id, oauth_client_secret, oauth_scopes or oauth_client_registration is refused with 403. A field sent as null counts as not sent, and unknown fields are ignored.
 // @Tags         mcp-servers
 // @Accept       json
 // @Produce      json

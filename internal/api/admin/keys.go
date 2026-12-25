@@ -1062,107 +1062,38 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to update api key")
 	}
 
-	// Refresh the cache entry from a fresh DB read (with org, team, and
-	// per-user membership limits resolved via JOIN), the same approach used
-	// by CreateAPIKey, rather than patching the previously cached KeyInfo in
-	// place. A patch-in-place cannot re-evaluate Cacheable: if the key's
-	// owning user or membership state changed since it was last cached, a
-	// Get/modify/Set sequence would keep a key cached that should have been
-	// evicted. LoadActiveKey excludes expired keys, so a request that just
-	// patched expires_at into the past gets db.ErrNotFound here instead of a
-	// record — that case evicts the existing cache entry (and publishes a
-	// Redis invalidation, same as DeleteAPIKey) directly rather than falling
-	// into the generic error-log branch below, so the key dies immediately
-	// instead of staying usable until the next periodic reload. Any other
-	// lookup or mapping failure is logged and the cache is left as-is rather
-	// than failing the request — the update itself already succeeded, and
-	// the next periodic reload (at most 30s later) will reconcile the cache
-	// regardless.
-	var written []string // hashes of the entries written to the cache below
-	reload, cached := h.refreshKeyCache(c.Context(), existing.ID, existing.KeyHash)
-	if cached {
-		written = append(written, existing.KeyHash)
-	}
-
-	// A change to a token or cost limit was also written to the other active
-	// keys of the budget lineage: refresh them as well. One reload is
-	// published for the whole request.
-	if req.DailyTokenLimit != nil || req.MonthlyTokenLimit != nil || costLimits.Daily != nil || costLimits.Monthly != nil {
-		siblings, sibErr := h.DB.ListBudgetLineageKeys(c.Context(), existing.ID)
-		if sibErr != nil {
-			h.Log.ErrorContext(c.Context(), "update api key: list lineage keys", slog.String("error", sibErr.Error()))
-			reload = true
-		}
-		for i := range siblings {
-			again, cached := h.refreshKeyCache(c.Context(), siblings[i].ID, siblings[i].KeyHash)
-			if again {
-				reload = true
-			}
-			if cached {
-				written = append(written, siblings[i].KeyHash)
-			}
-		}
-	}
-	// An entry written above may come from a read that a change of the owner's
-	// role has overtaken. A reload that starts now reads the current state; when
-	// it fails, the entries are removed instead.
-	if reload && !h.refreshKeyCaches(c.Context(), "update api key", auth.KeyInvalidationReload) {
-		for _, keyHash := range written {
-			h.KeyCache.Delete(keyHash)
-		}
-	}
-
-	return c.JSON(apiKeyToResponse(apiKey))
-}
-
-// refreshKeyCache reloads the cache entry of key id (cached under keyHash)
-// from a fresh DB read, or evicts it when the key is no longer active or
-// cacheable. Evictions are published to the other instances right away. reload
-// reports whether the caller still has to run and publish one key reload,
-// cached whether an entry was written to the cache.
-func (h *Handler) refreshKeyCache(ctx context.Context, id, keyHash string) (reload, cached bool) {
-	rec, err := h.DB.LoadActiveKey(ctx, id)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			h.KeyCache.Delete(keyHash)
-			if h.Redis != nil {
-				if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelKeys, keyHash); pubErr != nil {
-					h.Log.LogAttrs(ctx, slog.LevelWarn, "redis: publish key invalidation failed",
-						slog.String("error", pubErr.Error()),
-					)
-				}
-			}
-		} else {
-			h.Log.ErrorContext(ctx, "update api key: load for cache", slog.String("error", err.Error()))
-			// The update is committed; peers reload from the database even
-			// though the local cache could not be refreshed.
-			reload = true
-		}
-	} else if !auth.Cacheable(*rec) {
-		h.Log.LogAttrs(ctx, slog.LevelWarn, "update api key: evicting non-cacheable key",
-			slog.String("key_id", rec.ID),
-			slog.String("key_type", rec.KeyType),
-		)
-		h.KeyCache.Delete(rec.KeyHash)
+	// The update is committed. No cache entry is written from a read of this
+	// request: it can be older than a role or limit change that ran meanwhile.
+	// The reload below brings the new state. A key that is no longer active, such
+	// as one whose expiry was moved into the past, is evicted and published by
+	// its hash first, so it also ends where a reload fails.
+	if _, err := h.DB.LoadActiveKey(c.Context(), existing.ID); errors.Is(err, db.ErrNotFound) {
+		h.KeyCache.Delete(existing.KeyHash)
 		if h.Redis != nil {
-			if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelKeys, rec.KeyHash); pubErr != nil {
-				h.Log.LogAttrs(ctx, slog.LevelWarn, "redis: publish key invalidation failed",
+			if pubErr := h.Redis.PublishInvalidation(c.Context(), voidredis.ChannelKeys, existing.KeyHash); pubErr != nil {
+				h.Log.LogAttrs(c.Context(), slog.LevelWarn, "redis: publish key invalidation failed",
 					slog.String("error", pubErr.Error()),
 				)
 			}
 		}
-	} else {
-		ki, ok := auth.KeyInfoFromRecord(*rec)
-		if !ok {
-			h.Log.LogAttrs(ctx, slog.LevelWarn, "update api key: could not resolve a definite role, defaulting to member",
-				slog.String("key_type", rec.KeyType),
-				slog.String("key_id", rec.ID),
-			)
-		}
-		h.KeyCache.Set(rec.KeyHash, ki)
-		reload, cached = true, true
+	} else if err != nil {
+		h.Log.ErrorContext(c.Context(), "update api key: load for cache", slog.String("error", err.Error()))
 	}
-	return reload, cached
+	if !h.refreshKeyCaches(c.Context(), "update api key", auth.KeyInvalidationReload) {
+		// The cached entries are outdated: remove the key and, after a change of
+		// a budget limit, every key of its budget lineage, which the update wrote
+		// too.
+		h.KeyCache.Delete(existing.KeyHash)
+		if req.DailyTokenLimit != nil || req.MonthlyTokenLimit != nil || costLimits.Daily != nil || costLimits.Monthly != nil {
+			lineage := existing.ID
+			if existing.BudgetKeyID != nil {
+				lineage = *existing.BudgetKeyID
+			}
+			h.removeCachedKeys(func(ki auth.KeyInfo) bool { return ki.BudgetKeyID == lineage })
+		}
+	}
+
+	return c.JSON(apiKeyToResponse(apiKey))
 }
 
 // rotateKeyGracePeriod is the duration an old key remains valid after rotation.
