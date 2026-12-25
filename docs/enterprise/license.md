@@ -54,6 +54,8 @@ The heartbeat takes a new key from the license server and persists it to the dat
 
 This means container restarts don't require re-supplying the license after the initial activation.
 
+A key stored in the database, entered in the UI or renewed by the heartbeat, wins over the configured one (`VOIDLLM_LICENSE`, `settings.license` or `settings.license_file`). The configured key is used when there is no usable stored key, at startup and when the license in use runs out.
+
 A failed heartbeat (network error, unreadable answer, HTTP 408, 429 or 5xx) is retried after 1 minute, 5 minutes, 15 minutes, 1 hour and then hourly, each with a little random delay. Other HTTP 4xx answers are retried hourly. After an answer, the next heartbeat follows 24 hours later. A failed heartbeat never changes the license in use.
 
 ## Several instances
@@ -127,4 +129,4 @@ VoidLLM never stops working because of a license issue:
 - **Expired license:** Falls back to Community. Proxy keeps routing. Enterprise UI features show an upgrade prompt.
 - **Invalid license:** Same as expired - Community mode.
 - **Network unreachable:** Continues with last known license state. Logs a warning and retries.
-- **License revoked:** On next heartbeat, falls back to Community. Active requests are not interrupted.
+- **License revoked:** A paid license keeps running until its end date and then falls back to Community. A trial falls back to Community at the next heartbeat. Active requests are not interrupted.

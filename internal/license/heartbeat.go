@@ -309,7 +309,10 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 			)
 		}
 		if lastSent != "" {
-			if t, err := time.Parse(time.RFC3339, lastSent); err == nil && cfg.currentTime().Sub(t) < 23*time.Hour {
+			t, err := time.Parse(time.RFC3339, lastSent)
+			// A time further ahead than the clocks of two instances differ
+			// comes from a wrong clock and must not stop the heartbeat.
+			if age := cfg.currentTime().Sub(t); err == nil && age >= -time.Hour && age < 23*time.Hour {
 				log.LogAttrs(ctx, slog.LevelDebug, "heartbeat already sent recently, skipping",
 					slog.String("last_sent", lastSent),
 				)

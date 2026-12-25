@@ -53,6 +53,15 @@ func (s *ExpiryState) WasTrial() bool {
 	return s != nil && s.wasTrial.Load()
 }
 
+// clear forgets an observed expiry after the license was put back in force.
+func (s *ExpiryState) clear() {
+	if s == nil {
+		return
+	}
+	s.expired.Store(false)
+	s.expiredAtNs.Store(0)
+}
+
 // record notes that ent ended while the process was running.
 func (s *ExpiryState) record(ent *enterpriseLicense) {
 	if s == nil {
@@ -90,7 +99,11 @@ type ExpiryWatcherConfig struct {
 	// InstanceID is the installation's ID, for trial instance binding of a
 	// stored key. When empty it is read from DB.
 	InstanceID string
-	// OnAdopt, when set, runs after a stored key replaced the expired license.
+	// ConfiguredKey is the license key of the configuration. It takes over
+	// from an expired license when no stored key does and it is valid then.
+	ConfiguredKey string
+	// OnAdopt, when set, runs after another license replaced the expired one,
+	// or an expired license was put back in force.
 	OnAdopt func(ctx context.Context)
 	// State is updated when an expiry is detected. May be nil.
 	State *ExpiryState
@@ -141,11 +154,15 @@ func StartExpiryWatcher(holder *Holder, cfg ExpiryWatcherConfig) func() {
 // CheckExpiry performs a single expiry check. When the holder contains an
 // enterprise license whose expiry is at or before cfg.Now, a stored key that
 // supersedes the active one (see Sync) is put in force: another instance may
-// have renewed the license. Otherwise the holder is swapped to community, the
-// state is flagged, the expiry is logged once and an expired trial is recorded
-// as ended. When the stored key cannot be read the trial is recorded only after
-// a later read shows no newer key. CheckExpiry reports whether the license was
-// replaced.
+// have renewed the license. Without one, a valid cfg.ConfiguredKey takes over.
+// Otherwise the holder is swapped to community, the state is flagged and the
+// expiry is logged once. An expired trial is recorded as ended; when the stored
+// key cannot be read it is recorded only after a later read shows no newer key.
+//
+// An expired paid license is remembered. A later check that finds its end in
+// the future again, after the clock was corrected, puts it back, unless another
+// license or key came into force meanwhile. An ended trial stays ended.
+// CheckExpiry reports whether the license was replaced.
 func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) bool {
 	now := time.Now
 	if cfg.Now != nil {
@@ -157,13 +174,25 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 	}
 	holder.retryEnded(ctx, cfg.DB, cfg.InstanceID, false, log)
 
+	if restored := holder.restoreLapsed(now()); restored != nil {
+		cfg.State.clear()
+		log.LogAttrs(ctx, slog.LevelInfo, "license is valid again, putting it back in force",
+			slog.String("plan", restored.plan),
+			slog.Time("expires_at", restored.expiresAt),
+		)
+		if cfg.OnAdopt != nil {
+			cfg.OnAdopt(ctx)
+		}
+		return true
+	}
+
 	cur := holder.Load()
 	ent, ok := cur.(*enterpriseLicense)
 	if !ok || ent.expiresAt.IsZero() || now().Before(ent.expiresAt) {
 		return false
 	}
 
-	var adopted License
+	var adopted, configured License
 	var readErr, recordErr error
 	// Under the key lock, so no activation or refresh comes between the look
 	// at the stored key and the swap.
@@ -171,8 +200,17 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 		if holder.Load() != cur {
 			return nil, "", false
 		}
-		if cfg.DB == nil {
+		// fallBack is what follows when no stored key takes over.
+		fallBack := func(ctx context.Context) (License, string, bool) {
+			if lic := holder.configuredSuccessor(ctx, cfg, now()); lic != nil {
+				configured = lic
+				return lic, cfg.ConfiguredKey, true
+			}
+			holder.rememberLapsed(ent, active)
 			return communityLicense{}, active, true
+		}
+		if cfg.DB == nil {
+			return fallBack(ctx)
 		}
 		readCtx, cancel := context.WithTimeout(ctx, syncReadTimeout)
 		defer cancel()
@@ -189,7 +227,7 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 		default:
 			recordErr = holder.recordEnd(readCtx, cfg.DB, ent)
 		}
-		return communityLicense{}, active, true
+		return fallBack(readCtx)
 	})
 
 	switch {
@@ -205,13 +243,23 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 		}
 		return true
 	}
-	cfg.State.record(ent)
 	if readErr != nil {
 		log.LogAttrs(ctx, slog.LevelWarn, "failed to read the stored license", slog.String("error", readErr.Error()))
 	}
 	if recordErr != nil {
 		log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial", slog.String("error", recordErr.Error()))
 	}
+	if configured != nil {
+		log.LogAttrs(ctx, slog.LevelInfo, "license expired, taking over the configured one",
+			slog.String("plan", configured.Plan()),
+			slog.Time("expires_at", configured.ExpiresAt()),
+		)
+		if cfg.OnAdopt != nil {
+			cfg.OnAdopt(ctx)
+		}
+		return true
+	}
+	cfg.State.record(ent)
 	log.LogAttrs(ctx, slog.LevelWarn, "license expired, reverting to community edition",
 		slog.Time("expired_at", ent.expiresAt),
 		slog.Bool("restart_required", cfg.State.RestartRequired()),
@@ -220,4 +268,28 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 		cfg.OnExpired(ctx)
 	}
 	return true
+}
+
+// configuredSuccessor returns the License of cfg.ConfiguredKey when it can take
+// over from an expired license, and nil when it cannot. It applies the checks
+// of the start: signature, expiry, trial binding and ended trials.
+func (h *Holder) configuredSuccessor(ctx context.Context, cfg ExpiryWatcherConfig, now time.Time) License {
+	if cfg.ConfiguredKey == "" {
+		return nil
+	}
+	instanceID := cfg.InstanceID
+	if instanceID == "" && cfg.DB != nil {
+		// Without an instance ID only a bound trial key is rejected.
+		if id, err := GetOrCreateInstanceID(ctx, cfg.DB); err == nil {
+			instanceID = id
+		}
+	}
+	lic, err := ValidateKeyForInstance(cfg.ConfiguredKey, instanceID)
+	if err != nil || !now.Before(lic.ExpiresAt()) || h.TrialEndPending(lic) {
+		return nil
+	}
+	if err := CheckTrialNotEnded(ctx, cfg.DB, lic); err != nil {
+		return nil
+	}
+	return lic
 }

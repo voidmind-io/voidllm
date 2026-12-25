@@ -319,6 +319,10 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		}
 	}
 
+	if !enterpriseDev && licenseKey == cachedKey {
+		warnUnusedConfiguredKey(ctx, log, lic, cachedKey, configKey, licenseInstanceID)
+	}
+
 	licHolder := license.NewHolder(lic)
 	// A trial that ran out while VoidLLM was stopped was seen by no expiry
 	// check, so it is recorded from the key that is still there.
@@ -1618,6 +1622,20 @@ func warnGuardedDestinationsDirect(log *slog.Logger, proxyGuarded bool) {
 	}
 }
 
+// warnUnusedConfiguredKey logs that the configured license key is not used
+// because the stored one, whose License is stored, wins. It does so only when
+// both are different, valid, paid keys. No key is logged.
+func warnUnusedConfiguredKey(ctx context.Context, log *slog.Logger, stored license.License, storedKey, configKey, instanceID string) {
+	if configKey == "" || configKey == storedKey || stored.Edition() != license.EditionEnterprise || license.IsTrial(stored) {
+		return
+	}
+	configured, err := license.ValidateKeyForInstance(configKey, instanceID)
+	if err != nil || license.IsTrial(configured) {
+		return
+	}
+	log.LogAttrs(ctx, slog.LevelWarn, "license: the configured key is not used, the key stored in the database wins")
+}
+
 // reloadForLicense rebuilds the model registry after the license changed, so
 // that features it gates follow.
 func (a *Application) reloadForLicense(ctx context.Context) {
@@ -1897,11 +1915,12 @@ func (a *Application) Start() error {
 	// Hourly check that swaps an expired license to community so features do
 	// not stay enabled until the next restart.
 	a.stopFuncs = append(a.stopFuncs, license.StartExpiryWatcher(a.licHolder, license.ExpiryWatcherConfig{
-		Log:       a.log,
-		DB:        a.database,
-		State:     a.adminHandler.LicenseExpiry,
-		OnExpired: a.licenseChangedHere,
-		OnAdopt:   a.reloadForLicense,
+		Log:           a.log,
+		DB:            a.database,
+		ConfiguredKey: a.cfg.Settings.License,
+		State:         a.adminHandler.LicenseExpiry,
+		OnExpired:     a.licenseChangedHere,
+		OnAdopt:       a.reloadForLicense,
 	}))
 
 	a.startUpdateChecker(apihealth.Version)
