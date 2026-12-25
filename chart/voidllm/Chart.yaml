@@ -13,7 +13,7 @@ maintainers:
     email: hello@voidmind.io
     url: https://voidmind.io
 annotations:
-  artifacthub.io/license: BUSL-1.1
+  artifacthub.io/license: Apache-2.0
   artifacthub.io/links: |
     - name: Documentation
       url: https://github.com/voidmind-io/voidllm/tree/main/docs

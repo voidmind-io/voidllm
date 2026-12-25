@@ -16,7 +16,8 @@ import (
 )
 
 // ownModule is the path prefix of the modules of this repository. Their
-// license is shipped as LICENSE and NOTICE, not listed here.
+// licenses are shipped as LICENSE, LICENSE-ENTERPRISE and NOTICE, not listed
+// here.
 const ownModule = "github.com/voidmind-io/voidllm"
 
 // goModule is the part of the module record of "go list" that is used.

@@ -86,9 +86,9 @@ const (
 	header = `THIRD PARTY NOTICES
 
 This file lists the third-party software in this build of VoidLLM and
-reproduces its license and notice texts. The license of VoidLLM is in the
-LICENSE file, notices for ported code and embedded data are in the NOTICE
-file.
+reproduces its license and notice texts. The licenses of VoidLLM are in the
+LICENSE and LICENSE-ENTERPRISE files, notices for ported code and embedded
+data are in the NOTICE file.
 `
 	rule = "================================================================================\n"
 )
