@@ -30,6 +30,26 @@ var ErrServerChanged = errors.New("server changed")
 // without any team_admin. Nothing is written.
 var ErrLastTeamAdmin = errors.New("last team admin")
 
+// ErrLastSystemAdmin is returned when a change would leave no system admin who
+// can sign in: not deleted and member of an organization that is not deleted.
+// Nothing is written.
+var ErrLastSystemAdmin = errors.New("last system admin")
+
+// ErrSoleOrgOfSystemAdmin is returned by DeleteOrg and DeleteOrgMembership when
+// a system admin would be left without an organization, and so could no longer
+// sign in. Nothing is written.
+var ErrSoleOrgOfSystemAdmin = errors.New("only organization of a system admin")
+
+// ErrNoOrganization is returned when a user who is to become system admin
+// belongs to no organization that is not deleted. Nothing is written.
+var ErrNoOrganization = errors.New("no organization")
+
+// ErrSystemAdminsChanged ends a transaction in which the system admin flag or
+// the organizations of the user changed between the first look and the lock. The
+// transaction is run again, and the error is returned when that keeps happening.
+// Nothing is written.
+var ErrSystemAdminsChanged = errors.New("system admins changed")
+
 // ErrNoPassword is returned when a user has no password hash (SSO-only account).
 var ErrNoPassword = errors.New("no password")
 

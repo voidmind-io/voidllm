@@ -572,7 +572,8 @@ func rejectNegativeLimits(c fiber.Ctx, daily, monthly *int64, perMinute, perDay 
 // is bounded by that timeout. Failures are logged and never fail the request:
 // the database write already succeeded and the periodic reload retries
 // regardless. The local reload stays bounded by ctx.
-func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) {
+// It reports whether the local reload succeeded.
+func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) bool {
 	if h.Redis != nil {
 		go h.publishKeyInvalidations(op, []string{payload})
 	}
@@ -585,6 +586,32 @@ func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) {
 	}
 	if err != nil {
 		h.Log.ErrorContext(ctx, op+": reload key cache", slog.String("error", err.Error()))
+	}
+	return err == nil
+}
+
+// adminsChangedMsg answers a request that kept meeting a concurrent change of
+// the system admins, see db.ErrSystemAdminsChanged.
+const adminsChangedMsg = "system admins or memberships changed at the same time; try again"
+
+// refreshKeyCachesForRole is refreshKeyCaches after a role of userID changed: a
+// role in orgID, or the system admin flag when orgID is empty. When the local
+// reload fails, the cached keys concerned still carry the old role, so they are
+// removed: requests with them are refused on this instance until a reload
+// succeeds.
+func (h *Handler) refreshKeyCachesForRole(ctx context.Context, op, userID, orgID string) {
+	if h.refreshKeyCaches(ctx, op, auth.KeyInvalidationReload) {
+		return
+	}
+	var hashes []string
+	h.KeyCache.Range(func(hash string, ki auth.KeyInfo) bool {
+		if ki.UserID == userID && (orgID == "" || ki.OrgID == orgID) {
+			hashes = append(hashes, hash)
+		}
+		return true
+	})
+	for _, hash := range hashes {
+		h.KeyCache.Delete(hash)
 	}
 }
 

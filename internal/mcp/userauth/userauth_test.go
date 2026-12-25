@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -1997,4 +1998,37 @@ type publicResolver struct{}
 
 func (publicResolver) LookupHost(context.Context, string) ([]string, error) {
 	return []string{"93.184.216.34"}, nil
+}
+
+// The connect event belongs to the organization of the server. A global server
+// has none, wherever the sign-in was started from.
+func TestFlow_ConnectEventCarriesTheServerOrg(t *testing.T) {
+	t.Parallel()
+	for _, global := range []bool{false, true} {
+		t.Run(fmt.Sprintf("global=%t", global), func(t *testing.T) {
+			t.Parallel()
+			p := newProvider(t)
+			p.cimd = true
+			e := newEnv(t, p)
+			srv := e.addServer("events", "", "")
+			want := e.org.ID
+			if global {
+				want = ""
+				if _, err := e.db.SQL().Exec("UPDATE mcp_servers SET org_id = NULL WHERE id = ?", srv.ID); err != nil {
+					t.Fatalf("make global: %v", err)
+				}
+				var err error
+				if srv, err = e.db.GetMCPServer(context.Background(), srv.ID); err != nil {
+					t.Fatalf("reload server: %v", err)
+				}
+			}
+			mustConnect(t, e.signIn(srv, e.alice, "alice"))
+
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if len(e.events) != 1 || e.events[0].OrgID != want {
+				t.Errorf("events = %+v, want one with org %q", e.events, want)
+			}
+		})
+	}
 }

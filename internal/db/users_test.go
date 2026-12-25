@@ -495,12 +495,15 @@ func TestUpdateUser(t *testing.T) {
 			name: "is_system_admin change works",
 			setup: func(t *testing.T, d *DB) *User {
 				t.Helper()
-				return mustCreateUser(t, d, CreateUserParams{
+				org := mustCreateOrg(t, d, CreateOrgParams{Name: "Promote", Slug: "upd-promote"})
+				u := mustCreateUser(t, d, CreateUserParams{
 					Email:         "promote@example.com",
 					DisplayName:   "Promote Me",
 					PasswordHash:  testPasswordHash(t),
 					IsSystemAdmin: false,
 				})
+				mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: org.ID, UserID: u.ID, Role: "member"})
+				return u
 			},
 			params:  UpdateUserParams{IsSystemAdmin: ptr(true)},
 			wantErr: nil,
@@ -749,7 +752,7 @@ func TestCreateUserWithMembership(t *testing.T) {
 			},
 		},
 		{
-			name: "non-existent orgID returns ErrForeignKey",
+			name: "non-existent orgID returns ErrNotFound",
 			setup: func(t *testing.T, d *DB) string {
 				return "00000000-0000-0000-0000-000000000000" // does not exist
 			},
@@ -758,11 +761,11 @@ func TestCreateUserWithMembership(t *testing.T) {
 				DisplayName: "FK User",
 			},
 			role:      "member",
-			wantErr:   ErrForeignKey,
+			wantErr:   ErrNotFound,
 			checkFunc: nil,
 		},
 		{
-			name: "FK failure rolls back: no orphan user record left behind",
+			name: "unknown orgID leaves no user record behind",
 			setup: func(t *testing.T, d *DB) string {
 				return "00000000-0000-0000-0000-000000000000"
 			},
@@ -771,13 +774,13 @@ func TestCreateUserWithMembership(t *testing.T) {
 				DisplayName: "Rollback User",
 			},
 			role:    "member",
-			wantErr: ErrForeignKey,
+			wantErr: ErrNotFound,
 			checkFunc: func(t *testing.T, d *DB, _ *User, _ string) {
 				t.Helper()
-				// After FK failure no user row should exist.
+				// After the failure no user row should exist.
 				_, err := d.GetUserByEmail(context.Background(), "cwm-rollback@example.com")
 				if !errors.Is(err, ErrNotFound) {
-					t.Errorf("GetUserByEmail() after FK rollback = %v, want ErrNotFound (no orphan user)", err)
+					t.Errorf("GetUserByEmail() after rollback = %v, want ErrNotFound (no orphan user)", err)
 				}
 			},
 		},

@@ -484,6 +484,9 @@ func TestPostgresWritesRacingDeletions(t *testing.T) {
 		orgA, userID, membershipID, serverA := fresh(t)
 		orgB, _, _, serverB := fresh(t)
 		mustExec(t, d, "UPDATE users SET is_system_admin = 1 WHERE id = ?", userID)
+		// A third organization, so that the admin keeps one after both.
+		orgC, _, _, _ := fresh(t)
+		mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: orgC, UserID: userID, Role: "member"})
 		pending(t, serverA, userID, orgB)
 		pending(t, serverB, userID, orgA)
 		orgErr, removeErr := runBlocked(t, ctx, d, holdClients,

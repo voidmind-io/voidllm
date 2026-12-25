@@ -3657,7 +3657,9 @@ definitions:
         description: SSO is the number of users authenticated through OIDC.
         type: integer
       system_admins:
-        description: SystemAdmins is the number of users flagged as system admin.
+        description: |-
+          SystemAdmins is the number of system admins who can sign in: not deleted
+          and member of an organization that is not deleted.
         type: integer
       total:
         description: Total is the number of users in scope.
@@ -3900,8 +3902,8 @@ paths:
         required: true
         type: string
       responses:
-        "302":
-          description: Found
+        "303":
+          description: See Other
       summary: OIDC SSO callback
       tags:
       - auth
@@ -3989,7 +3991,9 @@ paths:
   /invites/peek:
     get:
       description: Returns invite metadata (org name, role, expiry) for display in
-        the registration UI. No authentication required.
+        the registration UI. No authentication required. Answers 410 when the invite
+        is redeemed or expired, its organization is deleted, or the person who issued
+        it is deleted or could no longer issue it.
       parameters:
       - description: Invite token
         in: query
@@ -4023,7 +4027,9 @@ paths:
       consumes:
       - application/json
       description: Creates a new user account and org membership from a valid invite
-        token. No authentication required.
+        token. No authentication required. An invite is invalid once it is redeemed
+        or expired, its organization is deleted, or the person who issued it is deleted
+        or could no longer issue it.
       parameters:
       - description: Redemption parameters
         in: body
@@ -5845,7 +5851,7 @@ paths:
   /orgs/{org_id}:
     delete:
       description: Soft-deletes an organization. Only system admins may call this
-        endpoint.
+        endpoint. Refused with 409 while a system admin belongs to no other organization.
       parameters:
       - description: Organization ID
         in: path
@@ -5867,6 +5873,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -6321,6 +6331,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "403":
           description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -7232,8 +7246,10 @@ paths:
   /orgs/{org_id}/members/{membership_id}:
     delete:
       description: Removes a user from the organization by deleting their membership
-        record. Answers 409 membership_changed, removing nothing, when the user keeps
-        joining teams while the removal runs.
+        record. Answers 409, removing nothing, when it is the only organization of
+        a system admin, or when concurrent changes of system admins keep interfering
+        with the removal (send it again). Answers 409 membership_changed, removing
+        nothing, when the user keeps joining teams while the removal runs.
       parameters:
       - description: Organization ID
         in: path
@@ -10039,7 +10055,9 @@ paths:
   /users/{user_id}:
     delete:
       description: Soft-deletes a user and immediately revokes every API key they
-        own. Requires system admin.
+        own. Requires system admin. The last system admin cannot be deleted (409).
+        409 is also the answer when concurrent changes of system admins keep interfering
+        with the deletion; send it again.
       parameters:
       - description: User ID
         in: path
@@ -10061,6 +10079,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -10112,7 +10134,12 @@ paths:
     patch:
       consumes:
       - application/json
-      description: Updates user profile fields. Only system admins may change is_system_admin.
+      description: Updates user profile fields. Only system admins may change is_system_admin;
+        the change applies at once, the last system admin cannot be demoted and a
+        user without an organization cannot be made system admin (409). 409 is also
+        the answer when concurrent changes of system admins or memberships keep interfering
+        with the request; send it again. Setting a password ends all sessions of the
+        user; a user who sets their own keeps the current one.
       parameters:
       - description: User ID
         in: path

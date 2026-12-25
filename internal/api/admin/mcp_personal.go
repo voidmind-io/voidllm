@@ -264,6 +264,7 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to create MCP server")
 	}
 
+	audit.SetOrg(c, strPtrValue(s.OrgID))
 	audit.MarkPersonal(c, s.ID)
 
 	h.refreshMCPCaches(ctx)
