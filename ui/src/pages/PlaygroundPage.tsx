@@ -420,6 +420,8 @@ export default function PlaygroundPage() {
   const followRef = useRef(true)
   const lastScrollTopRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
+  const wasLoadingRef = useRef(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   // Mirrors of attachment state for use inside async handlers.
   const attachmentsRef = useRef<Attachment[]>([])
@@ -445,6 +447,19 @@ export default function PlaygroundPage() {
       simAbortRef.current?.abort()
     }
   }, [])
+
+  // When an answer has ended the message box takes the focus back, unless the
+  // user has moved on.
+  useEffect(() => {
+    const ended = wasLoadingRef.current && !loading
+    wasLoadingRef.current = loading
+    if (!ended) return
+    const active = document.activeElement
+    // The body is where a browser drops the focus of a disabled box.
+    if (active === document.body || composerRef.current?.contains(active)) {
+      textareaRef.current?.focus({ preventScroll: true })
+    }
+  }, [loading])
 
   const { data: modelsData } = useQuery({
     queryKey: ['available-models'],
@@ -771,8 +786,6 @@ export default function PlaygroundPage() {
     attachmentsRef.current = []
     setLoading(true)
     setError(null)
-    // Focus after React re-render from state updates above
-    requestAnimationFrame(() => textareaRef.current?.focus())
 
     const token = apiKey.trim() || requestToken()
     if (token === null) return
@@ -1436,6 +1449,7 @@ export default function PlaygroundPage() {
                 )}
 
                 <div
+                  ref={composerRef}
                   onDragEnter={(e) => {
                     e.preventDefault()
                     dragDepthRef.current += 1

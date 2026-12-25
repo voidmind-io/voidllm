@@ -44,16 +44,16 @@ export function Dialog({
     locksScroll: true,
   })
 
-  // Focus management: save previous focus, focus first focusable on open, restore on close
+  // Focus management: save previous focus, focus first focusable on open, restore on close.
+  // Without waiting for a frame, so that focus does not move under someone who already types.
   useEffect(() => {
     if (open) {
+      const panel = panelRef.current
+      // A field inside that already has focus (autoFocus) keeps it.
+      if (!panel || panel.contains(document.activeElement)) return
       previousFocusRef.current = document.activeElement
-      const rafId = requestAnimationFrame(() => {
-        const panel = panelRef.current
-        // The dialog itself when nothing in it can take focus.
-        if (panel) (focusable(panel)[0] ?? panel).focus()
-      })
-      return () => cancelAnimationFrame(rafId)
+      // The dialog itself when nothing in it can take focus.
+      ;(focusable(panel)[0] ?? panel).focus()
     } else if (previousFocusRef.current instanceof HTMLElement) {
       previousFocusRef.current.focus()
       previousFocusRef.current = null

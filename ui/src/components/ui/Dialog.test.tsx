@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { StrictMode, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { render, screen, waitFor, within, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -397,6 +397,37 @@ describe('Dialog initial focus', () => {
         {children}
       </Dialog>,
     )
+
+  it('has the focus as soon as it is open', () => {
+    open(<input aria-label="Name" />)
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus()
+  })
+
+  it('leaves the focus on a field that already has it', () => {
+    open(
+      <>
+        <input aria-label="First" />
+        <input aria-label="Second" autoFocus />
+      </>,
+    )
+    expect(screen.getByRole('textbox', { name: 'Second' })).toHaveFocus()
+  })
+
+  it('gives the focus back after closing when effects run twice', () => {
+    const view = (isOpen: boolean) => (
+      <StrictMode>
+        <button>Trigger</button>
+        <Dialog open={isOpen} onClose={vi.fn()} title="Focus">
+          <button>Inner</button>
+        </Dialog>
+      </StrictMode>
+    )
+    const { rerender } = render(view(false))
+    screen.getByRole('button', { name: 'Trigger' }).focus()
+    rerender(view(true))
+    rerender(view(false))
+    expect(screen.getByRole('button', { name: 'Trigger' })).toHaveFocus()
+  })
 
   it('skips a disabled control', async () => {
     open(

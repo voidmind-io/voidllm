@@ -180,12 +180,9 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
 
     // Auto-focus search input when dropdown opens in searchable mode
     useEffect(() => {
-      if (isOpen && searchable) {
-        const rafId = requestAnimationFrame(() => {
-          searchInputRef.current?.focus()
-        })
-        return () => cancelAnimationFrame(rafId)
-      }
+      // The menu is rendered at its measured position in the same commit, so
+      // there is no frame to wait for.
+      if (isOpen && searchable) searchInputRef.current?.focus()
     }, [isOpen, searchable])
 
     // Fix 5: Compute the portalled menu's fixed-viewport position from the

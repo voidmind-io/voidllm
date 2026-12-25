@@ -72,14 +72,6 @@ async function send(text: string) {
   await userEvent.click(screen.getByRole('button', { name: /send message/i }))
 }
 
-/**
- * Sending requests a frame that focuses the message box. Run late, it moves the
- * focus away from a field being typed into. Frames run in request order, so this
- * returns after that one. The focus itself is no condition to wait for: the box
- * stays unfocused when the answer is still pending as the frame runs.
- */
-const afterSendFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-
 const toggle = () => screen.getByRole('switch', { name: 'Show what the provider sees' })
 
 const okPreview = (overrides: Record<string, unknown> = {}): Reply => ({
@@ -339,7 +331,6 @@ describe('PlaygroundPage - PII preview', () => {
     await userEvent.click(toggle())
     await send(USER_TEXT)
     expect(await screen.findByText('PII on')).toBeInTheDocument()
-    await afterSendFrame()
     await userEvent.type(screen.getByLabelText('API key override'), 'vl_uk_other')
     await waitFor(() => expect(screen.queryByText('PII on')).toBeNull())
   })
