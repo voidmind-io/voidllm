@@ -129,6 +129,9 @@ func TestPolicyTermIdentity(t *testing.T) {
 		{"\u212bke", "\u00c5ke", "A\u030ake", "ake"},
 		{"\u03a3\u03b1\u03c2", "\u03c3\u03b1\u03c3", "\u017fas", "SAS"},
 		{"q\u0307\u0323", "q\u0323\u0307", "q\u0307"},
+		{"\u0958\u093f\u0932\u093e", "\u0915\u093c\u093f\u0932\u093e", "\u0915\u093f\u0932\u093e"},
+		{"\u8c48x", "\uf900x"},
+		{"Kelvin", "\u212aelvin"},
 	}
 	var spellings []string
 	for _, group := range words {
@@ -175,6 +178,76 @@ func TestPolicyTermIdentity(t *testing.T) {
 			if (err == nil) != sameText {
 				t.Errorf("%+q to %+q: tighten-only check %v, same matches %v", a, b, err, sameText)
 			}
+		}
+	}
+}
+
+// TestPolicyTermsRewrittenByNFC checks terms and text that hold characters NFC
+// changes on its own, with the offsets of the text as written.
+func TestPolicyTermsRewrittenByNFC(t *testing.T) {
+	t.Parallel()
+	d, err := newPolicyGazetteer([]piipolicy.Term{
+		// Composed by hand: NFC never produces U+0958.
+		{Term: "\u0915\u093c\u093f\u0932\u093e", Type: piipolicy.TypeCustom},
+		{Term: "\uf900x", Type: piipolicy.TypeCustom},
+		{Term: "\u0915", Type: piipolicy.TypeName},
+	})
+	if err != nil {
+		t.Fatalf("newPolicyGazetteer: %v", err)
+	}
+	for text, want := range map[string]string{
+		"a \u0958\u093f\u0932\u093e b":       "\u0958\u093f\u0932\u093e",
+		"a \u0915\u093c\u093f\u0932\u093e b": "\u0915\u093c\u093f\u0932\u093e",
+		"\u8c48x \u00e9":                     "\u8c48x",
+		// One character of the text is not cut in two.
+		"a \u0958 b": "",
+	} {
+		spans, err := d.Find(text)
+		if err != nil {
+			t.Fatalf("Find: %v", err)
+		}
+		got := ""
+		for _, s := range spans {
+			got += text[s.Start:s.End]
+		}
+		if got != want {
+			t.Errorf("Find(%+q) = %+q, want %+q", text, got, want)
+		}
+	}
+}
+
+// TestPolicyTermTypesAnyOrder checks that one term with two types is masked the
+// same way in every order, by an engine that shares the compiled entry of the
+// other order and by a fresh one.
+func TestPolicyTermTypesAnyOrder(t *testing.T) {
+	t.Parallel()
+	name := piipolicy.Term{Term: "Falke", Type: piipolicy.TypeName}
+	org := piipolicy.Term{Term: "Falke", Type: piipolicy.TypeOrg}
+	effective := func(terms ...piipolicy.Term) *piipolicy.Effective {
+		return piipolicy.Merge(piipolicy.Global{Enabled: true}, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: terms}}, nil)
+	}
+	engine := func() *Engine { return NewEngine([]byte("test-secret-32-bytes-000000000000"), nil) }
+	mask := func(e *Engine, eff *piipolicy.Effective) string {
+		t.Helper()
+		f, err := e.NewFilterWithPolicy("o", eff)
+		if err != nil {
+			t.Fatalf("NewFilterWithPolicy: %v", err)
+		}
+		out, err := f.AnonymizeJSON([]byte(`{"model":"m","messages":[{"role":"user","content":"Falke"}]}`))
+		if err != nil {
+			t.Fatalf("AnonymizeJSON: %v", err)
+		}
+		return string(out)
+	}
+	shared := engine()
+	want := mask(shared, effective(name, org))
+	for label, got := range map[string]string{
+		"shared, other order": mask(shared, effective(org, name)),
+		"fresh, same order":   mask(engine(), effective(name, org)),
+		"fresh, other order":  mask(engine(), effective(org, name)),
+	} {
+		if got != want {
+			t.Errorf("%s: %s, want %s", label, got, want)
 		}
 	}
 }

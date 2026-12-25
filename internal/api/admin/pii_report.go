@@ -433,6 +433,11 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	g := enforced.Global
 	orgEff := enforced.OrgEffective
 	teams := piiReportTeamsOf(enforced, labels, h.piiReportMaxList())
+	// An unreadable organization policy leaves no team policy in force; the
+	// stored ones still count.
+	if enforced.OrgUnreadable {
+		teams.Total = len(stored.Teams)
+	}
 	now := h.piiReportNow().UTC()
 	policy := piiReportPolicyOf(g, orgEff, enforced.Org)
 	if stored.Org != nil && enforced.Org != nil && stored.Org.Version == enforced.Org.Version {

@@ -9,7 +9,7 @@ import (
 
 // spelledDifferently reports whether the canonical form of text
 // (piipolicy.CanonicalRunes) can differ from it in a way that matters to a
-// term: it holds composing characters, or, when spacing matters, anything but
+// term: it holds composing characters or ones NFC rewrites, or, when spacing matters, anything but
 // single spaces between words.
 func spelledDifferently(text string, spacing bool) bool {
 	afterSpace := false
@@ -29,7 +29,7 @@ func spelledDifferently(text string, spacing bool) bool {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(text[i:])
-		if (spacing && unicode.IsSpace(r)) || piipolicy.Composes(text[i:]) {
+		if (spacing && unicode.IsSpace(r)) || piipolicy.NeedsNFC(text[i:]) {
 			return true
 		}
 		afterSpace = false

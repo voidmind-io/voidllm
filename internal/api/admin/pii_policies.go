@@ -66,8 +66,9 @@ type piiPolicyResponse struct {
 	// Inherited is the effective policy of the level above: the global
 	// configuration for an org, global merged with the org policy for a team.
 	Inherited piipolicy.View `json:"inherited"`
-	// Effective is the policy that applies to requests of this scope. It is
-	// left out while unreadable is set: no policy applies then.
+	// Effective is what the stored settings amount to for requests of this
+	// scope. While active is false it is not what applies right now. It is left
+	// out while unreadable is set: no policy applies then.
 	Effective *piipolicy.View `json:"effective,omitempty"`
 	// LockedBy maps a field path to the level that fixes it ("global" or
 	// "org"), so a client can show which settings this scope cannot change.
@@ -82,9 +83,10 @@ type piiEffectiveResponse struct {
 	// Unreadable is set when a stored policy that applies to this scope cannot
 	// be read, so that its requests that need the PII filter are refused.
 	Unreadable bool `json:"unreadable,omitempty"`
-	// Effective is the policy that applies to requests of the scope. Term
-	// lists are shown as counts unless the caller may manage them. It is left
-	// out while unreadable is set.
+	// Effective is what the stored settings amount to for requests of the
+	// scope. While active is false it is not what applies right now. Term lists
+	// are shown as counts unless the caller may manage them. It is left out
+	// while unreadable is set.
 	Effective *piipolicy.View `json:"effective,omitempty"`
 	// ModelDetection reports whether model based name recognition is
 	// configured on this instance, so the sensitivity settings have an effect.
@@ -424,7 +426,7 @@ func (h *Handler) requireOrgForPII(c fiber.Ctx, orgID string) bool {
 // GetOrgPIIPolicy handles GET /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Get organization PII policy
-// @Description  Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused and effective is left out.
+// @Description  Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused and effective is left out.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
@@ -679,7 +681,7 @@ func hideTerms(v piipolicy.View) piipolicy.View {
 // GetTeamPIIPolicy handles GET /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Get team PII policy
-// @Description  Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused and effective is left out.
+// @Description  Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused and effective is left out.
 // @Tags         pii
 // @Produce      json
 // @Param        team_id  path      string  true  "Team ID"

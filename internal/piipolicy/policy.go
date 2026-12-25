@@ -17,6 +17,7 @@ package piipolicy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -326,17 +327,18 @@ func Merge(g Global, org, team *Layer) *Effective {
 		NER:       g.NER,
 		Scope:     ScopeGlobal,
 	}
+	seen := make(map[string]struct{})
 	if org != nil {
 		if g.Enabled {
 			e.Inherited = e.Inherited.With(g.Rules)
 		}
-		applyOrg(e, g.Enabled, g.Rules, org.Policy)
+		applyOrg(e, g.Enabled, g.Rules, org.Policy, seen)
 		e.Scope = ScopeOrg
 		e.OrgVersion = org.Version
 	}
 	if team != nil {
 		e.Inherited = e.Inherited.With(e.Rules)
-		applyTeam(e, team.Policy)
+		applyTeam(e, team.Policy, seen)
 		e.Scope = ScopeTeam
 		e.TeamVersion = team.Version
 	}
@@ -349,7 +351,7 @@ func Merge(g Global, org, team *Layer) *Effective {
 }
 
 // applyOrg applies an org policy on top of the global values in e.
-func applyOrg(e *Effective, globalEnabled bool, globalRules Rules, p Policy) {
+func applyOrg(e *Effective, globalEnabled bool, globalRules Rules, p Policy, seen map[string]struct{}) {
 	if p.Enabled != nil && *p.Enabled {
 		e.Enabled = true
 	}
@@ -359,7 +361,7 @@ func applyOrg(e *Effective, globalEnabled bool, globalRules Rules, p Policy) {
 		e.Rules.Names = orRule(globalEnabled, globalRules.Names, p.Rules.Names)
 		e.Rules.IPAddresses = orRule(globalEnabled, globalRules.IPAddresses, p.Rules.IPAddresses)
 	}
-	e.AlwaysMask = appendTerms(e.AlwaysMask, p.AlwaysMask)
+	e.AlwaysMask = appendTerms(e.AlwaysMask, p.AlwaysMask, seen)
 	e.NeverMask = appendStrings(e.NeverMask, p.NeverMask)
 	if p.NER != nil {
 		if p.NER.MinScore != nil {
@@ -389,7 +391,7 @@ func orRule(globalEnabled, global bool, org *bool) bool {
 
 // applyTeam applies a team policy on top of the org-effective values in e. It
 // only ever adds protection.
-func applyTeam(e *Effective, p Policy) {
+func applyTeam(e *Effective, p Policy, seen map[string]struct{}) {
 	if p.Enabled != nil && *p.Enabled {
 		e.Enabled = true
 	}
@@ -399,7 +401,7 @@ func applyTeam(e *Effective, p Policy) {
 		e.Rules.Names = e.Rules.Names || isTrue(p.Rules.Names)
 		e.Rules.IPAddresses = e.Rules.IPAddresses || isTrue(p.Rules.IPAddresses)
 	}
-	e.AlwaysMask = appendTerms(e.AlwaysMask, p.AlwaysMask)
+	e.AlwaysMask = appendTerms(e.AlwaysMask, p.AlwaysMask, seen)
 	if p.NER != nil {
 		if p.NER.MinScore != nil && *p.NER.MinScore < e.NER.MinScore {
 			e.NER.MinScore = *p.NER.MinScore
@@ -413,16 +415,9 @@ func applyTeam(e *Effective, p Policy) {
 // isTrue reports whether p is set and true.
 func isTrue(p *bool) bool { return p != nil && *p }
 
-// appendTerms appends the terms of add that dst does not hold yet, comparing
-// case-insensitively on term and type.
-func appendTerms(dst, add []Term) []Term {
-	if len(add) == 0 {
-		return dst
-	}
-	seen := make(map[string]struct{}, len(dst)+len(add))
-	for _, t := range dst {
-		seen[termKey(t)] = struct{}{}
-	}
+// appendTerms appends the terms of add whose identity seen does not hold yet,
+// and records them there. seen holds the identities of the terms of dst.
+func appendTerms(dst, add []Term, seen map[string]struct{}) []Term {
 	for _, t := range add {
 		k := termKey(t)
 		if _, dup := seen[k]; dup {
@@ -459,6 +454,26 @@ func appendStrings(dst, add []string) []string {
 // policy matcher compares, so that two terms are the same exactly when they
 // match the same text.
 func termKey(t Term) string { return t.Type + "\x00" + Fold(CanonicalTerm(t.Term)) }
+
+// InKeyOrder returns a copy of terms in the order of their identities, the
+// order the fingerprint hashes them in. The filter compiles them like this, so
+// that policies with one fingerprint behave alike.
+func InKeyOrder(terms []Term) []Term {
+	type keyed struct {
+		key  string
+		term Term
+	}
+	sorted := make([]keyed, len(terms))
+	for i, t := range terms {
+		sorted[i] = keyed{termKey(t), t}
+	}
+	slices.SortStableFunc(sorted, func(a, b keyed) int { return strings.Compare(a.key, b.key) })
+	out := make([]Term, len(terms))
+	for i, k := range sorted {
+		out[i] = k.term
+	}
+	return out
+}
 
 // Fold maps every rune of s to the smallest member of its simple case folding
 // orbit, so that all case variants of a letter, including final sigma and the

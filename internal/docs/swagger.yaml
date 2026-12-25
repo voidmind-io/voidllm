@@ -2181,9 +2181,10 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
         description: |-
-          Effective is the policy that applies to requests of the scope. Term
-          lists are shown as counts unless the caller may manage them. It is left
-          out while unreadable is set.
+          Effective is what the stored settings amount to for requests of the
+          scope. While active is false it is not what applies right now. Term lists
+          are shown as counts unless the caller may manage them. It is left out
+          while unreadable is set.
       model_detection:
         description: |-
           ModelDetection reports whether model based name recognition is
@@ -2211,8 +2212,9 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
         description: |-
-          Effective is the policy that applies to requests of this scope. It is
-          left out while unreadable is set: no policy applies then.
+          Effective is what the stored settings amount to for requests of this
+          scope. While active is false it is not what applies right now. It is left
+          out while unreadable is set: no policy applies then.
       inherited:
         allOf:
         - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
@@ -7579,9 +7581,10 @@ paths:
       description: Returns the stored PII policy of the organization, the global settings
         it inherits, the effective result and which fields are locked by the global
         configuration. It needs no license. active is false while this instance does
-        not enforce exactly the stored state. unreadable is set when the stored policy
-        cannot be read; its requests that need the PII filter are then refused and
-        effective is left out.
+        not enforce exactly the stored state; effective, which describes the stored
+        settings, is then not what applies right now. unreadable is set when the stored
+        policy cannot be read; its requests that need the PII filter are then refused
+        and effective is left out.
       parameters:
       - description: Organization ID
         in: path
@@ -9601,7 +9604,8 @@ paths:
         the global configuration and the organization, the effective result and which
         fields are locked. Term lists owned by the organization are shown as counts
         unless the caller is an organization admin. It needs no license. active is
-        false while this instance does not enforce exactly the stored state. unreadable
+        false while this instance does not enforce exactly the stored state; effective,
+        which describes the stored settings, is then not what applies right now. unreadable
         is set when a stored policy that applies cannot be read; the requests of the
         team that need the PII filter are then refused and effective is left out.
       parameters:

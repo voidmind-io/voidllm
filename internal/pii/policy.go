@@ -247,7 +247,7 @@ func (e *Engine) detectorsForFamilies(fam Families) ([]Detector, error) {
 func newPolicyGazetteer(terms []piipolicy.Term) (*GazetteerDetector, error) {
 	byType := make(map[string][]string)
 	var order []string
-	for _, t := range terms {
+	for _, t := range piipolicy.InKeyOrder(terms) {
 		if _, ok := byType[t.Type]; !ok {
 			order = append(order, t.Type)
 		}

@@ -5626,7 +5626,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused and effective is left out.",
+                "description": "Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when the stored policy cannot be read; its requests that need the PII filter are then refused and effective is left out.",
                 "produces": [
                     "application/json"
                 ],
@@ -8616,7 +8616,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused and effective is left out.",
+                "description": "Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. It needs no license. active is false while this instance does not enforce exactly the stored state; effective, which describes the stored settings, is then not what applies right now. unreadable is set when a stored policy that applies cannot be read; the requests of the team that need the PII filter are then refused and effective is left out.",
                 "produces": [
                     "application/json"
                 ],
@@ -12126,7 +12126,7 @@
                     "type": "boolean"
                 },
                 "effective": {
-                    "description": "Effective is the policy that applies to requests of the scope. Term\nlists are shown as counts unless the caller may manage them. It is left\nout while unreadable is set.",
+                    "description": "Effective is what the stored settings amount to for requests of the\nscope. While active is false it is not what applies right now. Term lists\nare shown as counts unless the caller may manage them. It is left out\nwhile unreadable is set.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"
@@ -12155,7 +12155,7 @@
                     "type": "boolean"
                 },
                 "effective": {
-                    "description": "Effective is the policy that applies to requests of this scope. It is\nleft out while unreadable is set: no policy applies then.",
+                    "description": "Effective is what the stored settings amount to for requests of this\nscope. While active is false it is not what applies right now. It is left\nout while unreadable is set: no policy applies then.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"

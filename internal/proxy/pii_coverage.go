@@ -80,8 +80,12 @@ type PIIEnforcement struct {
 }
 
 // Matches reports whether the given stored policies are the ones in force: the
-// same scopes, at the same versions, with the same effect.
+// same scopes, at the same versions, with the same effect. They are not while a
+// policy in force is an unreadable one.
 func (e PIIEnforcement) Matches(org *piipolicy.Layer, teams map[string]piipolicy.Layer) bool {
+	if e.OrgUnreadable || len(e.UnreadableTeams) > 0 {
+		return false
+	}
 	if e.global == nil || (e.Org == nil) != (org == nil) || len(e.Teams) != len(teams) {
 		return false
 	}

@@ -24,6 +24,19 @@ func Composes(s string) bool {
 	return r >= firstComposingRune && !norm.NFC.PropertiesString(s).BoundaryBefore()
 }
 
+// NeedsNFC reports whether the character at the start of s can be written
+// otherwise in composed form: it joins the one before it, or NFC changes it
+// also on its own, as it does U+0958 or the Angstrom sign.
+func NeedsNFC(s string) bool {
+	r, size := utf8.DecodeRuneInString(s)
+	if r < firstComposingRune {
+		return false
+	}
+	p := norm.NFC.PropertiesString(s)
+	// Only a character with a decomposition is changed on its own.
+	return !p.BoundaryBefore() || (p.Decomposition() != nil && !norm.NFC.IsNormalString(s[:size]))
+}
+
 // CanonicalRunes returns text composed (NFC), with every run of white space
 // replaced by one space. starts holds, per rune, the byte of text it starts at,
 // followed by len(text). The runes of one composed character share theirs.
@@ -49,7 +62,7 @@ func CanonicalRunes(text string) (runes []rune, starts []int) {
 			_, n := utf8.DecodeRuneInString(text[end:])
 			end += n
 		}
-		if end == i+size {
+		if end == i+size && !NeedsNFC(text[i:]) {
 			runes = append(runes, r)
 			starts = append(starts, i)
 		} else {

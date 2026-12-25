@@ -54,6 +54,7 @@ func Normalize(p Policy) (Policy, error) {
 	if len(p.AlwaysMask) > MaxTerms {
 		return Policy{}, invalid("always_mask", "at most %d entries", MaxTerms)
 	}
+	seen := make(map[string]struct{}, len(p.AlwaysMask))
 	for i, t := range p.AlwaysMask {
 		term, err := cleanTerm(t.Term, fmt.Sprintf("always_mask[%d].term", i))
 		if err != nil {
@@ -68,7 +69,7 @@ func Normalize(p Policy) (Policy, error) {
 		default:
 			return Policy{}, invalid(fmt.Sprintf("always_mask[%d].type", i), "must be one of NAME, ORG, LOCATION, CUSTOM")
 		}
-		out.AlwaysMask = appendTerms(out.AlwaysMask, []Term{{Term: term, Type: typ}})
+		out.AlwaysMask = appendTerms(out.AlwaysMask, []Term{{Term: term, Type: typ}}, seen)
 	}
 	if len(p.NeverMask) > MaxTerms {
 		return Policy{}, invalid("never_mask", "at most %d entries", MaxTerms)

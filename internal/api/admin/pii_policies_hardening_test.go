@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -180,6 +181,16 @@ func TestPIIPolicy_WriteNotLoaded(t *testing.T) {
 	}
 }
 
+// reloadPII loads the stored policies into the cache of the fixture.
+func reloadPII(t *testing.T, f *piiFixture) {
+	t.Helper()
+	if err := f.cache.Reload(context.Background(), func(ctx context.Context) (piipolicy.Snapshot, error) {
+		return f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
+	}); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+}
+
 // TestPIIPolicyActive checks that active says whether this instance enforces
 // the stored state, and that effective is left out while no policy applies.
 func TestPIIPolicyActive(t *testing.T) {
@@ -227,11 +238,7 @@ func TestPIIPolicyActive(t *testing.T) {
 	for _, path := range paths {
 		check(path, false, false)
 	}
-	if err := f.cache.Reload(context.Background(), func(ctx context.Context) (piipolicy.Snapshot, error) {
-		return f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
-	}); err != nil {
-		t.Fatalf("reload: %v", err)
-	}
+	reloadPII(t, f)
 	for _, path := range paths {
 		check(path, true, false)
 	}
@@ -260,10 +267,30 @@ func TestPIITeamWriteUnderUnreadableOrg(t *testing.T) {
 	f.call(t, "PUT", f.teamPath(f.team, ""), f.orgAdmin, map[string]any{"enabled": true})
 	f.call(t, "PUT", f.teamPath(f.team2, ""), f.orgAdmin, map[string]any{"enabled": true})
 	f.breakPolicy(t, "team_id", f.team2.ID)
+	reloadPII(t, f)
+	check := func(unreadable int) {
+		t.Helper()
+		_, report, raw := f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil)
+		teams, _ := report["teams"].(map[string]any)
+		ids, _ := teams["unreadable_team_ids"].([]any)
+		if teams["total"] != float64(2) || len(ids) != unreadable || report["stored_policies_match"] != false {
+			t.Errorf("teams = %v (%s), want total 2 with %d unreadable and no match", teams, raw, unreadable)
+		}
+	}
+	check(1)
+
+	// Under an unreadable organization policy every stored team still counts.
+	f.breakPolicy(t, "scope = 'org' AND org_id", f.org.ID)
+	reloadPII(t, f)
+	check(0)
+
+	// The cache still refuses what is no longer stored.
+	if _, err := f.database.SQL().Exec("DELETE FROM pii_policies"); err != nil {
+		t.Fatalf("delete rows: %v", err)
+	}
 	_, report, raw := f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil)
-	teams, ok := report["teams"].(map[string]any)
-	if !ok || teams["total"] != float64(2) {
-		t.Errorf("teams = %v (%s), want total 2", report["teams"], raw)
+	if report["stored_policies_match"] != false {
+		t.Errorf("report matches an unreadable policy in force: %s", raw)
 	}
 }
 
@@ -285,14 +312,30 @@ func TestPIIPolicyEqualTerms(t *testing.T) {
 			t.Fatalf("put: %v", err)
 		}
 	}
-	for _, path := range []string{f.orgPath(""), f.teamPath(f.team, "")} {
-		body := map[string]any{"always_mask": terms}
-		if status, _, raw := f.call(t, "GET", path, f.orgAdmin, nil); status != http.StatusOK {
-			t.Errorf("GET %s: %d %s", path, status, raw)
+	returned := func(out map[string]any) []string {
+		policy, _ := out["policy"].(map[string]any)
+		list, _ := policy["always_mask"].([]any)
+		var got []string
+		for _, e := range list {
+			entry, _ := e.(map[string]any)
+			term, _ := entry["term"].(string)
+			got = append(got, term)
 		}
-		status, out, raw := f.call(t, "PUT", path, f.orgAdmin, body)
-		if status != http.StatusOK || out["active"] != true {
-			t.Errorf("PUT %s: %d %s", path, status, raw)
+		return got
+	}
+	both := []string{terms[0].Term, terms[1].Term}
+	for _, path := range []string{f.orgPath(""), f.teamPath(f.team, "")} {
+		status, out, raw := f.call(t, "GET", path, f.orgAdmin, nil)
+		if status != http.StatusOK || !slices.Equal(returned(out), both) {
+			t.Errorf("GET %s: %d %s, want both terms as stored", path, status, raw)
+		}
+		status, out, raw = f.call(t, "PUT", path, f.orgAdmin, map[string]any{"always_mask": terms})
+		if status != http.StatusOK || out["active"] != true || !slices.Equal(returned(out), both[:1]) {
+			t.Errorf("PUT %s: %d %s, want the first spelling only", path, status, raw)
+		}
+		status, out, raw = f.call(t, "GET", path, f.orgAdmin, nil)
+		if status != http.StatusOK || !slices.Equal(returned(out), both[:1]) {
+			t.Errorf("GET %s after saving: %d %s", path, status, raw)
 		}
 	}
 }

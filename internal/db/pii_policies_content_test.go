@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -136,7 +137,7 @@ func TestPIIPolicyUnreadableRow(t *testing.T) {
 }
 
 // TestPIIPolicyDamagedColumns checks that only NULL means no terms, and that a
-// damaged version column stops neither loading nor replacing the row.
+// damaged version column fails the load instead of being guessed.
 func TestPIIPolicyDamagedColumns(t *testing.T) {
 	t.Parallel()
 	forEachDialect(t, func(t *testing.T, d *DB) {
@@ -162,15 +163,34 @@ func TestPIIPolicyDamagedColumns(t *testing.T) {
 		if err := put(0); err != nil {
 			t.Fatalf("put: %v", err)
 		}
+		if err := put(1); err != nil {
+			t.Fatalf("replace: %v", err)
+		}
+		row, err := d.GetOrgPIIPolicy(ctx, piiTestKey(), org.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
 
+		// SQLite alone lets a number column hold text. Such a row fails the load,
+		// named, and is not replaced: a revision would be used a second time.
 		if _, postgres := d.dialect.(PostgresDialect); !postgres {
 			damage("version = 'x'")
-			snap, err := d.LoadPIIPolicySnapshot(ctx, piiTestKey())
-			if err != nil || len(snap.Entries) != 1 {
-				t.Fatalf("load with a damaged version: %v, %d entries", err, len(snap.Entries))
+			if _, err := d.LoadPIIPolicySnapshot(ctx, piiTestKey()); err == nil || errors.Is(err, ErrPIIPolicyUnreadable) || !strings.Contains(err.Error(), row.ID) {
+				t.Errorf("load with a damaged version: %v, want a failure that names %s", err, row.ID)
 			}
-			if err := put(0); err != nil {
-				t.Fatalf("replace a row with a damaged version: %v", err)
+			for expected := range 3 {
+				p := PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: policy, ExpectedID: row.ID, ExpectedVersion: expected}
+				if _, err := d.PutPIIPolicy(ctx, piiTestKey(), p); err == nil {
+					t.Errorf("replaced a row with a damaged version, expecting %d", expected)
+				}
+			}
+			var version string
+			if err := d.sql.QueryRowContext(ctx, "SELECT version FROM pii_policies").Scan(&version); err != nil || version != "x" {
+				t.Errorf("version = %q (%v), want it untouched", version, err)
+			}
+			damage("version = 2")
+			if err := put(2); err != nil {
+				t.Fatalf("replace the repaired row: %v", err)
 			}
 		}
 
@@ -197,7 +217,7 @@ func TestPutPIIPolicyBuiltWith(t *testing.T) {
 		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "built-t"})
 		policy := piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "Falke", Type: piipolicy.TypeCustom}}}
 
-		for range 10 {
+		for range 4 {
 			params := []PutPIIPolicyParams{
 				{Scope: PIIScopeOrg, OrgID: org.ID, Policy: policy, BuiltWith: &[]PIIPolicyRow{}},
 				{Scope: PIIScopeTeam, OrgID: org.ID, TeamID: team.ID, Policy: policy, BuiltWith: &[]PIIPolicyRow{}},

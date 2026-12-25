@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,13 +24,9 @@ const (
 	PIIScopeTeam = "team"
 )
 
-// piiVersion reads the version column. SQLite stores whatever a manual change
-// puts there, and the cast keeps such a row readable and replaceable.
-const piiVersion = "CAST(version AS INTEGER)"
-
 // piiPolicyColumns is the ordered column list of every pii_policies SELECT; it
 // must match scanPIIPolicy.
-const piiPolicyColumns = "id, scope, org_id, team_id, policy, terms_encrypted, " + piiVersion + ", created_at, updated_at, updated_by"
+const piiPolicyColumns = "id, scope, org_id, team_id, policy, terms_encrypted, version, created_at, updated_at, updated_by"
 
 // ErrPIIPolicyUnreadable is returned when a stored PII policy cannot be
 // decoded or its term lists cannot be decrypted. A function that reads one
@@ -154,13 +151,21 @@ func scanPIIPolicy(sc interface{ Scan(dest ...any) error }, encKey []byte) (*PII
 		teamID, termsEnc sql.NullString
 		updatedBy        sql.NullString
 		settings         string
+		version          string
 	)
-	if err := sc.Scan(&p.ID, &p.Scope, &p.OrgID, &teamID, &settings, &termsEnc, &p.Version,
+	if err := sc.Scan(&p.ID, &p.Scope, &p.OrgID, &teamID, &settings, &termsEnc, &version,
 		&p.CreatedAt, &p.UpdatedAt, &updatedBy); err != nil {
 		return nil, err
 	}
 	p.TeamID = teamID.String
 	p.UpdatedBy = updatedBy.String
+	// SQLite stores whatever a manual change puts into the column. A counter
+	// that is no number is not guessed: a revision could be used twice.
+	n, err := strconv.Atoi(version)
+	if err != nil {
+		return nil, fmt.Errorf("policy %s: version is not a number", p.ID)
+	}
+	p.Version = n
 	if err := decodePIIDocument(&p, settings, termsEnc, encKey); err != nil {
 		p.Policy, p.Unreadable = piipolicy.Policy{}, true
 		return &p, err
@@ -246,7 +251,7 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 		var id string
 		var version int
 		q := d.newQueryArgs()
-		sel := "SELECT id, " + piiVersion + " FROM pii_policies WHERE " + piiScopeWhere(q, params.Scope, params.OrgID, params.TeamID)
+		sel := "SELECT id, version FROM pii_policies WHERE " + piiScopeWhere(q, params.Scope, params.OrgID, params.TeamID)
 		scanErr := tx.QueryRowContext(ctx, sel, q.args...).Scan(&id, &version)
 		switch {
 		case scanErr == nil:
@@ -262,7 +267,7 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 				", terms_encrypted = " + u.bind(nullableString(enc)) +
 				", version = version + 1, updated_at = " + u.bind(now) +
 				", updated_by = " + u.bind(updatedBy) +
-				" WHERE id = " + u.bind(id) + " AND " + piiVersion + " = " + u.bind(params.ExpectedVersion) + " AND deleted_at IS NULL"
+				" WHERE id = " + u.bind(id) + " AND version = " + u.bind(params.ExpectedVersion) + " AND deleted_at IS NULL"
 			res, execErr := tx.ExecContext(ctx, query, u.args...)
 			if execErr != nil {
 				return translateError(execErr)
@@ -321,7 +326,7 @@ func (d *DB) checkPIIBuiltWith(ctx context.Context, tx Querier, params PutPIIPol
 	if params.Scope == PIIScopeOrg {
 		where = "scope = 'team' AND team_id IN (SELECT id FROM teams WHERE org_id = pii_policies.org_id AND deleted_at IS NULL)"
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id, "+piiVersion+" FROM pii_policies WHERE "+where+
+	rows, err := tx.QueryContext(ctx, "SELECT id, version FROM pii_policies WHERE "+where+
 		" AND org_id = "+q.bind(params.OrgID)+" AND deleted_at IS NULL", q.args...)
 	if err != nil {
 		return translateError(err)
@@ -617,7 +622,7 @@ func (d *DB) deletePIIQuery(q *queryArgs, scope, orgID, teamID string, expected 
 	query := "UPDATE pii_policies SET deleted_at = " + q.bind(now) + ", updated_at = " + q.bind(now) +
 		", version = version + 1 WHERE " + piiScopeWhere(q, scope, orgID, teamID)
 	if expected != nil {
-		query += " AND id = " + q.bind(expected.ID) + " AND " + piiVersion + " = " + q.bind(expected.Version)
+		query += " AND id = " + q.bind(expected.ID) + " AND version = " + q.bind(expected.Version)
 	}
 	return query
 }
@@ -671,10 +676,7 @@ func (d *DB) LoadPIIPolicySnapshot(ctx context.Context, encKey []byte) (snap pii
 	}
 	defer func() { err = errors.Join(err, rollbackIgnoringDone(tx)) }()
 
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM("+piiVersion+"), 0) FROM pii_policies").Scan(&snap.Version); err != nil {
-		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot mark: %w", err)
-	}
-	query := "SELECT p.id, p.scope, p.org_id, p.team_id, p.policy, p.terms_encrypted, CAST(p.version AS INTEGER), p.created_at, p.updated_at, p.updated_by" +
+	query := "SELECT p.id, p.scope, p.org_id, p.team_id, p.policy, p.terms_encrypted, p.version, p.created_at, p.updated_at, p.updated_by" +
 		" FROM pii_policies p" +
 		" JOIN organizations o ON o.id = p.org_id AND o.deleted_at IS NULL" +
 		" LEFT JOIN teams t ON t.id = p.team_id" +
@@ -694,6 +696,11 @@ func (d *DB) LoadPIIPolicySnapshot(ctx context.Context, encKey []byte) (snap pii
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot rows: %w", rowsErr)
+	}
+	// Read after the rows, so that a damaged version is reported with its row.
+	// The transaction shows both one state.
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(version), 0) FROM pii_policies").Scan(&snap.Version); err != nil {
+		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot mark: %w", err)
 	}
 	return snap, nil
 }
