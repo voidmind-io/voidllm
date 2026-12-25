@@ -362,7 +362,7 @@ func (a *Application) setupRoutes() {
 		// silently serving plain HTTP.
 		if a.cfg.Server.Admin.TLS.Enabled {
 			a.log.LogAttrs(context.Background(), slog.LevelWarn,
-				"admin TLS is configured but ignored in single-port mode",
+				"admin TLS configured but ignored in single-port mode",
 				slog.Int("admin_port", adminPort),
 				slog.Int("proxy_port", a.cfg.Server.Proxy.Port),
 			)
@@ -547,9 +547,9 @@ func (a *Application) startListening() {
 		attrs := []slog.Attr{slog.String("error", err.Error())}
 		if adminTLS.Enabled {
 			attrs = append(attrs,
-				slog.Bool("admin_tls", true),
-				slog.String("tls_cert", adminTLS.Cert),
-				slog.String("tls_key", adminTLS.Key),
+				slog.Bool("tls", true),
+				slog.String("cert", adminTLS.Cert),
+				slog.String("key", adminTLS.Key),
 			)
 		}
 		a.log.LogAttrs(context.Background(), slog.LevelError, "admin server stopped", attrs...)

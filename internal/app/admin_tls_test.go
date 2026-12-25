@@ -283,6 +283,27 @@ func startTLSServers(t *testing.T, tlsCfg config.TLSConfig, pool *x509.CertPool)
 	return runningServers{}
 }
 
+// assertPlainHTTPRefused checks that a plain HTTP request to a TLS port either
+// fails or gets the answer of Go's TLS server to plain HTTP.
+func assertPlainHTTPRefused(t *testing.T, client *http.Client, url string) {
+	t.Helper()
+	resp, err := client.Get(url)
+	if err != nil {
+		return
+	}
+	body, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); closeErr != nil {
+		t.Errorf("close response body: %v", closeErr)
+	}
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	const goAnswer = "Client sent an HTTP request to an HTTPS server.\n"
+	if resp.StatusCode != http.StatusBadRequest || string(body) != goAnswer {
+		t.Errorf("plain HTTP on admin TLS port: status = %d, body = %q, want failure", resp.StatusCode, body)
+	}
+}
+
 // assertStartLine checks the TLS state reported by the start line.
 func assertStartLine(t *testing.T, logs *syncBuf, wantTLS bool) {
 	t.Helper()
@@ -307,10 +328,7 @@ func TestStartListening_AdminTLSEnabled(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Errorf("HTTPS on admin port: status = %d, err = %v, want 200", status, err)
 	}
-	status, err = getStatus(t, client, "http://"+s.adminAddr+"/healthz")
-	if err == nil && status < http.StatusBadRequest {
-		t.Errorf("plain HTTP on admin TLS port: status = %d, want no successful answer", status)
-	}
+	assertPlainHTTPRefused(t, client, "http://"+s.adminAddr+"/healthz")
 	status, err = getStatus(t, client, "http://"+s.proxyAddr+"/healthz")
 	if err != nil || status != http.StatusOK {
 		t.Errorf("plain HTTP on proxy port: status = %d, err = %v, want 200", status, err)
@@ -356,10 +374,10 @@ func TestStartListening_AdminTLSCertificateMissing(t *testing.T) {
 	}
 	rec := recs[0]
 	for key, want := range map[string]any{
-		"level":     slog.LevelError.String(),
-		"admin_tls": true,
-		"tls_cert":  tlsCfg.Cert,
-		"tls_key":   tlsCfg.Key,
+		"level": slog.LevelError.String(),
+		"tls":   true,
+		"cert":  tlsCfg.Cert,
+		"key":   tlsCfg.Key,
 	} {
 		if rec[key] != want {
 			t.Errorf("%s = %v, want %v", key, rec[key], want)
@@ -367,6 +385,19 @@ func TestStartListening_AdminTLSCertificateMissing(t *testing.T) {
 	}
 	if msg, ok := rec["error"].(string); !ok || msg == "" {
 		t.Errorf("error = %v, want the error text", rec["error"])
+	}
+
+	// Verification is off so that a certificate error cannot pass for a closed
+	// port.
+	insecure := testClient(nil)
+	insecure.Transport = &http.Transport{
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+	}
+	for _, scheme := range []string{"https", "http"} {
+		if status, err := getStatus(t, insecure, scheme+"://"+s.adminAddr+"/healthz"); err == nil {
+			t.Errorf("%s on admin port: status = %d, want no answer", scheme, status)
+		}
 	}
 
 	status, err := getStatus(t, testClient(nil), "http://"+s.proxyAddr+"/healthz")
@@ -378,7 +409,7 @@ func TestStartListening_AdminTLSCertificateMissing(t *testing.T) {
 func TestSetupRoutes_AdminTLSWarning(t *testing.T) {
 	t.Parallel()
 
-	const message = "admin TLS is configured but ignored in single-port mode"
+	const message = "admin TLS configured but ignored in single-port mode"
 	tests := []struct {
 		name      string
 		adminPort int
@@ -402,8 +433,9 @@ func TestSetupRoutes_AdminTLSWarning(t *testing.T) {
 
 			recs := logRecords(t, logs, message)
 			if !tc.wantWarn {
-				if len(recs) != 0 {
-					t.Errorf("warnings = %d, want none: %s", len(recs), logs.String())
+				// Not a single warning, whatever its text.
+				if strings.Contains(logs.String(), `"level":"WARN"`) {
+					t.Errorf("want no warning: %s", logs.String())
 				}
 				return
 			}

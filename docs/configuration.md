@@ -33,7 +33,8 @@ server:
     idle_timeout: 60s
     drain_timeout: 25s      # Graceful shutdown drain window (5s–120s)
     max_stream_duration: 5m # Longest a streaming response may last when its model has no timeout.
-                            # 10s to 1h inclusive, other values stop startup; 0s or unset = 5m
+                            # 10s to 1h inclusive, other positive values stop startup;
+                            # 0s, a negative value or unset = 5m
     max_request_body: 20971520  # Largest accepted request body in bytes. Default 20 MB, maximum 100 MB
 
   # Optional: separate admin port for UI + Admin API
@@ -79,20 +80,23 @@ VoidLLM cancels the upstream request and logs this warning, without a model name
 stream timeout exceeded, aborting upstream connection
 ```
 
-A client that is still connected gets a final error event in the stream instead of the normal end
-marker, and the usage record has status 502. The upstream only sees its client go away. Its logs show
-that or nothing at all, so the cut is easily mistaken for a fault of the model.
+A client that is still connected normally gets a final error event in the stream instead of the end
+marker, and the usage record has status 502; a stream that has already ended successfully counts as
+complete. The upstream only sees its client go away. Its logs show that or nothing at all, so the
+cut is easily mistaken for a fault of the model.
 
 **Model timeout** (`timeout` on a model entry). It replaces the global limit for that model; the two
 are not combined, and the smaller one does not win. With a global limit of 5m, `timeout: 30m` lets
 that model stream for 30 minutes, and `timeout: 1m` cuts it after one minute. The range of 10s to 1h
 is not enforced for it. With fallback, the timeout of the model that finally answers counts.
 
-**Write deadline** (`server.proxy.write_timeout`, default 120s, at least 1s). A separate, fixed
-deadline for writing the response. Successful writes do not renew it, so it can cut a healthy stream
-on its own. The connection then simply breaks: the client gets neither the end marker nor an error
-event. Whichever of the two limits is reached first ends the stream, so raising only one does not help
-when the other is shorter. With the defaults (120s and 5m) the write deadline comes first, and raising
+**Write deadline** (`server.proxy.write_timeout`, default 120s, at least 1s; a negative value is
+accepted and means no deadline on the proxy port). A separate, fixed deadline for writing the
+response. Successful writes do not renew it, so it can cut a healthy stream on its own. The stream
+is cut as soon as a write fails at or after the deadline, so a silent stream can stay open longer.
+The connection then simply breaks: the client gets neither the end marker nor an error event.
+Whichever of the two limits is reached first ends the stream, so raising only one does not help when
+the other is shorter. With the defaults (120s and 5m) the write deadline comes first, and raising
 only the stream limit has no effect.
 
 `idle_timeout` (default 60s) concerns kept-alive connections waiting for their next request, not a
@@ -148,8 +152,8 @@ models:
     # timeout: 10m                # Optional duration. Streaming: replaces server.proxy.max_stream_duration
                                   # for this model. Non-streaming: limits the whole upstream call.
                                   # Unset: streams use the global limit; non-streaming requests get no total
-                                  # limit from either setting, only a wait of at most 10 minutes for the
-                                  # upstream to begin its response.
+                                  # limit from either setting, only a wait of at most 10 minutes per
+                                  # attempt, after the request is sent, for the upstream to begin its response.
     # drop_params: [temperature, top_p]  # Optional. Request parameters removed from the body
                                   # before it is forwarded to this model's upstream.
     aliases:                      # Alternative names clients can use
