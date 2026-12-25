@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { NetworkMode } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { fetchAllPages } from '../api/allPages'
 import { invalidateMCPViewerQueries } from './useMCPServers'
 
 export interface TeamResponse {
@@ -88,35 +89,26 @@ export function useTeams(orgId: string, cursor?: string, opts?: { summary?: bool
   })
 }
 
-/** Upper bound of pages read for the names, so a broken cursor cannot loop forever. */
-const TEAM_NAME_PAGES = 20
+/** Every team of the organization, for pickers. */
+export function useAllTeams(orgId: string) {
+  return useQuery({
+    queryKey: ['teams', orgId, 'all'],
+    queryFn: async ({ signal }) => ({ data: await fetchAllPages<TeamResponse>(`/orgs/${orgId}/teams`, signal) }),
+    enabled: !!orgId,
+  })
+}
 
 /**
- * Names of all teams of the organization by team id, read page by page. This
- * is the only query with this key, so every page reads the same shape from it.
+ * Names of all teams of the organization by team id. This is the only query
+ * with this key, so every page reads the same shape from it. A team that could
+ * not be read has no name here, which the callers say.
  */
 export function useTeamNames(orgId: string, enabled: boolean) {
   return useQuery({
     queryKey: ['teams', orgId, 'names'],
     queryFn: async ({ signal }) => {
-      const names: Record<string, string> = {}
-      let cursor = ''
-      for (let page = 0; page < TEAM_NAME_PAGES; page++) {
-        const params = new URLSearchParams({ limit: '100' })
-        if (cursor) params.set('cursor', cursor)
-        let res: PaginatedTeams
-        try {
-          res = await apiClient<PaginatedTeams>(`/orgs/${orgId}/teams?${params}`, { signal })
-        } catch (err) {
-          // A later page that fails does not take the names already read.
-          if (page === 0 || signal.aborted) throw err
-          break
-        }
-        for (const team of res.data) names[team.id] = team.name
-        if (!res.has_more || !res.next_cursor) break
-        cursor = res.next_cursor
-      }
-      return names
+      const teams = await fetchAllPages<TeamResponse>(`/orgs/${orgId}/teams`, signal, { keepPartial: true })
+      return Object.fromEntries(teams.map((team) => [team.id, team.name]))
     },
     enabled: enabled && !!orgId,
     staleTime: 60_000,

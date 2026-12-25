@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // licenseBox wraps a License interface in a concrete struct so that
@@ -26,6 +27,10 @@ type Holder struct {
 
 	keyMu sync.Mutex
 	key   string
+	// lapsed is the paid license the expiry check last swapped to community,
+	// and lapsedKey the key that was active then. Both are guarded by keyMu.
+	lapsed    *enterpriseLicense
+	lapsedKey string
 
 	// pendingMu guards pending. It may be taken while keyMu is held, never the
 	// other way round.
@@ -87,6 +92,7 @@ func (h *Holder) Activate(lic License, rawKey string, persist func() error) erro
 	}
 	h.Store(lic)
 	h.key = rawKey
+	h.lapsed, h.lapsedKey = nil, ""
 	return nil
 }
 
@@ -106,6 +112,32 @@ func (h *Holder) Reconcile(decide func(active string) (lic License, key string, 
 	h.Store(lic)
 	h.key = key
 	return true
+}
+
+// rememberLapsed keeps the expired license ent, which was active under key, for
+// restoreLapsed. A trial is not kept: once ended it stays ended. It must be
+// called from a Reconcile decision, which holds keyMu.
+func (h *Holder) rememberLapsed(ent *enterpriseLicense, key string) {
+	h.lapsed, h.lapsedKey = nil, ""
+	if !ent.trial {
+		h.lapsed, h.lapsedKey = ent, key
+	}
+}
+
+// restoreLapsed puts the remembered license back in force when its end is after
+// now and nothing else came into force meanwhile: Activate forgets it, and
+// whatever else installs a license changes the active key. It returns the
+// restored license, or nil.
+func (h *Holder) restoreLapsed(now time.Time) *enterpriseLicense {
+	h.keyMu.Lock()
+	defer h.keyMu.Unlock()
+	ent := h.lapsed
+	if ent == nil || !now.Before(ent.expiresAt) || h.key != h.lapsedKey {
+		return nil
+	}
+	h.Store(ent)
+	h.lapsed, h.lapsedKey = nil, ""
+	return ent
 }
 
 // refresh installs a license issued by the license server for oldKey. It

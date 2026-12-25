@@ -278,19 +278,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}
 
-	// Check DB for a cached license JWT (refreshed by heartbeat on a previous run).
 	configKey := cfg.Settings.License
-	cachedKey, cachedErr := database.GetSetting(ctx, "license_jwt")
-	if cachedErr != nil {
-		log.LogAttrs(ctx, slog.LevelWarn, "license: failed to read the stored key, using the configured one",
-			slog.String("error", cachedErr.Error()))
-	}
-
-	// Prefer DB-cached key (refreshed by heartbeat), fall back to config.
-	licenseKey := configKey
-	if cachedKey != "" {
-		licenseKey = cachedKey
-	}
 
 	// The instance ID binds trial keys to this installation. If it cannot be
 	// resolved, bound trial keys are rejected while unbound keys still work.
@@ -299,6 +287,39 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		log.LogAttrs(ctx, slog.LevelWarn, "license: instance ID unavailable, bound trial keys will be rejected",
 			slog.String("error", instErr.Error()))
 		licenseInstanceID = ""
+	}
+
+	// A trial that ended gives way to a configured paid key.
+	if !enterpriseDev {
+		if err := license.ReplaceEndedTrial(ctx, database, configKey, licenseInstanceID, nil, time.Now()); err != nil {
+			log.LogAttrs(ctx, slog.LevelWarn, "license: failed to replace the ended trial",
+				slog.String("error", err.Error()))
+		}
+	}
+
+	// Check DB for a cached license JWT (refreshed by heartbeat on a previous run).
+	cachedKey, cachedErr := database.GetSetting(ctx, "license_jwt")
+	if cachedErr != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "license: failed to read the stored key, using the configured one",
+			slog.String("error", cachedErr.Error()))
+	}
+
+	// A paid key bought after the stored trial takes its place before anything
+	// uses the stored key.
+	if !enterpriseDev {
+		next, err := license.ReplaceStoredTrial(ctx, database, cachedKey, configKey, licenseInstanceID)
+		if err != nil {
+			log.LogAttrs(ctx, slog.LevelWarn, "license: failed to store the configured key, using it until the next sync finds the trial",
+				slog.String("error", err.Error()))
+			next = ""
+		}
+		cachedKey = next
+	}
+
+	// Prefer DB-cached key (refreshed by heartbeat), fall back to config.
+	licenseKey := configKey
+	if cachedKey != "" {
+		licenseKey = cachedKey
 	}
 
 	loadLicense := func(key string) license.License {
@@ -317,6 +338,10 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		if lic.Edition() == license.EditionEnterprise {
 			licenseKey = configKey
 		}
+	}
+
+	if !enterpriseDev && licenseKey == cachedKey {
+		warnUnusedConfiguredKey(ctx, log, lic, configKey, licenseInstanceID)
 	}
 
 	licHolder := license.NewHolder(lic)
@@ -1627,6 +1652,21 @@ func warnGuardedDestinationsDirect(log *slog.Logger, proxyGuarded bool) {
 	}
 }
 
+// warnUnusedConfiguredKey logs that the configured license key is not used
+// because the stored one, whose License is stored, wins. It does so only when
+// both are valid paid keys of different licenses: a renewal keeps the license
+// ID. No key is logged.
+func warnUnusedConfiguredKey(ctx context.Context, log *slog.Logger, stored license.License, configKey, instanceID string) {
+	if stored.Edition() != license.EditionEnterprise || license.IsTrial(stored) {
+		return
+	}
+	configured, err := license.ValidateKeyForInstance(configKey, instanceID)
+	if err != nil || license.IsTrial(configured) || license.LicenseID(configured) == license.LicenseID(stored) {
+		return
+	}
+	log.LogAttrs(ctx, slog.LevelWarn, "license: the configured key is not used, the key stored in the database wins")
+}
+
 // reloadForLicense rebuilds the model registry after the license changed, so
 // that features it gates follow.
 func (a *Application) reloadForLicense(ctx context.Context) {
@@ -1873,13 +1913,14 @@ func (a *Application) Start() error {
 		// Keys activated or renewed on another instance, and trials ended
 		// there, reach this one through the database.
 		syncCfg := license.SyncConfig{
-			DB:          a.database,
-			InstanceID:  instanceID,
-			Log:         a.log,
-			State:       a.adminHandler.LicenseExpiry,
-			Trigger:     a.licenseChanged,
-			OnAdopt:     a.reloadForLicense,
-			OnDowngrade: a.reloadForLicense,
+			DB:            a.database,
+			InstanceID:    instanceID,
+			ConfiguredKey: a.cfg.Settings.License,
+			Log:           a.log,
+			State:         a.adminHandler.LicenseExpiry,
+			Trigger:       a.licenseChanged,
+			OnAdopt:       a.reloadForLicense,
+			OnDowngrade:   a.reloadForLicense,
 		}
 		// The heartbeat syncs before each beat with this copy, which does not
 		// start a heartbeat: it is running then.
@@ -1919,7 +1960,7 @@ func (a *Application) Start() error {
 		DB:        a.database,
 		State:     a.adminHandler.LicenseExpiry,
 		OnExpired: a.licenseChangedHere,
-		OnAdopt:   a.reloadForLicense,
+		OnAdopt:   a.licenseChangedHere,
 	}))
 
 	a.startUpdateChecker(apihealth.Version)

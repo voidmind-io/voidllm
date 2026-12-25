@@ -14,8 +14,9 @@ import { StatCard } from '../components/ui/StatCard'
 import { useMe } from '../hooks/useMe'
 import { useUsers, useCreateUser, useDeleteUser } from '../hooks/useUsers'
 import type { UserResponse, CreateUserParams } from '../hooks/useUsers'
-import { useOrgs } from '../hooks/useOrgs'
+import { useAllOrgs } from '../hooks/useOrgs'
 import { useToast } from '../hooks/useToast'
+import { loadFailure } from '../lib/utils'
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -82,7 +83,8 @@ function CreateUserDialog({ open, onClose }: CreateUserDialogProps) {
   const [orgError, setOrgError] = useState<string | undefined>()
 
   const createUser = useCreateUser()
-  const { data: orgsData } = useOrgs()
+  const orgList = useAllOrgs()
+  const orgsData = orgList.data
   const { toast } = useToast()
 
   const orgOptions = useMemo(
@@ -221,7 +223,7 @@ function CreateUserDialog({ open, onClose }: CreateUserDialogProps) {
             if (v) setOrgError(undefined)
           }}
           placeholder="Select an organization..."
-          error={orgError}
+          error={loadFailure(orgList, 'Organizations') ?? orgError}
           disabled={createUser.isPending}
         />
         <div className="flex justify-end gap-2 pt-2">

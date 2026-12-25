@@ -20,9 +20,9 @@ import type {
   ServiceAccountResponse,
   CreateServiceAccountParams,
 } from '../hooks/useServiceAccounts'
-import { useTeams } from '../hooks/useTeams'
+import { useAllTeams } from '../hooks/useTeams'
 import { useToast } from '../hooks/useToast'
-import { formatDate } from '../lib/utils'
+import { formatDate, loadFailure } from '../lib/utils'
 import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
 
 // ---------------------------------------------------------------------------
@@ -177,7 +177,8 @@ function CreateServiceAccountDialog({ open, onClose, orgId }: CreateServiceAccou
   const isOrgAdmin = hasOrgAdminRole(me)
 
   const createServiceAccount = useCreateServiceAccount(orgId)
-  const { data: teams } = useTeams(orgId)
+  const teamList = useAllTeams(orgId)
+  const teams = teamList.data
   const { toast } = useToast()
 
   // For non-admins with exactly one team, auto-select it without an effect.
@@ -256,7 +257,7 @@ function CreateServiceAccountDialog({ open, onClose, orgId }: CreateServiceAccou
               if (val) setTeamError(undefined)
             }}
             placeholder={isOrgAdmin ? 'Org-scoped (no team)' : 'Select a team...'}
-            error={teamError}
+            error={loadFailure(teamList, 'Teams') ?? teamError}
             disabled={createServiceAccount.isPending}
           />
         </div>
@@ -274,7 +275,7 @@ function CreateServiceAccountDialog({ open, onClose, orgId }: CreateServiceAccou
           />
         </div>
 
-        {!isOrgAdmin && teamOptions.length === 0 && (
+        {!isOrgAdmin && teams && teamOptions.length === 0 && (
           <p className="text-xs text-text-tertiary">
             You are not a member of any team. Contact your org admin to be added to a team first.
           </p>

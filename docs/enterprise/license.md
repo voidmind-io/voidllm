@@ -54,6 +54,8 @@ The heartbeat takes a new key from the license server and persists it to the dat
 
 This means container restarts don't require re-supplying the license after the initial activation.
 
+A key stored in the database, entered in the UI or renewed by the heartbeat, wins over the configured one (`VOIDLLM_LICENSE`, `settings.license` or `settings.license_file`). The exception is a paid key in the configuration that was issued after a stored trial: it replaces the trial in the database at startup. When there is no usable stored key at startup, a valid configured key is used. A stored trial that has ended is also replaced by a valid paid key from the configuration while VoidLLM runs, usually within a minute or so.
+
 A failed heartbeat (network error, unreadable answer, HTTP 408, 429 or 5xx) is retried after 1 minute, 5 minutes, 15 minutes, 1 hour and then hourly, each with a little random delay. Other HTTP 4xx answers are retried hourly. After an answer, the next heartbeat follows 24 hours later. A failed heartbeat never changes the license in use.
 
 ## Several instances
@@ -66,7 +68,7 @@ During a rolling upgrade, instances that still run an older version can write an
 
 The license applies to feature checks as soon as an instance has taken it over. Audit logs, OpenTelemetry, SSO and Redis are still started only at startup, on every instance.
 
-If the license is invalid or expired, VoidLLM falls back to Community mode - the proxy keeps running, enterprise features are simply disabled. No downtime, no data loss. PII rules stored per organization or team [stay in force](../security/pii.md#without-the-license).
+If the license is invalid or expired and no other key takes over, VoidLLM falls back to Community mode - the proxy keeps running, enterprise features are simply disabled. No downtime, no data loss. PII rules stored per organization or team [stay in force](../security/pii.md#without-the-license).
 
 **CLI verification:**
 
@@ -110,7 +112,7 @@ Try the paid features for 30 days, free and without payment data.
 
 **What is sent:** your instance sends nothing. The trial form is a page on voidllm.ai that your browser opens; it receives the email, optional company name, and consent choices you enter, plus the instance ID from the link. No prompts, responses, or usage data are included, and no payment data is collected.
 
-**What happens after 30 days:** the key stops working. An hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, or OpenTelemetry were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout. Audit entries already recorded stay readable through the API and on the Audit Log page.
+**What happens after 30 days:** the key stops working. If a valid paid key is set in the configuration, VoidLLM goes back to it, usually within a minute or so. Otherwise an hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, or OpenTelemetry were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout. Audit entries already recorded stay readable through the API and on the Audit Log page.
 
 An ended trial is remembered in the database, also when it ran out while VoidLLM was stopped and its key is still stored or configured. `GET /api/v1/license` reports it as `trial_used`.
 
@@ -124,7 +126,7 @@ Founding Member licenses (a one-time payment for lifetime Enterprise access) are
 
 VoidLLM never stops working because of a license issue:
 
-- **Expired license:** Falls back to Community. Proxy keeps routing. Enterprise UI features show an upgrade prompt.
+- **Expired license:** Falls back to Community, except that an ended trial goes back to a valid paid key from the configuration. Proxy keeps routing. Enterprise UI features show an upgrade prompt.
 - **Invalid license:** Same as expired - Community mode.
 - **Network unreachable:** Continues with last known license state. Logs a warning and retries.
-- **License revoked:** On next heartbeat, falls back to Community. Active requests are not interrupted.
+- **License revoked:** A paid license keeps running until its end date and then falls back to Community. A trial ends at the next heartbeat, with the same result as an expired trial. Active requests are not interrupted.

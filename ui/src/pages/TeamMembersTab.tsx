@@ -22,6 +22,8 @@ import type { TeamMembershipResponse } from '../hooks/useTeamMembers'
 import type { OrgMembershipResponse } from '../hooks/useOrgMembers'
 import { useToast } from '../hooks/useToast'
 import apiClient from '../api/client'
+import { loadFailure } from '../lib/utils'
+import { fetchAllPages } from '../api/allPages'
 import { ApiError } from '../api/client'
 import { isOrgAdmin as hasOrgAdminRole, isTeamAdminOf } from '../lib/roles'
 
@@ -135,15 +137,19 @@ interface MemberOption {
   description: string
 }
 
-function useOrgMemberOptions(orgId: string, existingMemberIds: Set<string>) {
+/** How many users are read at a time for the member picker. */
+const USER_GROUP = 10
+
+function useOrgMemberOptions(orgId: string, open: boolean) {
   return useQuery({
     queryKey: ['org-member-options', orgId],
     queryFn: async ({ signal }): Promise<MemberOption[]> => {
-      const membersRes = await apiClient<{ data: OrgMembershipResponse[] }>(
-        `/orgs/${orgId}/members?limit=200`, { signal },
-      )
-      const users = await Promise.all(
-        membersRes.data.map(async (m) => {
+      const members = await fetchAllPages<OrgMembershipResponse>(`/orgs/${orgId}/members`, signal)
+      const users: MemberOption[] = []
+      // In groups: a request's time limit also runs while the browser holds it back.
+      for (let i = 0; i < members.length; i += USER_GROUP) {
+        signal.throwIfAborted()
+        const group = members.slice(i, i + USER_GROUP).map(async (m) => {
           try {
             const user = await apiClient<UserResponse>(`/users/${m.user_id}`, { signal })
             return {
@@ -154,11 +160,13 @@ function useOrgMemberOptions(orgId: string, existingMemberIds: Set<string>) {
           } catch {
             return { userId: m.user_id, label: m.user_id, description: '' }
           }
-        }),
-      )
-      return users.filter((u) => !existingMemberIds.has(u.userId))
+        })
+        users.push(...(await Promise.all(group)))
+      }
+      return users
     },
-    enabled: !!orgId,
+    // Read when the dialog opens: it takes one request per member of the organization.
+    enabled: open && !!orgId,
     staleTime: 60_000,
   })
 }
@@ -176,10 +184,11 @@ function AddMemberDialog({
 
   const addMember = useAddTeamMember(orgId, teamId)
   const { toast } = useToast()
-  const { data: memberOptions = [], isLoading: optionsLoading } =
-    useOrgMemberOptions(orgId, existingMemberIds)
+  const optionList = useOrgMemberOptions(orgId, open)
+  const { data: memberOptions = [], isLoading: optionsLoading } = optionList
 
-  const selectOptions = memberOptions.map((u) => ({
+  // Filtered here: the cached list serves every team of the organization.
+  const selectOptions = memberOptions.filter((u) => !existingMemberIds.has(u.userId)).map((u) => ({
     value: u.userId,
     label: u.label,
     description: u.description,
@@ -238,7 +247,7 @@ function AddMemberDialog({
             }}
             searchable
             placeholder={optionsLoading ? 'Loading members…' : 'Search by name or email…'}
-            error={userIdError}
+            error={loadFailure(optionList, 'Members') ?? userIdError}
             disabled={addMember.isPending || optionsLoading}
           />
         </div>

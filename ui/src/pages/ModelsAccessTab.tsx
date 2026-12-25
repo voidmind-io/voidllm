@@ -1,6 +1,8 @@
 import { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { ModelsLoadError } from '../components/features/ModelsLoadError'
+import { LoadError } from '../components/features/privacy/LoadError'
 import { useMe } from '../hooks/useMe'
 import { useModels } from '../hooks/useModels'
 import { Badge } from '../components/ui/Badge'
@@ -32,7 +34,9 @@ function useSetOrgModelAccess(orgId: string) {
         method: 'PUT',
         body: JSON.stringify({ models }),
       }),
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      // Shown also when the refresh fails: the next save starts from this list.
+      queryClient.setQueryData(['model-access', orgId], saved)
       queryClient.invalidateQueries({ queryKey: ['model-access', orgId] })
     },
   })
@@ -46,8 +50,8 @@ export default function ModelsAccessTab() {
   const { data: me } = useMe()
   const orgId = me?.org_id ?? ''
 
-  const { data: models, isLoading: modelsLoading } = useModels()
-  const { data: access, isLoading: accessLoading } = useOrgModelAccess(orgId)
+  const { data: models, isLoading: modelsLoading, isError: modelsFailed, error: modelsError, refetch: refetchModels } = useModels()
+  const { data: access, isError: accessFailedNow, refetch: refetchAccess } = useOrgModelAccess(orgId)
   const setAccess = useSetOrgModelAccess(orgId)
   const { toast } = useToast()
 
@@ -92,7 +96,11 @@ export default function ModelsAccessTab() {
     })
   }
 
-  const isLoading = modelsLoading || accessLoading
+  // Until the stored list was read, nothing is said about it and nothing can be
+  // selected: a save would replace restrictions nobody has seen.
+  const accessFailed = accessFailedNow && !access
+  const isLoading = modelsLoading || (!access && !accessFailed)
+  const listFailed = modelsFailed && !models
   const allModels = models?.data ?? []
 
   return (
@@ -101,13 +109,13 @@ export default function ModelsAccessTab() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard
           label="Allowed Models"
-          value={isLoading ? '—' : selectedModels.size === 0 ? 'All' : selectedModels.size}
+          value={accessFailed ? '-' : isLoading ? '-' : selectedModels.size === 0 ? 'All' : selectedModels.size}
           iconColor="purple"
           icon={<svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.75} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M6.429 9.75 2.25 12l4.179 2.25m0-4.5 5.571 3 5.571-3m-11.142 0L2.25 7.5 12 2.25l9.75 5.25-4.179 2.25m0 0L21.75 12l-4.179 2.25m0 0L12 16.5l-5.571-2.25m11.142 0L21.75 16.5 12 21.75 2.25 16.5l4.179-2.25" /></svg>}
         />
         <StatCard
           label="Available Models"
-          value={isLoading ? '—' : allModels.length}
+          value={isLoading || listFailed ? '-' : allModels.length}
           iconColor="blue"
           icon={<svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.75} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25a2.25 2.25 0 0 1-2.25-2.25v-2.25Z" /></svg>}
         />
@@ -122,7 +130,7 @@ export default function ModelsAccessTab() {
       </div>
 
       {/* Info box when no restrictions */}
-      {selectedModels.size === 0 && !isLoading && (
+      {selectedModels.size === 0 && !isLoading && !accessFailed && (
         <div className="rounded-xl border border-accent/20 bg-accent/5 px-4 py-3">
           <p className="text-sm text-accent">
             All models are accessible — no restrictions applied.
@@ -139,7 +147,11 @@ export default function ModelsAccessTab() {
                 <div className="h-4 w-40 rounded bg-bg-tertiary animate-pulse" />
               </div>
             ))
-          : allModels.length === 0
+          : accessFailed
+            ? <LoadError message="Failed to load the model access." onRetry={() => void refetchAccess()} />
+            : listFailed
+            ? <ModelsLoadError error={modelsError} onRetry={() => void refetchModels()} />
+            : allModels.length === 0
             ? (
               <div className="py-12 text-center">
                 <svg className="w-8 h-8 text-text-tertiary mx-auto mb-3" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M6.429 9.75 2.25 12l4.179 2.25m0-4.5 5.571 3 5.571-3m-11.142 0L2.25 7.5 12 2.25l9.75 5.25-4.179 2.25m0 0L21.75 12l-4.179 2.25m0 0L12 16.5l-5.571-2.25m11.142 0L21.75 16.5 12 21.75 2.25 16.5l4.179-2.25" /></svg>

@@ -184,3 +184,15 @@ export function formatMoney(value: string | number, currency = 'USD', locale?: s
     return build('USD')
   }
 }
+
+/**
+ * What a picker says when its list could not be read. A list read earlier is
+ * complete and stays usable, so nothing is said then.
+ */
+export function loadFailure(
+  query: { data?: unknown; error: Error | null },
+  what: string,
+): string | undefined {
+  if (query.data !== undefined || !query.error) return undefined
+  return `${what} could not be loaded: ${query.error.message}`
+}

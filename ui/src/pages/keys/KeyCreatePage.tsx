@@ -18,11 +18,12 @@ import { useAvailableModels } from '../../hooks/useAvailableModels'
 import { useCostLimitsAvailable } from '../../hooks/useCostLimitsAvailable'
 import { fetchMe, meReadCount, useMe, useMeReadCount } from '../../hooks/useMe'
 import type { MeResponse, MeTeam } from '../../hooks/useMe'
-import { useServiceAccounts } from '../../hooks/useServiceAccounts'
-import { useTeams } from '../../hooks/useTeams'
+import { useAllServiceAccounts } from '../../hooks/useServiceAccounts'
+import { useAllTeams } from '../../hooks/useTeams'
 import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isOrgAdmin } from '../../lib/roles'
+import { loadFailure } from '../../lib/utils'
 import { KeyCreatedDialog } from './KeyCreatedDialog'
 import {
   buildCreate,
@@ -60,8 +61,10 @@ function CreateForm({ me, accountChanged }: CreateFormProps) {
   const orgAdmin = isOrgAdmin(me)
   const costOpen = useCostLimitsAvailable()
   // Only a team key needs every team, and only org admins create those.
-  const { data: teams } = useTeams(orgAdmin ? orgId : '')
-  const { data: serviceAccounts } = useServiceAccounts(orgId)
+  const teamList = useAllTeams(orgAdmin ? orgId : '')
+  const teams = teamList.data
+  const serviceAccountList = useAllServiceAccounts(orgId)
+  const serviceAccounts = serviceAccountList.data
   // A user key belongs to the caller, so only their own teams fit, not every
   // team they can see.
   const ownTeams = me.teams ?? []
@@ -437,7 +440,7 @@ function CreateForm({ me, accountChanged }: CreateFormProps) {
             onChange={(teamId) => set('teamId', teamId)}
             placeholder="Select a team..."
             searchable
-            error={errors.team}
+            error={loadFailure(teamList, 'Teams') ?? errors.team}
             disabled={disabled}
           />
         )}
@@ -513,7 +516,7 @@ function CreateForm({ me, accountChanged }: CreateFormProps) {
             onChange={(id) => set('serviceAccountId', id)}
             placeholder="Select a service account..."
             searchable
-            error={errors.serviceAccount}
+            error={loadFailure(serviceAccountList, 'Service accounts') ?? errors.serviceAccount}
             disabled={disabled}
           />
         )}

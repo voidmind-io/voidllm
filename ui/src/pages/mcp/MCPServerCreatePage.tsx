@@ -12,10 +12,11 @@ import { useMe } from '../../hooks/useMe'
 import { describeOAuthApiError, OAUTH_LONG_TIMEOUT_MS, useCreatePersonalMCPServer } from '../../hooks/useMCPOAuth'
 import { mcpServerQueryKey, useCreateMCPServer } from '../../hooks/useMCPServers'
 import type { MCPServerResponse } from '../../hooks/useMCPServers'
-import { useTeams } from '../../hooks/useTeams'
+import { useAllTeams } from '../../hooks/useTeams'
 import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isTeamAdminOf } from '../../lib/roles'
+import { loadFailure } from '../../lib/utils'
 import { serverPath, useListPath } from './paths'
 import { AuthFields, GeneralFields } from './ServerFields'
 import {
@@ -77,7 +78,8 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
   const submittingRef = useRef(false)
 
   const { data: me } = useMe()
-  const { data: teams } = useTeams(orgId)
+  const teamList = useAllTeams(orgId)
+  const teams = teamList.data
   const teamOptions =
     teams?.data?.filter((t) => isTeamAdminOf(me, t.id)).map((t) => ({ value: t.id, label: t.name })) ?? []
   const sharedOAuthUserAllowed = useSharedOAuthUserAllowed()
@@ -280,11 +282,11 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
                   value={values.teamId}
                   onChange={changeTeam}
                   placeholder="Select a team..."
-                  error={errors.team}
+                  error={loadFailure(teamList, 'Teams') ?? errors.team}
                   disabled={isPending}
                 />
               )}
-              {values.scope === 'team' && teamOptions.length === 0 && (
+              {values.scope === 'team' && teams && teamOptions.length === 0 && (
                 <p className="text-xs text-text-tertiary -mt-2">
                   No teams found. Create a team first before adding a team-scoped server.
                 </p>

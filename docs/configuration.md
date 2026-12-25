@@ -663,7 +663,9 @@ settings:
   # Generate: openssl rand -base64 32
   encryption_key: ${VOIDLLM_ENCRYPTION_KEY}
 
-  # Enterprise license key
+  # Enterprise license key. A key stored in the database (entered in the UI or
+  # renewed) wins over this one, except that a paid key replaces a stored trial
+  # that has ended, or one it was issued after. See enterprise/license.md.
   license: ${VOIDLLM_LICENSE}
   # Or as a file path:
   # license_file: /etc/voidllm/license.jwt

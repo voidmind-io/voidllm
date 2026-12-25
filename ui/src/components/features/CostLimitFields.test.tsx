@@ -123,6 +123,14 @@ describe('CostLimitFields', () => {
     ).toBeInTheDocument()
   })
 
+  it('names five unpriced models and counts the rest', async () => {
+    unpriced = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']
+    renderFields()
+    expect(
+      await screen.findByText('Requests to these models count as 0 toward cost limits: m1, m2, m3, m4, m5 and 2 more'),
+    ).toBeInTheDocument()
+  })
+
   it('shows no unpriced note when every model is priced', async () => {
     renderFields()
     await screen.findByLabelText(/Daily Cost Limit/)

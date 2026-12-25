@@ -24,6 +24,14 @@ function LockIcon() {
   )
 }
 
+/** How many models a note names before it counts the rest. */
+const NAMED_MODELS = 5
+
+function nameSome(names: string[]): string {
+  const rest = names.length - NAMED_MODELS
+  return rest > 0 ? `${names.slice(0, NAMED_MODELS).join(', ')} and ${rest} more` : names.join(', ')
+}
+
 function isConfigured(stored: string | undefined): boolean {
   return normalizeDecimal(stored) !== '0'
 }
@@ -105,7 +113,7 @@ export function CostLimitFields({
       )}
       {unpriced.length > 0 && (
         <p className="sm:col-span-2 text-xs text-text-tertiary">
-          Requests to these models count as 0 toward cost limits: {unpriced.join(', ')}
+          Requests to these models count as 0 toward cost limits: {nameSome(unpriced)}
         </p>
       )}
       {catalogPriced.length > 0 && (

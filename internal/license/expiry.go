@@ -53,6 +53,15 @@ func (s *ExpiryState) WasTrial() bool {
 	return s != nil && s.wasTrial.Load()
 }
 
+// clear forgets an observed expiry after the license was put back in force.
+func (s *ExpiryState) clear() {
+	if s == nil {
+		return
+	}
+	s.expired.Store(false)
+	s.expiredAtNs.Store(0)
+}
+
 // record notes that ent ended while the process was running.
 func (s *ExpiryState) record(ent *enterpriseLicense) {
 	if s == nil {
@@ -90,7 +99,8 @@ type ExpiryWatcherConfig struct {
 	// InstanceID is the installation's ID, for trial instance binding of a
 	// stored key. When empty it is read from DB.
 	InstanceID string
-	// OnAdopt, when set, runs after a stored key replaced the expired license.
+	// OnAdopt, when set, runs after another license replaced the expired one,
+	// or an expired license was put back in force.
 	OnAdopt func(ctx context.Context)
 	// State is updated when an expiry is detected. May be nil.
 	State *ExpiryState
@@ -144,8 +154,12 @@ func StartExpiryWatcher(holder *Holder, cfg ExpiryWatcherConfig) func() {
 // have renewed the license. Otherwise the holder is swapped to community, the
 // state is flagged, the expiry is logged once and an expired trial is recorded
 // as ended. When the stored key cannot be read the trial is recorded only after
-// a later read shows no newer key. CheckExpiry reports whether the license was
-// replaced.
+// a later read shows no newer key.
+//
+// An expired paid license is remembered. A later check that finds its end in
+// the future again, after the clock was corrected, puts it back, unless another
+// license or key came into force meanwhile. An ended trial stays ended.
+// CheckExpiry reports whether the license was replaced.
 func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) bool {
 	now := time.Now
 	if cfg.Now != nil {
@@ -156,6 +170,18 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 		log = slog.Default()
 	}
 	holder.retryEnded(ctx, cfg.DB, cfg.InstanceID, false, log)
+
+	if restored := holder.restoreLapsed(now()); restored != nil {
+		cfg.State.clear()
+		log.LogAttrs(ctx, slog.LevelInfo, "license is valid again, putting it back in force",
+			slog.String("plan", restored.plan),
+			slog.Time("expires_at", restored.expiresAt),
+		)
+		if cfg.OnAdopt != nil {
+			cfg.OnAdopt(ctx)
+		}
+		return true
+	}
 
 	cur := holder.Load()
 	ent, ok := cur.(*enterpriseLicense)
@@ -172,6 +198,7 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 			return nil, "", false
 		}
 		if cfg.DB == nil {
+			holder.rememberLapsed(ent, active)
 			return communityLicense{}, active, true
 		}
 		readCtx, cancel := context.WithTimeout(ctx, syncReadTimeout)
@@ -189,6 +216,7 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 		default:
 			recordErr = holder.recordEnd(readCtx, cfg.DB, ent)
 		}
+		holder.rememberLapsed(ent, active)
 		return communityLicense{}, active, true
 	})
 

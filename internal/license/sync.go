@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 const (
@@ -29,6 +31,12 @@ type SyncConfig struct {
 	// InstanceID is the installation's ID, for trial instance binding. When
 	// empty it is read from DB.
 	InstanceID string
+	// ConfiguredKey is the license key of the configuration. When it is a valid
+	// paid key, Sync writes it over a stored trial that has ended.
+	ConfiguredKey string
+	// Now returns the current time, by which the end of a stored trial is
+	// judged. Defaults to time.Now.
+	Now func() time.Time
 	// Log receives content free lines. Defaults to slog.Default.
 	Log *slog.Logger
 	// State is updated when a sync ends a trial. May be nil.
@@ -55,7 +63,9 @@ type SyncConfig struct {
 // a newer issue of the same one (later "iat"). An active trial that was recorded
 // as ended reverts to community. A failed read, an empty value and an invalid
 // key leave the current license as it is. The development license is never
-// replaced. Sync reports whether the license changed.
+// replaced. Before that, a stored trial that ended gives way to
+// cfg.ConfiguredKey (see ReplaceEndedTrial). Sync reports whether the license
+// changed.
 func Sync(ctx context.Context, holder *Holder, cfg SyncConfig) bool {
 	if cfg.DB == nil || holder.Load().Edition() == EditionDev {
 		return false
@@ -76,6 +86,14 @@ func Sync(ctx context.Context, holder *Holder, cfg SyncConfig) bool {
 				slog.String("error", err.Error()))
 		}
 		instanceID = id
+	}
+	now := time.Now
+	if cfg.Now != nil {
+		now = cfg.Now
+	}
+	if err := ReplaceEndedTrial(readCtx, cfg.DB, cfg.ConfiguredKey, instanceID, holder.Load(), now()); err != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "license sync: failed to replace the ended trial, trying again later",
+			slog.String("error", err.Error()))
 	}
 
 	var adopted License
@@ -187,6 +205,133 @@ func supersedes(ctx context.Context, db SettingsReadWriter, instanceID string, i
 		return nil, err
 	}
 	return lic, nil
+}
+
+// ReplaceStoredTrial applies the one case in which the configured key wins over
+// the stored one at the start while both are valid for this installation:
+// stored is a trial, configured is a paid key and was issued after the trial. It
+// then writes configured over the trial, so the instances that share the
+// database take it over like an activation, and returns it. In every other case
+// it returns stored.
+//
+// The write happens only while the trial is still stored. When another value is
+// found, it is read and judged once more. An error means that configured wins
+// but could not be stored.
+func ReplaceStoredTrial(ctx context.Context, db SettingsReadWriter, stored, configured, instanceID string) (string, error) {
+	return replaceTrial(ctx, db, stored, configured, func(stored string) (bool, error) {
+		return paidAfterTrial(ctx, db, stored, configured, instanceID), nil
+	})
+}
+
+// ReplaceEndedTrial writes configured over a stored trial that has ended, when
+// configured is a valid paid key for this installation. Sync then puts it in
+// force on every instance. A trial has ended when its end is not after now or
+// its token ID is recorded as ended. In the first case it is recorded before it
+// is replaced, and stays when that fails. Nothing else is ever replaced.
+//
+// active is the License in force, or nil: a stored trial that ran out while a
+// later issue of it is still in force is left alone. Without a configured paid
+// key the database is not read.
+func ReplaceEndedTrial(ctx context.Context, db SettingsReadWriter, configured, instanceID string, active License, now time.Time) error {
+	if !usablePaidKey(configured, instanceID, now) {
+		return nil
+	}
+	stored, err := db.GetSetting(ctx, licenseSetting)
+	if err != nil {
+		return fmt.Errorf("read stored license: %w", err)
+	}
+	_, err = replaceTrial(ctx, db, stored, configured, func(stored string) (bool, error) {
+		return endedTrial(ctx, db, stored, instanceID, active, now)
+	})
+	return err
+}
+
+// replaceTrial writes configured over the stored value while applies says so,
+// and returns the value that is stored then. A write that finds another value
+// reads it and asks applies once more.
+func replaceTrial(ctx context.Context, db SettingsReadWriter, stored, configured string, applies func(stored string) (bool, error)) (string, error) {
+	for attempt := 0; ; attempt++ {
+		ok, err := applies(stored)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return stored, nil
+		}
+		if attempt == 2 {
+			return "", errors.New("replace stored trial: the stored key kept changing")
+		}
+		swapped, err := db.CompareAndSwapSetting(ctx, licenseSetting, stored, configured)
+		if err != nil {
+			return "", fmt.Errorf("replace stored trial: %w", err)
+		}
+		if swapped {
+			return configured, nil
+		}
+		if stored, err = db.GetSetting(ctx, licenseSetting); err != nil {
+			return "", fmt.Errorf("read stored license: %w", err)
+		}
+	}
+}
+
+// usablePaidKey reports whether key is a paid key that is valid for this
+// installation and does not end before now.
+func usablePaidKey(key, instanceID string, now time.Time) bool {
+	lic, err := ValidateKeyForInstance(key, instanceID)
+	return err == nil && !IsTrial(lic) && now.Before(lic.ExpiresAt())
+}
+
+// paidAfterTrial reports whether configured is a valid paid key that was issued
+// after the valid trial key stored. A trial whose end cannot be looked up counts
+// as valid, as at the start.
+func paidAfterTrial(ctx context.Context, db SettingsReadWriter, stored, configured, instanceID string) bool {
+	trial, err := ValidateKeyForInstance(stored, instanceID)
+	if err != nil || !IsTrial(trial) || errors.Is(CheckTrialNotEnded(ctx, db, trial), ErrTrialEnded) {
+		return false
+	}
+	if !usablePaidKey(configured, instanceID, time.Now()) {
+		return false
+	}
+	before, err := InspectKey(stored)
+	if err != nil || before.IssuedAt.IsZero() {
+		return false
+	}
+	after, err := InspectKey(configured)
+	return err == nil && after.IssuedAt.After(before.IssuedAt)
+}
+
+// endedTrial reports whether stored is a trial key that has ended, and records
+// one whose end has passed (see ReplaceEndedTrial). A trial bound to another
+// instance is not recorded, as in RecordLapsedTrial.
+func endedTrial(ctx context.Context, db SettingsReadWriter, stored, instanceID string, active License, now time.Time) (bool, error) {
+	claims := &LicenseClaims{}
+	if _, err := jwt.ParseWithClaims(stored, claims, verificationKey, jwt.WithoutClaimsValidation()); err != nil {
+		return false, nil //nolint:nilerr // not a license key, so no trial either
+	}
+	if claims.Issuer != issuer || !claims.Trial || claims.ExpiresAt == nil {
+		return false, nil
+	}
+	// Without the instance ID nothing tells whose a bound trial is.
+	if claims.InstanceID != "" && instanceID == "" {
+		return false, nil
+	}
+	trial := &enterpriseLicense{id: claims.ID, trial: true, expiresAt: claims.ExpiresAt.Time}
+	if now.Before(trial.expiresAt) {
+		err := CheckTrialNotEnded(ctx, db, trial)
+		if errors.Is(err, ErrTrialEnded) {
+			return true, nil
+		}
+		return false, err
+	}
+	if claims.ID != "" && claims.ID == LicenseID(active) && now.Before(active.ExpiresAt()) {
+		return false, nil
+	}
+	if claims.InstanceID == "" || claims.InstanceID == instanceID {
+		if err := RecordEndedTrial(ctx, db, trial); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // StartSync runs Sync every cfg.Interval and whenever cfg.Trigger fires. The

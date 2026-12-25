@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useMe } from '../hooks/useMe'
 import { useOrgMCPAccess, useSetOrgMCPAccess, useAvailableGlobalMCPServers } from '../hooks/useMCPAccess'
+import { MCPAccessLoadError } from '../components/features/MCPAccessLoadError'
 import { Button } from '../components/ui/Button'
 import { StatCard } from '../components/ui/StatCard'
 import { useToast } from '../hooks/useToast'
@@ -15,7 +16,7 @@ export default function MCPAccessTab() {
   const orgId = me?.org_id ?? ''
 
   const { data: globalServers, isLoading: serversLoading } = useAvailableGlobalMCPServers(orgId)
-  const { data: access, isLoading: accessLoading } = useOrgMCPAccess(orgId)
+  const { data: access, error: accessError, refetch: refetchAccess } = useOrgMCPAccess(orgId)
   const setAccess = useSetOrgMCPAccess(orgId)
   const { toast } = useToast()
 
@@ -58,7 +59,10 @@ export default function MCPAccessTab() {
     })
   }
 
-  const isLoading = serversLoading || accessLoading
+  // Until the stored list was read, nothing is said about it and nothing can be
+  // selected: a save would replace grants nobody has seen.
+  const accessFailed = !access && !!accessError
+  const isLoading = serversLoading || (!access && !accessFailed)
 
   return (
     <div className="space-y-6">
@@ -66,7 +70,7 @@ export default function MCPAccessTab() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard
           label="Allowed Servers"
-          value={isLoading ? '—' : selectedServers.size}
+          value={accessFailed ? '-' : isLoading ? '-' : selectedServers.size}
           iconColor="purple"
           icon={
             <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.75} viewBox="0 0 24 24">
@@ -98,7 +102,7 @@ export default function MCPAccessTab() {
       </div>
 
       {/* Warning when nothing is selected */}
-      {selectedServers.size === 0 && !isLoading && (
+      {selectedServers.size === 0 && !isLoading && !accessFailed && (
         <div className="rounded-xl border border-warning/20 bg-warning/5 px-4 py-3">
           <p className="text-sm text-warning">
             No global MCP servers are accessible for this organization.
@@ -116,7 +120,9 @@ export default function MCPAccessTab() {
                 <div className="ml-auto h-4 w-24 rounded bg-bg-tertiary animate-pulse" />
               </div>
             ))
-          : (globalServers ?? []).length === 0
+          : !access && accessError
+            ? <MCPAccessLoadError error={accessError} onRetry={() => void refetchAccess()} />
+            : (globalServers ?? []).length === 0
             ? (
               <div className="py-12 text-center">
                 <svg className="w-8 h-8 text-text-tertiary mx-auto mb-3" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">

@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { useMe } from '../hooks/useMe'
 import { isTeamAdminOf } from '../lib/roles'
 import { useTeamMCPAccess, useSetTeamMCPAccess, useOrgMCPAccess, useAvailableGlobalMCPServers } from '../hooks/useMCPAccess'
+import { MCPAccessLoadError } from '../components/features/MCPAccessLoadError'
 import { Button } from '../components/ui/Button'
 import { StatCard } from '../components/ui/StatCard'
 import { useToast } from '../hooks/useToast'
@@ -15,8 +16,8 @@ export default function TeamMCPAccessTab() {
   const canEdit = isTeamAdminOf(me, teamId)
 
   const { data: availableServers, isLoading: serversLoading } = useAvailableGlobalMCPServers(orgId)
-  const { data: orgAccess, isLoading: orgAccessLoading } = useOrgMCPAccess(orgId)
-  const { data: teamAccess, isLoading: teamAccessLoading } = useTeamMCPAccess(orgId, teamId)
+  const { data: orgAccess, error: orgAccessError, refetch: refetchOrgAccess } = useOrgMCPAccess(orgId)
+  const { data: teamAccess, error: teamAccessError, refetch: refetchTeamAccess } = useTeamMCPAccess(orgId, teamId)
   const setAccess = useSetTeamMCPAccess(orgId, teamId)
   const { toast } = useToast()
 
@@ -42,7 +43,11 @@ export default function TeamMCPAccessTab() {
     return servers
   }, [availableServers, orgAllowedSet])
 
-  const orgHasNoServers = !orgAccessLoading && orgAllowedSet.size === 0
+  // Until both stored lists were read, nothing is said about them and nothing
+  // can be selected: a save would replace grants nobody has seen.
+  const accessError = (!orgAccess && orgAccessError) || (!teamAccess && teamAccessError) || null
+  const accessFailed = accessError !== null
+  const orgHasNoServers = orgAccess !== undefined && orgAllowedSet.size === 0
 
   function toggleServer(id: string) {
     setPendingServers((prev) => {
@@ -73,8 +78,8 @@ export default function TeamMCPAccessTab() {
     })
   }
 
-  const isLoading = serversLoading || orgAccessLoading || teamAccessLoading
-  const allowedValue = isLoading ? '—' : selectedServers.size === 0 ? 'All' : String(selectedServers.size)
+  const isLoading = serversLoading || (!accessFailed && (!orgAccess || !teamAccess))
+  const allowedValue = accessFailed ? '-' : isLoading ? '-' : selectedServers.size === 0 ? 'All' : String(selectedServers.size)
 
   return (
     <div className="space-y-6">
@@ -92,7 +97,7 @@ export default function TeamMCPAccessTab() {
         />
         <StatCard
           label="Org-Enabled Servers"
-          value={isLoading ? '—' : eligibleServers.length}
+          value={accessFailed ? '-' : isLoading ? '-' : eligibleServers.length}
           iconColor="blue"
           icon={
             <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.75} viewBox="0 0 24 24" aria-hidden="true">
@@ -114,7 +119,7 @@ export default function TeamMCPAccessTab() {
       </div>
 
       {/* Info: org has no servers enabled */}
-      {orgHasNoServers && !isLoading && (
+      {orgHasNoServers && !isLoading && !accessFailed && (
         <div className="rounded-xl border border-border bg-bg-secondary px-4 py-3">
           <p className="text-sm text-text-secondary">
             No global MCP servers are enabled at the organization level. Configure org-level access first.
@@ -123,7 +128,7 @@ export default function TeamMCPAccessTab() {
       )}
 
       {/* Info: team inherits all org servers */}
-      {!orgHasNoServers && selectedServers.size === 0 && !isLoading && (
+      {!orgHasNoServers && selectedServers.size === 0 && !isLoading && !accessFailed && (
         <div className="rounded-lg border border-border bg-bg-secondary px-4 py-3">
           <p className="text-sm text-text-tertiary">
             All org-accessible MCP servers are available (no team restrictions).
@@ -132,7 +137,17 @@ export default function TeamMCPAccessTab() {
       )}
 
       {/* Server checklist — hidden when org has no servers */}
-      {!orgHasNoServers && (
+      {accessError && (
+        <MCPAccessLoadError
+          error={accessError}
+          onRetry={() => {
+            void refetchOrgAccess()
+            void refetchTeamAccess()
+          }}
+        />
+      )}
+
+      {!orgHasNoServers && !accessFailed && (
         <div className="rounded-xl border border-border bg-bg-secondary divide-y divide-border/50">
           {isLoading
             ? Array.from({ length: 3 }).map((_, i) => (
