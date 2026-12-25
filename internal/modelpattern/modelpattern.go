@@ -51,8 +51,23 @@ func Validate(name string) error {
 }
 
 // ValidID reports whether id is acceptable as a requested model id for a
-// pattern match: 1 to MaxIDLength characters of A-Z a-z 0-9 . _ : / @ -.
+// pattern match: 1 to MaxIDLength characters of A-Z a-z 0-9 . _ : / @ -,
+// with no "." or ".." between slashes. The id can become part of the upstream
+// URL path, where such a segment would lead away from it.
 func ValidID(id string) bool {
+	if !hasIDShape(id) {
+		return false
+	}
+	for segment := range strings.SplitSeq(id, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// hasIDShape reports whether id has the length and characters of a model id.
+func hasIDShape(id string) bool {
 	return id != "" && len(id) <= MaxIDLength && validChars(id)
 }
 
@@ -77,10 +92,14 @@ func Prefix(pattern string) string {
 // Match reports whether the pattern entry name matches id. It is false when
 // pattern is not a pattern name or id is not a valid model id.
 func Match(pattern, id string) bool {
-	if !IsPattern(pattern) || !ValidID(id) {
-		return false
-	}
-	return strings.HasPrefix(id, Prefix(pattern))
+	return ValidID(id) && grants(pattern, id)
+}
+
+// grants reports whether an allowlist entry pattern grants name. Unlike Match
+// it accepts "." and ".." segments, because name can be the exact name of a
+// configured entry; a requested id is checked where it is resolved.
+func grants(pattern, name string) bool {
+	return IsPattern(pattern) && hasIDShape(name) && strings.HasPrefix(name, Prefix(pattern))
 }
 
 // Longest returns the longest pattern in patterns that matches id. Ties
@@ -134,7 +153,7 @@ func Covered(allowlist []string, name string, isPattern func(string) bool) bool 
 			}
 			continue
 		}
-		if Match(entry, name) {
+		if grants(entry, name) {
 			return true
 		}
 	}
