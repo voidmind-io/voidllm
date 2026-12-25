@@ -300,7 +300,7 @@ func TestModelFromDB_ExcludesDeploymentWithUndecryptableKey(t *testing.T) {
 	}
 }
 
-func TestLoadDBModels_SkipsModelWithFailingDeploymentLookup(t *testing.T) {
+func TestLoadDBModels_FailingDeploymentLookupKeepsRegistry(t *testing.T) {
 	t.Parallel()
 
 	env := newNHEnv(t, nhOpts{})
@@ -311,22 +311,18 @@ func TestLoadDBModels_SkipsModelWithFailingDeploymentLookup(t *testing.T) {
 	if _, err := env.d.SQL().Exec("DROP TABLE model_deployments"); err != nil {
 		t.Fatalf("drop deployments: %v", err)
 	}
-	reg, err := proxy.NewRegistry(nil)
+	reg, err := proxy.NewRegistry([]config.ModelConfig{{Name: "before", Provider: "openai", BaseURL: "http://x.invalid/v1"}})
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	logs := &lockedBuf{}
 	encKey := bytes.Repeat([]byte{7}, 32)
-	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(logs, nil)), true); err == nil {
-		t.Fatal("strict LoadDBModels returned nil, want the entry build error")
-	}
-	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(logs, nil)), false); err != nil {
-		t.Fatalf("LoadDBModels aborted instead of skipping: %v", err)
+	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(&lockedBuf{}, nil))); err == nil {
+		t.Fatal("LoadDBModels returned nil, want the entry build error")
 	}
 	if _, err := reg.Resolve("loaded"); err == nil {
 		t.Error("model with failing deployment lookup was registered")
 	}
-	if !strings.Contains(logs.String(), "skipping model") {
-		t.Errorf("skip not logged: %s", logs.String())
+	if _, err := reg.Resolve("before"); err != nil {
+		t.Errorf("model of the unchanged registry is gone: %v", err)
 	}
 }

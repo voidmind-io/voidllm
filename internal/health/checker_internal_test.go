@@ -104,6 +104,8 @@ func TestRunOne_NotApplicable_ClearsOnlyOwnError(t *testing.T) {
 	c := NewChecker(reg, config.HealthCheckConfig{}, newDiscardLogger())
 
 	const key = "transition-model"
+	// runOne only probes targets that are in the registry.
+	reg.AddModel(proxy.Model{Name: key, Provider: "openai", BaseURL: srv.URL})
 	openaiTarget := probeTarget{
 		key:       key,
 		modelName: key,
@@ -197,6 +199,8 @@ func TestRunOne_ConcurrentLevels_NoLostUpdate(t *testing.T) {
 	const iterations = 300
 	for i := 0; i < iterations; i++ {
 		key := fmt.Sprintf("concurrent-model-%d", i)
+		// runOne only probes targets that are in the registry.
+		reg.AddModel(proxy.Model{Name: key, Provider: "openai", BaseURL: srv.URL})
 		target := probeTarget{
 			key:       key,
 			modelName: key,

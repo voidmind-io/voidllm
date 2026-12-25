@@ -939,11 +939,11 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 		entry, entryErr := h.registryModel(ctx, m, req.APIKey, req.FallbackModelName)
 		if entryErr != nil {
 			h.Log.ErrorContext(ctx, "create model: build registry entry", slog.String("error", entryErr.Error()))
-			h.reloadModelsBestEffort(ctx, "create model")
 		} else {
 			h.Registry.AddModel(entry)
 		}
 	}
+	h.reloadModelsBestEffort(ctx, "create model")
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {
@@ -1451,7 +1451,7 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 			newFallbackName = ""
 		}
 		// Build the new entry before touching the registry: on any failure the
-		// previous entry stays in place and a reload lets the registry converge
+		// previous entry stays in place and the reload lets the registry converge
 		// with the committed row. The old name is removed only once the entry
 		// under the new name exists.
 		plaintext, decErr := h.decryptModelAPIKey(updated)
@@ -1464,13 +1464,14 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		}
 		if entryErr != nil {
 			h.Log.ErrorContext(ctx, "update model: build registry entry", slog.String("error", entryErr.Error()))
-			h.reloadModelsBestEffort(ctx, "update model")
 		} else {
 			h.Registry.ReplaceModel(existing.Name, entry)
 		}
 	} else {
 		h.Registry.RemoveModel(existing.Name)
 	}
+	// Also brings the fallback names of other models up to date.
+	h.reloadModelsBestEffort(ctx, "update model")
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {
@@ -1521,6 +1522,7 @@ func (h *Handler) DeleteModel(c fiber.Ctx) error {
 	}
 
 	h.Registry.RemoveModel(m.Name)
+	h.reloadModelsBestEffort(ctx, "delete model")
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {
@@ -1582,6 +1584,7 @@ func (h *Handler) ActivateModel(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to activate model")
 	}
 	h.Registry.AddModel(entry)
+	h.reloadModelsBestEffort(ctx, "activate model")
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {
@@ -1635,6 +1638,7 @@ func (h *Handler) DeactivateModel(c fiber.Ctx) error {
 	}
 
 	h.Registry.RemoveModel(m.Name)
+	h.reloadModelsBestEffort(ctx, "deactivate model")
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {

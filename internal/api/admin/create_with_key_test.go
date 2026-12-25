@@ -227,7 +227,7 @@ func TestModelResponses_HasAPIKey(t *testing.T) {
 		t.Fatalf("proxy.NewRegistry: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := proxy.LoadDBModels(ctx, env.db, testEncryptionKey, registry, log, true); err != nil {
+	if err := proxy.LoadDBModels(ctx, env.db, testEncryptionKey, registry, log); err != nil {
 		t.Fatalf("LoadDBModels: %v", err)
 	}
 	loaded, err := registry.Resolve("with")
@@ -263,7 +263,7 @@ func TestLoadDBModels_KeyStoredByUpdate(t *testing.T) {
 		t.Fatalf("proxy.NewRegistry: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := proxy.LoadDBModels(context.Background(), env.db, testEncryptionKey, registry, log, true); err != nil {
+	if err := proxy.LoadDBModels(context.Background(), env.db, testEncryptionKey, registry, log); err != nil {
 		t.Fatalf("LoadDBModels: %v", err)
 	}
 	loaded, err := registry.Resolve("earlier")

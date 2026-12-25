@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -296,7 +297,7 @@ func deploymentKey(modelName, deploymentName string) string {
 // model name; multi-deployment models produce one target per deployment keyed
 // by "modelName/deploymentName".
 func (c *Checker) runAll(level probeLevel) {
-	models := c.registry.List()
+	models := c.pruneRemoved()
 	for _, m := range models {
 		if len(m.Deployments) == 0 {
 			// Single-deployment: probe using model-level fields.
@@ -351,6 +352,49 @@ func (c *Checker) runAll(level probeLevel) {
 	}
 }
 
+// pruneRemoved drops the results and metric series of targets that are no
+// longer in the registry and returns the current models.
+func (c *Checker) pruneRemoved() []proxy.Model {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	models := c.registry.List()
+	keys := make(map[string]struct{}, len(models))
+	for _, m := range models {
+		if len(m.Deployments) == 0 {
+			keys[m.Name] = struct{}{}
+			continue
+		}
+		for _, d := range m.Deployments {
+			keys[deploymentKey(m.Name, d.Name)] = struct{}{}
+		}
+	}
+	c.results.Range(func(k, _ any) bool {
+		key := k.(string)
+		if _, ok := keys[key]; !ok {
+			c.results.Delete(key)
+			deleteMetrics(key)
+		}
+		return true
+	})
+	return models
+}
+
+// registered reports whether the model or deployment of t is still in the
+// registry.
+func (c *Checker) registered(t probeTarget) bool {
+	m, ok := c.registry.Entry(t.modelName)
+	if !ok {
+		return false
+	}
+	if t.deploymentName == "" {
+		return len(m.Deployments) == 0
+	}
+	return slices.ContainsFunc(m.Deployments, func(d proxy.Deployment) bool {
+		return d.Name == t.deploymentName
+	})
+}
+
 // functionalDisabledNow re-resolves the effective functional_probe flag of t
 // from the live registry. It returns true when the flag is now false, so an
 // admin change made during a probe pass stops the remaining billable requests.
@@ -390,8 +434,13 @@ func routingLatency(mh *ModelHealth) int64 {
 }
 
 // runOne executes a single probe for the given target at the given level and
-// atomically replaces the stored ModelHealth using copy-on-write.
+// atomically replaces the stored ModelHealth using copy-on-write. A target
+// that left the registry is neither probed nor stored.
 func (c *Checker) runOne(t probeTarget, level probeLevel) {
+	if !c.registered(t) {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 
@@ -411,6 +460,11 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	// levels — mu is what serializes the load-copy-mutate-store sequence.
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// The target may have been removed while it was probed.
+	if !c.registered(t) {
+		return
+	}
 
 	// Load existing or create a zero value to copy from.
 	existing, _ := c.results.LoadOrStore(t.key, &ModelHealth{ModelName: t.key, Status: "unknown"})
@@ -747,12 +801,15 @@ func deriveStatus(h *ModelHealth) string {
 	return "unknown"
 }
 
+// healthStatuses are the values of the status label of the health gauge.
+var healthStatuses = [...]string{"healthy", "degraded", "unhealthy", "unknown"}
+
 // updateMetrics refreshes the Prometheus gauges for the given key after a
 // probe cycle completes. All status label values are reset to zero before
 // setting the current status to avoid stale time series.
 func updateMetrics(key string, mh *ModelHealth) {
 	// Reset all status labels to avoid stale series from previous status values.
-	for _, s := range []string{"healthy", "degraded", "unhealthy", "unknown"} {
+	for _, s := range healthStatuses {
 		metrics.ModelHealthStatus.WithLabelValues(key, s).Set(0)
 	}
 
@@ -772,6 +829,14 @@ func updateMetrics(key string, mh *ModelHealth) {
 	} else {
 		metrics.ModelHealthLatencySeconds.WithLabelValues(key).Set(float64(mh.LatencyMs) / 1000)
 	}
+}
+
+// deleteMetrics removes the Prometheus series of the given key.
+func deleteMetrics(key string) {
+	for _, s := range healthStatuses {
+		metrics.ModelHealthStatus.DeleteLabelValues(key, s)
+	}
+	metrics.ModelHealthLatencySeconds.DeleteLabelValues(key)
 }
 
 // startTicker runs fn on the given interval and returns a stop function that

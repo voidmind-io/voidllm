@@ -178,6 +178,15 @@ models:
 Models can also be created via the Admin API and stored in the database.
 DB models take precedence over YAML models on name collision.
 
+The models served are the active ones in the database, which includes the YAML models. A model
+that is deactivated through the Admin API or the UI is not served, also not after a restart and
+also when `voidllm.yaml` defines it. A deleted YAML model is created again at the next start,
+and a model removed from the file stays until it is deleted through the Admin API or the UI.
+
+Changes made through the Admin API reach other instances through Redis at once. Every instance
+also reads the model list again every `cache.model_ttl` (default 60s), so a deleted, renamed or
+deactivated model disappears everywhere at the latest after that time.
+
 ### API keys of YAML models
 
 The file is applied to its models and deployments at every start. An `api_key` in the entry
@@ -965,7 +974,7 @@ still work as before and allow everything for their area.
 ```yaml
 cache:
   key_ttl: 30s              # Periodic full key cache refresh from DB (see below)
-  model_ttl: 60s            # Model access cache refresh
+  model_ttl: 60s            # Refresh of the model list and the model access rules
   alias_ttl: 60s            # Alias cache refresh
 ```
 
