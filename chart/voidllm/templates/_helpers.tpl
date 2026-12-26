@@ -119,6 +119,14 @@ Validates value combinations and fails the render with a clear message.
 */}}
 {{- define "voidllm.validate" -}}
 {{- include "voidllm.validateNER" . -}}
+{{- /* Earlier versions treated the string "false" as on for these two. Reading
+      it as off now would start VoidLLM with an empty database. */ -}}
+{{- if and (kindIs "string" .Values.persistence.enabled) (eq (lower (toString .Values.persistence.enabled)) "false") -}}
+{{- fail "persistence.enabled is the string \"false\", which earlier versions of this chart treated as on. Set a real false (--set, without quotes) to run without a volume, or true to keep the data." -}}
+{{- end -}}
+{{- if and (kindIs "string" .Values.postgresql.enabled) (eq (lower (toString .Values.postgresql.enabled)) "false") -}}
+{{- fail "postgresql.enabled is the string \"false\", which earlier versions of this chart treated as on. Set a real false (--set, without quotes) to use config.database, or true to keep this PostgreSQL." -}}
+{{- end -}}
 {{- $auth := .Values.redis.auth | default dict -}}
 {{- if and (include "voidllm.multiReplica" .) (not (include "voidllm.hasRedis" .)) (not (include "voidllm.on" .Values.allowPerInstanceLimits)) -}}
 {{- fail "replicaCount > 1 or autoscaling.enabled (with maxReplicas > 1) without Redis gives every pod its own rate limits and token budgets, so limits are enforced N times too loosely. Enable redis (redis.enabled=true or config.redis.url; Redis requires an Enterprise license), or set allowPerInstanceLimits=true to accept per-pod limits on purpose." -}}

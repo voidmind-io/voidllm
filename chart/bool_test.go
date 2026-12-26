@@ -29,7 +29,8 @@ func chartWithNotes(t *testing.T) string {
 }
 
 // A boolean given as a string (--set-string, or quotes) counts by its word, so
-// "false" is off everywhere a template tests it.
+// "false" is off everywhere a template tests it, except where that would lose
+// the database: there it stops the render.
 func TestBooleansGivenAsStrings(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -44,6 +45,9 @@ func TestBooleansGivenAsStrings(t *testing.T) {
 	cases := []struct {
 		path string
 		with []string
+		// stops marks a value for which the string "false" stops the render,
+		// because reading it as off would lose the database.
+		stops bool
 	}{
 		{path: "allowPerInstanceLimits", with: []string{replicas}},
 		{path: "serviceAccount.create"},
@@ -53,8 +57,8 @@ func TestBooleansGivenAsStrings(t *testing.T) {
 		{path: "config.settings.circuitBreaker.enabled"},
 		{path: "config.settings.otel.enabled"},
 		{path: "config.settings.sso.enabled"},
-		{path: "postgresql.enabled", with: []string{"postgresql.auth.password=p"}},
-		{path: "postgresql.enabled", with: []string{"postgresql.auth.password=p", "networkPolicy.enabled=true"}},
+		{path: "postgresql.enabled", with: []string{"postgresql.auth.password=p"}, stops: true},
+		{path: "postgresql.enabled", with: []string{"postgresql.auth.password=p", "networkPolicy.enabled=true"}, stops: true},
 		{path: "redis.enabled"},
 		{path: "redis.enabled", with: []string{"networkPolicy.enabled=true"}},
 		{path: "redis.auth.enabled", with: []string{"redis.enabled=true", "redis.auth.password=p"}},
@@ -66,7 +70,7 @@ func TestBooleansGivenAsStrings(t *testing.T) {
 		{path: "networkPolicy.egress.https.enabled", with: []string{
 			"networkPolicy.enabled=true", remote, nerSet, "pii.ner.remote.url=https://ner.example.com",
 		}},
-		{path: "persistence.enabled"},
+		{path: "persistence.enabled", stops: true},
 		{path: "startupProbe.enabled"},
 		{path: "podDisruptionBudget.enabled", with: []string{replicas, redisURL}},
 		{path: "autoscaling.enabled", with: []string{redisURL}},
@@ -81,16 +85,13 @@ func TestBooleansGivenAsStrings(t *testing.T) {
 		for _, s := range with {
 			args = append(args, "--set", s)
 		}
-		out, _ := exec.Command(helm, append(args, flag, set)...).Output()
-		if len(out) == 0 {
-			var stderr strings.Builder
-			cmd := exec.Command(helm, append(args, flag, set)...)
-			cmd.Stderr = &stderr
-			if err := cmd.Run(); err != nil {
-				return "error: " + stderr.String()
-			}
+		var stdout, stderr strings.Builder
+		cmd := exec.Command(helm, append(args, flag, set)...)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			return "error: " + stderr.String()
 		}
-		return string(out)
+		return stdout.String()
 	}
 
 	for _, c := range cases {
@@ -101,7 +102,18 @@ func TestBooleansGivenAsStrings(t *testing.T) {
 			if on == off {
 				t.Fatalf("%s changes nothing here, so the case proves nothing", c.path)
 			}
-			for value, want := range map[string]string{"true": on, "false": off, "False": off} {
+			want := map[string]string{"true": on, "false": off, "False": off}
+			if c.stops {
+				delete(want, "false")
+				delete(want, "False")
+				for _, value := range []string{"false", "False"} {
+					got := run(c.with, "--set-string", c.path+"="+value)
+					if !strings.HasPrefix(got, "error: ") || !strings.Contains(got, c.path+` is the string "false"`) {
+						t.Errorf("%q as a string does not stop the render:\n%s", value, got)
+					}
+				}
+			}
+			for value, want := range want {
 				if got := run(c.with, "--set-string", c.path+"="+value); got != want {
 					t.Errorf("%q as a string does not render like the boolean:\n%s", value, got)
 				}
