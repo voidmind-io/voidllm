@@ -3,6 +3,7 @@ package dbtest_test
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -133,5 +134,32 @@ func TestOpen_TablesAreEmpty(t *testing.T) {
 		if !slices.Equal(got, []string{"0"}) {
 			t.Errorf("%s holds %v rows, want 0", table, got)
 		}
+	}
+}
+
+// A connection that is opened late, as database/sql does for one it dropped,
+// must not create the database again after it was removed.
+func TestOpen_LateConnectionCreatesNoFile(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	var file string
+	if err := d.SQL().QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file); err != nil {
+		t.Fatalf("database file: %v", err)
+	}
+	// Drop the pooled connection, so the next query opens a new one.
+	d.SQL().SetMaxIdleConns(0)
+	if err := os.RemoveAll(filepath.Dir(file)); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if err := os.Mkdir(filepath.Dir(file), 0o700); err != nil {
+		t.Fatalf("recreate directory: %v", err)
+	}
+	if err := d.SQL().PingContext(ctx); err == nil {
+		t.Error("a new connection opened the removed database")
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the database file was created again: %v", err)
 	}
 }
