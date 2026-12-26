@@ -27,6 +27,11 @@ jobs:
       - name: Check the release tag
         run: bash scripts/check-release-tag.sh "$GITHUB_REF_NAME"
 
+      # Nothing is published when the list of Enterprise files and the headers
+      # do not match. A tag has no base revision to compare with.
+      - name: License headers
+        run: bash scripts/check-license-headers.sh
+
       - name: Decide what the tag builds
         id: scope
         run: bash scripts/release-scope.sh "${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
