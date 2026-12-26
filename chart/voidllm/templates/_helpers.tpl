@@ -49,10 +49,19 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+True (non-empty) when a boolean value is on. A boolean given as a string
+(--set-string, or quotes in a values file) counts by its word: "false" is off.
+Every template tests booleans with this.
+*/}}
+{{- define "voidllm.on" -}}
+{{- if and . (ne (lower (toString .)) "false") -}}true{{- end -}}
+{{- end }}
+
+{{/*
 ServiceAccount name.
 */}}
 {{- define "voidllm.serviceAccountName" -}}
-{{- if .Values.serviceAccount.create }}
+{{- if include "voidllm.on" .Values.serviceAccount.create }}
 {{- default (include "voidllm.fullname" .) .Values.serviceAccount.name }}
 {{- else }}
 {{- default "default" .Values.serviceAccount.name }}
@@ -81,7 +90,7 @@ Container image reference. A digest takes precedence over the tag.
 True (non-empty) when the HPA is active (enabled and able to scale above one pod).
 */}}
 {{- define "voidllm.autoscaling" -}}
-{{- if and .Values.autoscaling.enabled (gt (int .Values.autoscaling.maxReplicas) 1) -}}true{{- end -}}
+{{- if and (include "voidllm.on" .Values.autoscaling.enabled) (gt (int .Values.autoscaling.maxReplicas) 1) -}}true{{- end -}}
 {{- end }}
 
 {{/*
@@ -95,14 +104,14 @@ True (non-empty) when more than one replica can run.
 True (non-empty) when a Redis is configured: the in-cluster one or an external URL.
 */}}
 {{- define "voidllm.hasRedis" -}}
-{{- if or .Values.redis.enabled .Values.config.redis.url .Values.config.redis.urlFromSecret -}}true{{- end -}}
+{{- if or (include "voidllm.on" .Values.redis.enabled) .Values.config.redis.url (include "voidllm.on" .Values.config.redis.urlFromSecret) -}}true{{- end -}}
 {{- end }}
 
 {{/*
 True (non-empty) when the REDIS_URL secret entry supplies the Redis URL.
 */}}
 {{- define "voidllm.redisURLFromSecret" -}}
-{{- if or .Values.config.redis.url .Values.config.redis.urlFromSecret -}}true{{- end -}}
+{{- if or .Values.config.redis.url (include "voidllm.on" .Values.config.redis.urlFromSecret) -}}true{{- end -}}
 {{- end }}
 
 {{/*
@@ -111,19 +120,19 @@ Validates value combinations and fails the render with a clear message.
 {{- define "voidllm.validate" -}}
 {{- include "voidllm.validateNER" . -}}
 {{- $auth := .Values.redis.auth | default dict -}}
-{{- if and (include "voidllm.multiReplica" .) (not (include "voidllm.hasRedis" .)) (not .Values.allowPerInstanceLimits) -}}
+{{- if and (include "voidllm.multiReplica" .) (not (include "voidllm.hasRedis" .)) (not (include "voidllm.on" .Values.allowPerInstanceLimits)) -}}
 {{- fail "replicaCount > 1 or autoscaling.enabled (with maxReplicas > 1) without Redis gives every pod its own rate limits and token budgets, so limits are enforced N times too loosely. Enable redis (redis.enabled=true or config.redis.url; Redis requires an Enterprise license), or set allowPerInstanceLimits=true to accept per-pod limits on purpose." -}}
 {{- end -}}
 {{- if and .Values.secrets.existingSecret .Values.config.redis.url -}}
 {{- fail "config.redis.url cannot be combined with secrets.existingSecret: put REDIS_URL into your Secret and set config.redis.urlFromSecret=true." -}}
 {{- end -}}
-{{- if and .Values.config.redis.urlFromSecret (not .Values.secrets.existingSecret) -}}
+{{- if and (include "voidllm.on" .Values.config.redis.urlFromSecret) (not .Values.secrets.existingSecret) -}}
 {{- fail "config.redis.urlFromSecret=true requires secrets.existingSecret holding a REDIS_URL key." -}}
 {{- end -}}
 {{- if and .Values.config.redis.url (contains "${" .Values.config.redis.url) -}}
 {{- fail "config.redis.url must be a complete URL without ${...} references: environment interpolation runs once over the config file, so references inside the stored URL are not expanded." -}}
 {{- end -}}
-{{- if and .Values.redis.enabled (not (include "voidllm.redisURLFromSecret" .)) (get $auth "enabled") -}}
+{{- if and (include "voidllm.on" .Values.redis.enabled) (not (include "voidllm.redisURLFromSecret" .)) (include "voidllm.on" (get $auth "enabled")) -}}
 {{- if and (not (get $auth "password")) (not (get $auth "existingSecret")) -}}
 {{- fail "redis.auth.enabled=true needs a password source: set redis.auth.password or redis.auth.existingSecret (with existingSecretPasswordKey). The chart does not install Redis, so there is no generated Redis Secret to read." -}}
 {{- end -}}
@@ -164,7 +173,7 @@ Environment variable carrying the Redis password. Pass a dict with "root" and
 {{- define "voidllm.redisEnv" -}}
 {{- $root := .root -}}
 {{- $auth := $root.Values.redis.auth | default dict -}}
-{{- if and $root.Values.redis.enabled (get $auth "enabled") (not (include "voidllm.redisURLFromSecret" $root)) }}
+{{- if and (include "voidllm.on" $root.Values.redis.enabled) (include "voidllm.on" (get $auth "enabled")) (not (include "voidllm.redisURLFromSecret" $root)) }}
 - name: REDIS_PASSWORD
   valueFrom:
     secretKeyRef:
@@ -268,7 +277,7 @@ disabled.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and (get ($sidecar.persistence | default dict) "enabled") (include "voidllm.multiReplica" .) -}}
+{{- if and (include "voidllm.on" (get ($sidecar.persistence | default dict) "enabled")) (include "voidllm.multiReplica" .) -}}
 {{- fail "pii.ner.sidecar.persistence cannot be used with replicaCount > 1 or autoscaling: the data directory of a helper belongs to that helper alone." -}}
 {{- end -}}
 {{- else -}}
@@ -288,10 +297,10 @@ disabled.
 {{- $np := .Values.networkPolicy | default dict -}}
 {{- $egress := get $np "egress" | default dict -}}
 {{- $peers := get (get $egress "ner" | default dict) "to" -}}
-{{- if and (get $np "enabled") (not $peers) (not (get $np "extraEgress")) -}}
+{{- if and (include "voidllm.on" (get $np "enabled")) (not $peers) (not (get $np "extraEgress")) -}}
 {{- $https := get $egress "https" | default dict -}}
 {{- $httpsEnabled := true -}}
-{{- if hasKey $https "enabled" -}}{{- $httpsEnabled = $https.enabled -}}{{- end -}}
+{{- if hasKey $https "enabled" -}}{{- $httpsEnabled = include "voidllm.on" $https.enabled -}}{{- end -}}
 {{- $hint := "set networkPolicy.egress.ner.to (and .port if the helper pod listens on another port than the URL names), or allow the helper in networkPolicy.extraEgress." -}}
 {{- if or (ne $port 443) (not $httpsEnabled) -}}
 {{- fail (printf "networkPolicy.enabled with pii.ner.mode=remote would keep VoidLLM from reaching the helper: %s" $hint) -}}

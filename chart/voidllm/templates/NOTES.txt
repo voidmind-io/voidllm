@@ -1,7 +1,7 @@
 VoidLLM has been deployed!
 
 1. Get the application URL:
-{{- if .Values.ingress.enabled }}
+{{- if include "voidllm.on" .Values.ingress.enabled }}
   {{- range .Values.ingress.hosts }}
   http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
   {{- end }}
@@ -21,13 +21,13 @@ VoidLLM has been deployed!
   http://localhost:8080/api/docs
 
 4. Database: {{ .Values.config.database.driver }}
-{{- if .Values.postgresql.enabled }}
+{{- if include "voidllm.on" .Values.postgresql.enabled }}
    PostgreSQL subchart is enabled.
 {{- else if eq .Values.config.database.driver "sqlite" }}
    SQLite with persistent volume at /data.
 {{- end }}
 
-{{- if or .Values.redis.enabled (gt (int .Values.replicaCount) 1) .Values.autoscaling.enabled }}
+{{- if or (include "voidllm.on" .Values.redis.enabled) (gt (int .Values.replicaCount) 1) (include "voidllm.on" .Values.autoscaling.enabled) }}
 
 5. Multi-instance: Redis requires an Enterprise license (or trial). Without it,
    VoidLLM ignores Redis and runs single-instance, so rate limits and budgets
@@ -49,7 +49,7 @@ the Secret, not from VoidLLM: a key entered in the UI does not reach it.
 {{- end }}
 {{- end }}
 {{- $auth := .Values.redis.auth | default dict }}
-{{- if and .Values.redis.enabled (not (get $auth "enabled")) (not (include "voidllm.redisURLFromSecret" .)) }}
+{{- if and (include "voidllm.on" .Values.redis.enabled) (not (include "voidllm.on" (get $auth "enabled"))) (not (include "voidllm.redisURLFromSecret" .)) }}
 
 WARNING: Redis authentication is disabled (redis.auth.enabled=false). Any pod
 that can reach Redis can read and manipulate rate limits and budgets. Enable
@@ -61,20 +61,20 @@ WARNING: Redis is configured but no license is set (secrets.license). Redis
 requires an Enterprise license; without it VoidLLM ignores Redis and rate
 limits and budgets stay per pod.
 {{- end }}
-{{- if and .Values.ingress.enabled (not .Values.ingress.tls) }}
+{{- if and (include "voidllm.on" .Values.ingress.enabled) (not .Values.ingress.tls) }}
 
 WARNING: The ingress has no TLS configured (ingress.tls is empty). API keys and
 prompts travel unencrypted unless TLS terminates in front of the cluster.
 {{- end }}
 {{- $np := .Values.networkPolicy | default dict }}
-{{- if dig "enabled" false $np }}
+{{- if include "voidllm.on" (dig "enabled" false $np) }}
 {{- if or (not (dig "ingress" "proxy" "from" (list) $np)) (and (gt (int .Values.config.server.admin.port) 0) (not (dig "ingress" "admin" "from" (list) $np))) }}
 
 WARNING: networkPolicy is enabled but an ingress "from" list is empty, so that
 port accepts traffic from any source. Set networkPolicy.ingress.*.from.
 {{- end }}
 {{- end }}
-{{- if .Values.migrations.hook.enabled }}
+{{- if include "voidllm.on" .Values.migrations.hook.enabled }}
 
 Schema migration hook: the Job is deleted after success AND after failure, so
 its logs are gone once it ends. Make sure your log collection captures the

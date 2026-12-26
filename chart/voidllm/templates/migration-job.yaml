@@ -1,4 +1,4 @@
-{{- if .Values.migrations.hook.enabled }}
+{{- if include "voidllm.on" .Values.migrations.hook.enabled }}
 apiVersion: batch/v1
 kind: Job
 metadata:

@@ -14,7 +14,7 @@ spec:
   {{- if not (include "voidllm.autoscaling" .) }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
-  {{- if $nerData.enabled }}
+  {{- if include "voidllm.on" $nerData.enabled }}
   # The data directory of the helper belongs to one helper at a time, so the
   # old pod goes before the new one comes. Not type Recreate: a server-side
   # apply cannot remove the rollingUpdate block the API server defaulted on an
@@ -80,7 +80,7 @@ spec:
             {{- . | nindent 12 }}
           {{- end }}
           {{- $sp := .Values.startupProbe | default dict }}
-          {{- if dig "enabled" true $sp }}
+          {{- if include "voidllm.on" (dig "enabled" true $sp) }}
           startupProbe:
             httpGet:
               path: /healthz
@@ -106,7 +106,7 @@ spec:
             - name: config
               mountPath: /etc/voidllm
               readOnly: true
-            {{- if and (not .Values.postgresql.enabled) (eq .Values.config.database.driver "sqlite") }}
+            {{- if and (not (include "voidllm.on" .Values.postgresql.enabled)) (eq .Values.config.database.driver "sqlite") }}
             - name: data
               mountPath: /data
             {{- end }}
@@ -126,9 +126,9 @@ spec:
         - name: config
           configMap:
             name: {{ include "voidllm.fullname" . }}-config
-        {{- if and (not .Values.postgresql.enabled) (eq .Values.config.database.driver "sqlite") }}
+        {{- if and (not (include "voidllm.on" .Values.postgresql.enabled)) (eq .Values.config.database.driver "sqlite") }}
         - name: data
-          {{- if .Values.persistence.enabled }}
+          {{- if include "voidllm.on" .Values.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ include "voidllm.fullname" . }}-data
           {{- else }}
@@ -142,7 +142,7 @@ spec:
         - name: ner-socket
           emptyDir: {}
         - name: ner-data
-          {{- if $nerData.enabled }}
+          {{- if include "voidllm.on" $nerData.enabled }}
           persistentVolumeClaim:
             claimName: {{ $nerData.existingClaim | default (printf "%s-ner-data" (include "voidllm.fullname" .)) | quote }}
           {{- else }}
