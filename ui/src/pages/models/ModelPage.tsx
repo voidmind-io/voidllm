@@ -112,7 +112,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const healthByName = useHealthByName()
   const { toast } = useToast()
   const navigate = useNavigate()
-  const test = useConnectionTest()
+  const test = useConnectionTest(model.id)
 
   // One save at a time, model or deployment: MODEL_SAVE or the key of a card.
   // The ref also stops a double click that arrives before anything is disabled.

@@ -253,7 +253,55 @@ describe('PlaygroundPage — default tab and model selection', () => {
   it('omits temperature from the request body by default', async () => {
     const body = await sendAndCapture()
     expect(body).not.toHaveProperty('temperature')
-    expect(body.max_tokens).toBeDefined()
+  })
+
+  const maxTokensBox = () => screen.getByRole('textbox', { name: 'Max tokens' })
+
+  it('sends no token limit by default', async () => {
+    const body = await sendAndCapture(async () => {
+      expect(maxTokensBox()).toHaveValue('')
+      expect(maxTokensBox()).toHaveAttribute('placeholder', 'Model default')
+    })
+    expect(body).not.toHaveProperty('max_tokens')
+    expect(body).not.toHaveProperty('max_completion_tokens')
+  })
+
+  it('sends a typed limit as max_completion_tokens', async () => {
+    const body = await sendAndCapture(async () => {
+      fireEvent.change(maxTokensBox(), { target: { value: '256' } })
+    })
+    expect(body.max_completion_tokens).toBe(256)
+    expect(body).not.toHaveProperty('max_tokens')
+  })
+
+  it('sends no token limit once the field is emptied again', async () => {
+    const body = await sendAndCapture(async () => {
+      fireEvent.change(maxTokensBox(), { target: { value: '256' } })
+      await userEvent.clear(maxTokensBox())
+    })
+    expect(body).not.toHaveProperty('max_tokens')
+    expect(body).not.toHaveProperty('max_completion_tokens')
+  })
+
+  it.each(['0', '-5', 'abc', '1.5', '1e3'])('sends nothing while the token limit is %s', async (value) => {
+    setupFetchMock([availableModelsEntry(CHAT_MODELS)])
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    fireEvent.change(maxTokensBox(), { target: { value } })
+    const message = screen.getByPlaceholderText('Type your message...')
+    fireEvent.change(message, { target: { value: 'Hi' } })
+
+    expect(maxTokensBox()).toHaveValue(value)
+    expect(maxTokensBox()).toHaveAccessibleDescription('Enter a whole number greater than 0, or leave empty.')
+    expect(screen.getByText('Check max tokens')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /send message/i })).toBeDisabled()
+    fireEvent.keyDown(message, { key: 'Enter' })
+    expect(message).toHaveValue('Hi')
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/chat/completions'))).toBe(false)
+
+    fireEvent.change(maxTokensBox(), { target: { value: '' } })
+    expect(screen.queryByText('Check max tokens')).toBeNull()
+    expect(screen.getByRole('button', { name: /send message/i })).toBeEnabled()
   })
 
   it('includes temperature after turning off model default and changing the slider', async () => {

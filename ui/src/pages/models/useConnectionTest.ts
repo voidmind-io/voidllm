@@ -30,8 +30,12 @@ export const TEST_FIELDS: ReadonlySet<keyof ModelFormValues> = new Set([
   'bedrockRoleArn',
 ])
 
-/** Probes the upstream with the values in the form. A stored API key is not part of it. */
-export function useConnectionTest() {
+/**
+ * Probes the upstream with the values in the form. For a saved model its id is
+ * sent along: without a typed key the server then uses the stored one, which it
+ * does for the saved provider, address and region only. The test saves nothing.
+ */
+export function useConnectionTest(savedModelId?: string) {
   const [result, setResult] = useState<TestResult | null>(null)
   const [testing, setTesting] = useState(false)
   const [errors, setErrors] = useState<ModelErrors>({})
@@ -65,7 +69,9 @@ export function useConnectionTest() {
         provider: v.provider,
         base_url: v.baseUrl.trim(),
       }
-      if (!isIam) body.api_key = v.apiKey.trim()
+      if (savedModelId) body.model_id = savedModelId
+      // An empty key would stand for "no key" instead of the stored one.
+      if (!isIam && (!savedModelId || v.apiKey.trim())) body.api_key = v.apiKey.trim()
       if (v.name.trim()) body.model_name = v.name.trim()
       if (v.provider === 'azure') {
         if (v.azureDeployment.trim()) body.azure_deployment = v.azureDeployment.trim()

@@ -258,7 +258,7 @@ describe('model page', () => {
     expect(removeOption()).toBeNull()
     expect(keyBox()).toHaveAccessibleDescription('No key stored. Encrypted at rest, never shown again')
     expect(keyBox()).toHaveAttribute('placeholder', 'sk-...')
-    expect(screen.queryByText(/stored api key is not used/i)).toBeNull()
+    expect(screen.queryByText(/to test this provider and address/i)).toBeNull()
     await save()
     await waitFor(() => expect(server.writes).toHaveLength(1))
     expect(server.writes[0].body).toEqual({ base_url: OTHER })
@@ -268,7 +268,7 @@ describe('model page', () => {
     await open()
     expect(keyBox()).toHaveValue('')
     expect(keyBox()).toHaveAttribute('placeholder', 'Leave empty to keep current key')
-    expect(screen.getByText(/stored api key is not used/i)).toBeInTheDocument()
+    expect(screen.queryByText(/to test this provider and address/i)).toBeNull()
   })
 
   it('asks when the server reports a key that was stored meanwhile', async () => {
