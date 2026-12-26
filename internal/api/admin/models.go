@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1681,13 +1682,17 @@ type testConnectionRequest struct {
 	APIKey   string `json:"api_key"`
 	// ModelID names the saved model that is being tested. When api_key is
 	// absent or empty, the stored key of that model is used, but only for the
-	// provider and address it is stored with.
+	// provider and address it is stored with. Absent gcp_project, gcp_location
+	// and probe_model are taken from the model when the provider is its own.
 	ModelID string `json:"model_id,omitempty"`
 	// ModelName is the model identifier a chat probe names in its URL or body.
 	// It is required when Provider is "gemini" or "vertex". Azure probes name
 	// AzureDeployment and bedrock probes BedrockModelID instead, and providers
 	// tested via the models list (openai, anthropic, vllm, custom) ignore it.
 	ModelName string `json:"model_name,omitempty"`
+	// ProbeModel is the model a chat probe calls when ModelName is the name of
+	// a pattern entry (ends with "*"). It must match that pattern.
+	ProbeModel string `json:"probe_model,omitempty"`
 	// AzureDeployment is the Azure OpenAI deployment name. Required to build
 	// a working probe URL when Provider is "azure".
 	AzureDeployment string `json:"azure_deployment,omitempty"`
@@ -1766,6 +1771,31 @@ func modelIDsFromList(ids []string) (capped []string, total int) {
 		out = out[:testConnectionMaxModels]
 	}
 	return out, total
+}
+
+// lacksStoredProbeFields reports whether req leaves out a field that its probe
+// needs and that a saved model can supply.
+func lacksStoredProbeFields(req testConnectionRequest) bool {
+	switch req.Provider {
+	case "vertex":
+		return req.GCPProject == "" || req.GCPLocation == "" ||
+			(req.ProbeModel == "" && modelpattern.IsPattern(req.ModelName))
+	case "gemini":
+		return req.ProbeModel == "" && modelpattern.IsPattern(req.ModelName)
+	}
+	return false
+}
+
+// fillStoredProbeFields completes req from the saved model m, as far as the
+// request leaves fields out and names the provider of the model. None of these
+// fields changes the host a stored key is sent to.
+func fillStoredProbeFields(req *testConnectionRequest, m *db.Model) {
+	if req.Provider != m.Provider {
+		return
+	}
+	req.GCPProject = cmp.Or(req.GCPProject, m.GCPProject)
+	req.GCPLocation = cmp.Or(req.GCPLocation, m.GCPLocation)
+	req.ProbeModel = cmp.Or(req.ProbeModel, m.ProbeModel)
 }
 
 // validateProviderIdentity checks that req carries the identity fields required
@@ -1906,7 +1936,7 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // request points to the destination the key is stored for.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider to verify URL and API key without persisting any data: with its models list, or for azure, vertex, gemini and bedrock with a minimal chat request. model_name is required for gemini and vertex, azure_deployment for azure, bedrock_model_id for bedrock. With model_id and without api_key (absent or empty) the stored key of that model is used, only when provider and address (for Bedrock without base_url also region) are the saved ones, compared as on saving; if a key is stored and they differ, no request is sent and success is false. A model without a stored key is tested without one. In this case an unknown or deleted model_id answers 404; with an api_key model_id is ignored. A typed api_key always wins. Testing changes nothing. Redirects are not followed: a 3xx answer is reported with success false. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
+// @Description  Probes the provider to verify URL and API key without persisting any data: with its models list, or for azure, vertex, gemini and bedrock with a minimal chat request. model_name is required for gemini and vertex (for a pattern entry the probe calls probe_model, which must match it), azure_deployment for azure, bedrock_model_id for bedrock. With model_id and without api_key (absent or empty) the stored key of that model is used, only when provider and address (for Bedrock without base_url also region) are the saved ones, compared as on saving; if a key is stored and they differ, no request is sent and success is false. A model without a stored key is tested without one. In this case an unknown or deleted model_id answers 404; with an api_key an unknown model_id is ignored. A typed api_key always wins. With model_id, absent gcp_project, gcp_location and probe_model are taken from the saved model when provider is its own. Testing changes nothing. Redirects are not followed: a 3xx answer is reported with success false. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1944,19 +1974,25 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	// keyModel is the saved model whose stored key stands in for the api_key the
 	// request lacks. It stays nil when there is no key to use.
 	var keyModel *db.Model
-	if req.ModelID != "" && req.APIKey == "" {
+	if req.ModelID != "" && (req.APIKey == "" || lacksStoredProbeFields(req)) {
 		m, err := h.DB.GetModel(ctx, req.ModelID)
-		if err != nil {
-			if errors.Is(err, db.ErrNotFound) {
+		switch {
+		case errors.Is(err, db.ErrNotFound):
+			// With a typed key the model only completes the request, and a
+			// missing one is reported by the checks below.
+			if req.APIKey == "" {
 				return apierror.NotFound(c, "model not found")
 			}
+		case err != nil:
 			h.Log.ErrorContext(ctx, "test-connection: get model", slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to get model")
-		}
-		requestIAM := req.Provider == provider.Bedrock && req.BedrockAuth == provider.BedrockAuthIAM
-		storedIAM := m.Provider == provider.Bedrock && m.BedrockAuth == provider.BedrockAuthIAM
-		if m.APIKeyEncrypted != nil && !requestIAM && !storedIAM {
-			keyModel = m
+		default:
+			fillStoredProbeFields(&req, m)
+			requestIAM := req.Provider == provider.Bedrock && req.BedrockAuth == provider.BedrockAuthIAM
+			storedIAM := m.Provider == provider.Bedrock && m.BedrockAuth == provider.BedrockAuthIAM
+			if req.APIKey == "" && m.APIKeyEncrypted != nil && !requestIAM && !storedIAM {
+				keyModel = m
+			}
 		}
 	}
 	if req.BaseURL == "" && req.Provider == provider.Bedrock {
@@ -2021,13 +2057,26 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 		req.APIKey = plaintext
 	}
 
+	// A chat probe names its model in the URL, so for a pattern entry it calls
+	// the probe model. Probes with the models list name no model.
+	probeModelName := req.ModelName
+	if (req.Provider == "gemini" || req.Provider == "vertex") && modelpattern.IsPattern(req.ModelName) {
+		if !modelpattern.Match(req.ModelName, req.ProbeModel) {
+			return c.JSON(testConnectionResponse{
+				Success: false,
+				Message: "a pattern entry is tested with its probe model: set a probe_model that matches the pattern",
+			})
+		}
+		probeModelName = req.ProbeModel
+	}
+
 	// Use a background context with an explicit timeout so the outbound request
 	// is not cancelled if the Fiber request context is recycled.
 	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	target := health.ProbeTarget{
-		ModelName:       req.ModelName,
+		ModelName:       probeModelName,
 		Provider:        req.Provider,
 		BaseURL:         req.BaseURL,
 		APIKey:          req.APIKey,
