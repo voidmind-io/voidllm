@@ -23,6 +23,9 @@ const (
 	sidecar  = "pii.ner.mode=sidecar"
 	remote   = "pii.ner.mode=remote"
 	nerURL   = "pii.ner.remote.url=https://ner.example.internal:8443"
+	// noSchema skips values.schema.json, to reach the checks of the templates
+	// that the schema would otherwise answer first.
+	noSchema = "--skip-schema-validation"
 )
 
 // helmTemplate renders the chart and returns the output of helm, which holds
@@ -35,6 +38,10 @@ func helmTemplate(t *testing.T, sets ...string) (string, error) {
 	}
 	args := []string{"template", "rel", "voidllm", "--set", "secrets.adminKey=a", "--set", "secrets.encryptionKey=b"}
 	for _, s := range sets {
+		if s == noSchema {
+			args = append(args, s)
+			continue
+		}
 		flag := "--set"
 		if json, ok := strings.CutPrefix(s, "json:"); ok {
 			flag, s = "--set-json", json
@@ -473,7 +480,7 @@ func TestNERRenderFailures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			out, err := helmTemplate(t, c.sets...)
+			out, err := helmTemplate(t, append([]string{noSchema}, c.sets...)...)
 			if err == nil {
 				t.Fatal("render succeeded")
 			}
@@ -531,7 +538,7 @@ func TestNERSidecarGPURefused(t *testing.T) {
 		"int8 model":     {[]string{gpu, "pii.ner.model=" + modelstore.DefaultModelID}, "is quantized (INT8)"},
 		"unknown device": {[]string{"pii.ner.sidecar.device=rocm"}, "must be cpu or cuda"},
 	} {
-		out, err := helmTemplate(t, append([]string{sidecar, nerSet}, c.sets...)...)
+		out, err := helmTemplate(t, append([]string{noSchema, sidecar, nerSet}, c.sets...)...)
 		if err == nil || !strings.Contains(out, c.want) {
 			t.Errorf("%s: %v\n%s", name, err, out)
 		}

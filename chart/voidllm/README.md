@@ -32,6 +32,8 @@ kubectl logs deploy/voidllm | grep "BOOTSTRAP"
 
 See [values.yaml](values.yaml) for all configuration options.
 
+[values.schema.json](values.schema.json) lets `helm install`, `upgrade`, `lint` and `template` refuse wrong values before anything is rendered, and editors can use it to complete and check a values file. Unknown keys are accepted, except under `pii` and `networkPolicy.egress.ner`, where a misspelled key would silently do nothing. Combinations of values, such as several replicas without Redis, are checked by the templates.
+
 ### Minimal
 
 ```yaml

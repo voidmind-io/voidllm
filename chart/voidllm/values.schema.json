@@ -1,0 +1,3324 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VoidLLM Helm chart values",
+  "type": "object",
+  "properties": {
+    "replicaCount": {
+      "description": "Number of replicas. More than 1 requires PostgreSQL and Redis (Enterprise).",
+      "type": [
+        "integer",
+        "string",
+        "null"
+      ],
+      "minimum": 0,
+      "pattern": "^[0-9]*$"
+    },
+    "allowPerInstanceLimits": {
+      "description": "Accept per-pod rate limits and token budgets with several replicas and no Redis.",
+      "type": [
+        "boolean",
+        "string",
+        "integer",
+        "null"
+      ],
+      "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "image": {
+      "description": "Image of VoidLLM.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "repository": {
+          "description": "Image repository.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tag": {
+          "description": "Overrides the image tag (default: Chart appVersion).",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "digest": {
+          "description": "Image digest (sha256:...). Takes precedence over the tag when set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pullPolicy": {
+          "description": "Image pull policy.",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never",
+            "",
+            null
+          ]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "description": "Pull secrets.",
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ],
+      "maxProperties": 0,
+      "maxLength": 0,
+      "items": {
+        "type": "object"
+      }
+    },
+    "nameOverride": {
+      "description": "Overrides the chart name.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fullnameOverride": {
+      "description": "Overrides the full name of the resources.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "serviceAccount": {
+      "description": "ServiceAccount.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "create": {
+          "description": "Create a ServiceAccount.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "annotations": {
+          "description": "Annotations, for example for IRSA on EKS.",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "null"
+          ],
+          "maxItems": 0,
+          "maxLength": 0
+        },
+        "name": {
+          "description": "Name override (default: release fullname).",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "config": {
+      "description": "VoidLLM application configuration, rendered as the voidllm.yaml ConfigMap.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {
+          "description": "HTTP servers.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "trusted_proxies": {
+              "description": "Reverse proxies whose X-Forwarded-For header is believed: IPs, CIDR ranges or private, loopback, linklocal.",
+              "type": [
+                "array",
+                "object",
+                "string",
+                "null"
+              ],
+              "maxProperties": 0,
+              "maxLength": 0,
+              "items": {
+                "type": "string"
+              }
+            },
+            "proxy_header": {
+              "description": "Header carrying the client address when trusted_proxies is set.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "proxy": {
+              "description": "Proxy port.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "port": {
+                  "description": "Port of the proxy (and of the admin API and UI in combined mode).",
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "minimum": 1,
+                  "pattern": "^[0-9]*$",
+                  "maximum": 65535
+                },
+                "readTimeout": {
+                  "description": "Read timeout, a Go duration such as 30s.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "writeTimeout": {
+                  "description": "Write timeout, a Go duration such as 120s.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "idleTimeout": {
+                  "description": "Idle timeout, a Go duration such as 60s.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "maxRequestBody": {
+                  "description": "Largest request body in bytes.",
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?[0-9]*$",
+                  "maximum": 104857600
+                },
+                "maxResponseBody": {
+                  "description": "Largest response body in bytes.",
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?[0-9]*$",
+                  "maximum": 524288000
+                },
+                "maxStreamDuration": {
+                  "description": "Longest duration of a stream, a Go duration such as 5m.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                }
+              }
+            },
+            "admin": {
+              "description": "Admin server.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "port": {
+                  "description": "Separate admin port. 0 = combined mode (everything on the proxy port).",
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "pattern": "^[0-9]*$",
+                  "maximum": 65535
+                },
+                "tls": {
+                  "description": "TLS on the admin port.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "description": "Enable TLS on the admin port. Requires cert and key paths.",
+                      "type": [
+                        "boolean",
+                        "string",
+                        "integer",
+                        "null"
+                      ],
+                      "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "cert": {
+                      "description": "Path of the certificate.",
+                      "type": [
+                        "string",
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "description": "Path of the private key.",
+                      "type": [
+                        "string",
+                        "number",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "database": {
+          "description": "Database.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "driver": {
+              "description": "Database driver: sqlite or postgres (ignored with postgresql.enabled).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dsn": {
+              "description": "SQLite path or PostgreSQL URL (ignored with postgresql.enabled).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "maxOpenConns": {
+              "description": "PostgreSQL: largest number of open connections.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "maxIdleConns": {
+              "description": "PostgreSQL: largest number of idle connections.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "connMaxLifetime": {
+              "description": "PostgreSQL: lifetime of a connection, a Go duration such as 5m.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "cache": {
+          "description": "In-memory cache.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "keyTTL": {
+              "description": "TTL of cached keys, a Go duration.",
+              "anyOf": [
+                {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                },
+                {
+                  "const": 0
+                }
+              ]
+            },
+            "modelTTL": {
+              "description": "TTL of cached models, a Go duration.",
+              "anyOf": [
+                {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                },
+                {
+                  "const": 0
+                }
+              ]
+            },
+            "aliasTTL": {
+              "description": "TTL of cached aliases, a Go duration.",
+              "anyOf": [
+                {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                },
+                {
+                  "const": 0
+                }
+              ]
+            }
+          }
+        },
+        "redis": {
+          "description": "External Redis (Enterprise).",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "url": {
+              "description": "Complete external Redis URL. Stored in the chart Secret as REDIS_URL; the password must be percent-encoded.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "urlFromSecret": {
+              "description": "Take the Redis URL from the REDIS_URL key of secrets.existingSecret.",
+              "type": [
+                "boolean",
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "keyPrefix": {
+              "description": "Prefix of all Redis keys.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "logging": {
+          "description": "Logging.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "level": {
+              "description": "Log level.",
+              "anyOf": [
+                {
+                  "enum": [
+                    "debug",
+                    "info",
+                    "warn",
+                    "error",
+                    "",
+                    null
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": ".*\\$\\{[^}]+\\}.*"
+                }
+              ]
+            },
+            "format": {
+              "description": "Log format.",
+              "anyOf": [
+                {
+                  "enum": [
+                    "json",
+                    "text",
+                    "",
+                    null
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": ".*\\$\\{[^}]+\\}.*"
+                }
+              ]
+            }
+          }
+        },
+        "settings": {
+          "description": "Settings of VoidLLM.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "bootstrap": {
+              "description": "Organization and admin created on the first start.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "orgName": {
+                  "description": "Name of the first organization.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "orgSlug": {
+                  "description": "Slug of the first organization (empty = derived from the name).",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "adminEmail": {
+                  "description": "Email address of the first admin.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(.*@.*|.*\\$\\{[^}]+\\}.*)?$"
+                }
+              }
+            },
+            "usage": {
+              "description": "Usage logging.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "bufferSize": {
+                  "description": "Capacity of the usage event buffer.",
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                },
+                "flushInterval": {
+                  "description": "How often usage events are written.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "dropOnFull": {
+                  "description": "Drop usage events when the buffer is full.",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                }
+              }
+            },
+            "tokenCounting": {
+              "description": "Token counting.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "enabled": {
+                  "description": "Estimate tokens.",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                }
+              }
+            },
+            "softLimitThreshold": {
+              "description": "Share of a limit at which the soft limit applies, 0 to 1.",
+              "type": [
+                "number",
+                "string",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1,
+              "pattern": "^(0?\\.[0-9]+|0(\\.[0-9]*)?|1(\\.0*)?|.*\\$\\{[^}]+\\}.*)?$"
+            },
+            "currency": {
+              "description": "ISO 4217 currency code for cost and budget display (empty = USD).",
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^([A-Z]{3}|.*\\$\\{[^}]+\\}.*)?$"
+            },
+            "retention": {
+              "description": "Periodic deletion of old records. Empty = keep forever (or app default).",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "usageEvents": {
+                  "description": "Retention of usage events, a Go duration such as 2160h.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "auditLogs": {
+                  "description": "Retention of audit logs, a Go duration.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "budgetAlertEvents": {
+                  "description": "Retention of budget alert events, a Go duration.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "interval": {
+                  "description": "How often old records are deleted.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                }
+              }
+            },
+            "audit": {
+              "description": "Audit logging (Enterprise).",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "enabled": {
+                  "description": "Enable audit logging (license feature audit_logs).",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "integer",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "bufferSize": {
+                  "description": "Capacity of the audit event buffer.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "flushInterval": {
+                  "description": "How often audit events are written, a Go duration.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "circuitBreaker": {
+              "description": "Per-model circuit breaker for upstream errors.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "enabled": {
+                  "description": "Enable the circuit breaker.",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "integer",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "threshold": {
+                  "description": "Failures before the circuit opens.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "timeout": {
+                  "description": "How long the circuit stays open, a Go duration.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "halfOpenMax": {
+                  "description": "Probe requests allowed while half open.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "otel": {
+              "description": "OpenTelemetry tracing (Enterprise).",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "enabled": {
+                  "description": "Enable tracing (license feature otel_tracing).",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "integer",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "endpoint": {
+                  "description": "OTLP/gRPC collector, host:port.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "insecure": {
+                  "description": "Connect to the collector without TLS.",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "null"
+                  ]
+                },
+                "sampleRate": {
+                  "description": "Share of traces to export, 0.0 to 1.0.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "sso": {
+              "description": "SSO / OIDC (Enterprise).",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "enabled": {
+                  "description": "Enable SSO (license feature sso_oidc).",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "integer",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "issuer": {
+                  "description": "OIDC issuer URL.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "clientId": {
+                  "description": "OIDC client ID.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "redirectUrl": {
+                  "description": "Redirect URL registered at the provider.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "scopes": {
+                  "description": "Requested scopes.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "allowedDomains": {
+                  "description": "Email domains allowed to sign in.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "defaultRole": {
+                  "description": "Role of new users: member.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "defaultOrg": {
+                  "description": "Organization of new users.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "autoProvision": {
+                  "description": "Create users on their first sign-in.",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "null"
+                  ]
+                },
+                "groupSync": {
+                  "description": "Map OIDC groups to teams.",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "null"
+                  ]
+                },
+                "groupClaim": {
+                  "description": "Claim that holds the groups.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "mcp": {
+              "description": "MCP gateway.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "callTimeout": {
+                  "description": "MCP tool call timeout.",
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                "allowPrivateUrls": {
+                  "description": "Allow MCP servers on private and loopback addresses (disable for production).",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                },
+                "codeMode": {
+                  "description": "Code Mode (sandboxed JavaScript for tool orchestration).",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "description": "Enable Code Mode.",
+                      "type": [
+                        "boolean",
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    "memoryLimitMb": {
+                      "description": "Memory limit in MB, 1 to 128.",
+                      "type": [
+                        "integer",
+                        "string",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    "timeout": {
+                      "description": "Timeout of one execution, 1s to 120s.",
+                      "anyOf": [
+                        {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                        },
+                        {
+                          "const": 0
+                        }
+                      ]
+                    },
+                    "poolSize": {
+                      "description": "Runtimes in the pool, 1 to 32.",
+                      "type": [
+                        "integer",
+                        "string",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    "maxToolCalls": {
+                      "description": "Tool calls per execution, 1 to 1000.",
+                      "type": [
+                        "integer",
+                        "string",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                    }
+                  }
+                }
+              }
+            },
+            "healthCheck": {
+              "description": "Health checks of the upstreams.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "health": {
+                  "description": "Connectivity check.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "description": "Enable the check.",
+                      "type": [
+                        "boolean",
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    "interval": {
+                      "description": "Interval of the check.",
+                      "anyOf": [
+                        {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                        },
+                        {
+                          "const": 0
+                        }
+                      ]
+                    }
+                  }
+                },
+                "functional": {
+                  "description": "Functional check with real requests.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "description": "Enable the check.",
+                      "type": [
+                        "boolean",
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                    },
+                    "interval": {
+                      "description": "Interval of the check.",
+                      "anyOf": [
+                        {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                        },
+                        {
+                          "const": 0
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "mcpServers": {
+          "description": "Static MCP server definitions, passed into voidllm.yaml as they are.",
+          "type": [
+            "array",
+            "object",
+            "string",
+            "null"
+          ],
+          "maxProperties": 0,
+          "maxLength": 0,
+          "items": {
+            "type": "object"
+          }
+        },
+        "models": {
+          "description": "Static model definitions, passed into voidllm.yaml as they are.",
+          "type": [
+            "array",
+            "object",
+            "string",
+            "null"
+          ],
+          "maxProperties": 0,
+          "maxLength": 0,
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "pii": {
+      "description": "Name detection by the voidllm-ner helper as its own container (beta).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "ner": {
+          "description": "Name detection helper. sidecar and remote need an Enterprise license.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "mode": {
+              "description": "disabled, sidecar (second container in the pod) or remote (a helper you run yourself).",
+              "enum": [
+                "disabled",
+                "sidecar",
+                "remote",
+                "",
+                null
+              ]
+            },
+            "model": {
+              "description": "Catalog model id the helper serves (empty = the default model).",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "modelSha256": {
+              "description": "Model hash the helper must report, for a model outside the catalog. Exclusive with model.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "timeout": {
+              "description": "Deadline of the detection call of one request, a Go duration (empty = 2s).",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "sidecar": {
+              "description": "Helper as a container in the pod.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "image": {
+                  "description": "Image of the helper.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "repository": {
+                      "description": "Image repository of the helper.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "tag": {
+                      "description": "Overrides the image tag (default: Chart appVersion).",
+                      "type": [
+                        "string",
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "digest": {
+                      "description": "Image digest (sha256:...). Takes precedence over the tag when set.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pullPolicy": {
+                      "description": "Image pull policy.",
+                      "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never",
+                        "",
+                        null
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "device": {
+                  "description": "cpu or cuda (NVIDIA GPU). cuda needs an image you build and a model that is not quantized.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "runtimeClassName": {
+                  "description": "RuntimeClass of the pod, when the cluster needs one to hand out GPUs.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "resources": {
+                  "description": "Resources of the helper.",
+                  "type": [
+                    "object",
+                    "array",
+                    "string",
+                    "null"
+                  ],
+                  "maxItems": 0,
+                  "maxLength": 0
+                },
+                "dataSizeLimit": {
+                  "description": "Size limit of the emptyDir for /data, used without persistence.",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "persistence": {
+                  "description": "Volume for /data of the helper. Limits the Deployment to one replica.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "description": "Create and mount a volume for the data.",
+                      "type": [
+                        "boolean",
+                        "string",
+                        "integer",
+                        "null"
+                      ],
+                      "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "storageClass": {
+                      "description": "StorageClass of the claim (empty = cluster default).",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "accessModes": {
+                      "description": "Access modes of the claim.",
+                      "type": [
+                        "array",
+                        "object",
+                        "string",
+                        "null"
+                      ],
+                      "maxProperties": 0,
+                      "maxLength": 0,
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "size": {
+                      "description": "Size of the claim.",
+                      "type": [
+                        "string",
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "annotations": {
+                      "description": "Annotations of the claim.",
+                      "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "null"
+                      ],
+                      "maxItems": 0,
+                      "maxLength": 0
+                    },
+                    "existingClaim": {
+                      "description": "Use an existing claim instead of creating one.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "extraEnv": {
+                  "description": "Extra environment variables of the helper (EnvVar list).",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  }
+                },
+                "extraVolumes": {
+                  "description": "Extra volumes of the pod for the helper.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0
+                },
+                "extraVolumeMounts": {
+                  "description": "Extra volume mounts of the helper.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0
+                }
+              },
+              "additionalProperties": false
+            },
+            "remote": {
+              "description": "Helper you run yourself.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "url": {
+                  "description": "https URL of the helper.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ca": {
+                  "description": "CA of the helper certificate, from a Secret or a ConfigMap. Neither = system certificates.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "secretName": {
+                      "description": "Secret holding the CA.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "configMapName": {
+                      "description": "ConfigMap holding the CA.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "description": "Key of the CA in the Secret or ConfigMap.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "description": "Secrets.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "existingSecret": {
+          "description": "Existing Secret to use instead of the chart-managed one. The other values under secrets are then ignored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "adminKey": {
+          "description": "Admin bootstrap key (at least 32 characters). Generated if empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "encryptionKey": {
+          "description": "AES-256-GCM encryption key (base64, 32 bytes). Generated if empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license": {
+          "description": "License key (Pro and Enterprise features).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ssoClientSecret": {
+          "description": "SSO client secret, required when SSO is enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nerToken": {
+          "description": "Token shared with the name detection helper, at least 32 characters (openssl rand -hex 32).",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "extraEnv": {
+          "description": "Extra environment variables stored in the Secret, for example model API keys.",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "null"
+          ],
+          "maxItems": 0,
+          "maxLength": 0,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "service": {
+      "description": "Service.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "type": {
+          "description": "Service type.",
+          "enum": [
+            "ClusterIP",
+            "NodePort",
+            "LoadBalancer",
+            "ExternalName",
+            "",
+            null
+          ]
+        },
+        "port": {
+          "description": "Port of the Service.",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 1,
+          "pattern": "^[0-9]*$",
+          "maximum": 65535
+        },
+        "annotations": {
+          "description": "Annotations of the Service.",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "null"
+          ],
+          "maxItems": 0,
+          "maxLength": 0
+        }
+      }
+    },
+    "ingress": {
+      "description": "Ingress.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Create an Ingress.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "className": {
+          "description": "IngressClass.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "annotations": {
+          "description": "Annotations of the Ingress.",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "null"
+          ],
+          "maxItems": 0,
+          "maxLength": 0
+        },
+        "hosts": {
+          "description": "Hosts and paths.",
+          "type": [
+            "array",
+            "object",
+            "string",
+            "null"
+          ],
+          "maxProperties": 0,
+          "maxLength": 0,
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "host": {
+                "description": "Host name.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "paths": {
+                "description": "Paths of the host.",
+                "type": [
+                  "array",
+                  "object",
+                  "string",
+                  "null"
+                ],
+                "maxProperties": 0,
+                "maxLength": 0,
+                "items": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "path": {
+                      "description": "Path.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pathType": {
+                      "description": "Path type.",
+                      "enum": [
+                        "Exact",
+                        "Prefix",
+                        "ImplementationSpecific",
+                        "",
+                        null
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tls": {
+          "description": "TLS entries.",
+          "type": [
+            "array",
+            "object",
+            "string",
+            "null"
+          ],
+          "maxProperties": 0,
+          "maxLength": 0,
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "secretName": {
+                "description": "Secret with the certificate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hosts": {
+                "description": "Hosts of the certificate.",
+                "type": [
+                  "array",
+                  "object",
+                  "string",
+                  "null"
+                ],
+                "maxProperties": 0,
+                "maxLength": 0,
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "persistence": {
+      "description": "Volume for SQLite (ignored with PostgreSQL).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Create and mount a volume for the data.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "storageClass": {
+          "description": "StorageClass of the claim (empty = cluster default).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accessModes": {
+          "description": "Access modes of the claim.",
+          "type": [
+            "array",
+            "object",
+            "string",
+            "null"
+          ],
+          "maxProperties": 0,
+          "maxLength": 0,
+          "items": {
+            "type": "string"
+          }
+        },
+        "size": {
+          "description": "Size of the claim.",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "annotations": {
+          "description": "Annotations of the claim.",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "null"
+          ],
+          "maxItems": 0,
+          "maxLength": 0
+        }
+      }
+    },
+    "resources": {
+      "description": "Resources of VoidLLM.",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "null"
+      ],
+      "maxItems": 0,
+      "maxLength": 0
+    },
+    "autoscaling": {
+      "description": "HorizontalPodAutoscaler. Requires PostgreSQL and Redis (Enterprise).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Create the autoscaler.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minReplicas": {
+          "description": "Smallest number of replicas.",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 0,
+          "pattern": "^[0-9]*$"
+        },
+        "maxReplicas": {
+          "description": "Largest number of replicas.",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 0,
+          "pattern": "^[0-9]*$"
+        },
+        "targetCPUUtilizationPercentage": {
+          "description": "Target CPU utilization in percent.",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 0,
+          "pattern": "^[0-9]*$"
+        }
+      }
+    },
+    "podDisruptionBudget": {
+      "description": "PodDisruptionBudget, only rendered with several replicas or autoscaling.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Create the budget.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minAvailable": {
+          "description": "Set to use it instead of maxUnavailable (number or percentage).",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ]
+        },
+        "maxUnavailable": {
+          "description": "Number or percentage of pods that may be unavailable.",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "tmpSizeLimit": {
+      "description": "Size limit of the /tmp emptyDir.",
+      "type": [
+        "string",
+        "number",
+        "null"
+      ]
+    },
+    "startupProbe": {
+      "description": "Startup probe.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Gate liveness checks until the first successful /healthz.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "periodSeconds": {
+          "description": "Period of the probe in seconds.",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 0,
+          "pattern": "^[0-9]*$"
+        },
+        "failureThreshold": {
+          "description": "Failures before the container is restarted.",
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 0,
+          "pattern": "^[0-9]*$"
+        }
+      }
+    },
+    "nodeSelector": {
+      "description": "Node selector of the pods.",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "null"
+      ],
+      "maxItems": 0,
+      "maxLength": 0
+    },
+    "tolerations": {
+      "description": "Tolerations of the pods.",
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ],
+      "maxProperties": 0,
+      "maxLength": 0
+    },
+    "affinity": {
+      "description": "Affinity of the pods.",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "null"
+      ],
+      "maxItems": 0,
+      "maxLength": 0
+    },
+    "podAnnotations": {
+      "description": "Annotations of the pods.",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "null"
+      ],
+      "maxItems": 0,
+      "maxLength": 0
+    },
+    "topologySpreadConstraints": {
+      "description": "Topology spread constraints of the pods.",
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ],
+      "maxProperties": 0,
+      "maxLength": 0
+    },
+    "priorityClassName": {
+      "description": "priorityClassName of the pods.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "podSecurityContext": {
+      "description": "Security context of the pods.",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "null"
+      ],
+      "maxItems": 0,
+      "maxLength": 0
+    },
+    "securityContext": {
+      "description": "Security context of the containers.",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "null"
+      ],
+      "maxItems": 0,
+      "maxLength": 0
+    },
+    "istio": {
+      "description": "Istio (optional).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Create a VirtualService (and a Gateway).",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "gateway": {
+          "description": "Gateway.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "name": {
+              "description": "Existing Gateway. Empty = create one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "namespace": {
+              "description": "Namespace of the existing Gateway.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "servers": {
+              "description": "Servers of the created Gateway.",
+              "type": [
+                "array",
+                "object",
+                "string",
+                "null"
+              ],
+              "maxProperties": 0,
+              "maxLength": 0,
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "virtualService": {
+          "description": "VirtualService.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "hosts": {
+              "description": "Hosts.",
+              "type": [
+                "array",
+                "object",
+                "string",
+                "null"
+              ],
+              "maxProperties": 0,
+              "maxLength": 0,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "postgresql": {
+      "description": "Bitnami PostgreSQL subchart values.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Use an in-cluster PostgreSQL.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "auth": {
+          "description": "Credentials.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "database": {
+              "description": "Database name.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "username": {
+              "description": "User name.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "password": {
+              "description": "Password.",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "sslmode": {
+          "description": "sslmode of the generated in-cluster DSN.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "primary": {
+          "description": "Settings of the primary instance.",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "null"
+          ],
+          "maxItems": 0,
+          "maxLength": 0
+        }
+      }
+    },
+    "redis": {
+      "description": "Bitnami Redis subchart values (Enterprise).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Use an in-cluster Redis.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "auth": {
+          "description": "Authentication.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "enabled": {
+              "description": "Authenticate against Redis.",
+              "type": [
+                "boolean",
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "password": {
+              "description": "Password (must be URL-safe).",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "existingSecret": {
+              "description": "Secret holding the password.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "existingSecretPasswordKey": {
+              "description": "Key of the password in that Secret.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "architecture": {
+          "description": "Redis architecture.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "migrations": {
+      "description": "Schema migration.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "hook": {
+          "description": "Pre-upgrade hook.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "enabled": {
+              "description": "Run voidllm migrate-schema before an upgrade (PostgreSQL).",
+              "type": [
+                "boolean",
+                "string",
+                "integer",
+                "null"
+              ],
+              "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "description": "NetworkPolicy, requires a CNI that enforces policies.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Create a NetworkPolicy.",
+          "type": [
+            "boolean",
+            "string",
+            "integer",
+            "null"
+          ],
+          "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ingress": {
+          "description": "Ingress rules.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "proxy": {
+              "description": "Proxy port.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "from": {
+                  "description": "Allowed sources (NetworkPolicy peers). Empty = any source.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "admin": {
+              "description": "Admin port.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "from": {
+                  "description": "Allowed sources (NetworkPolicy peers). Empty = any source.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "metrics": {
+              "description": "Additional sources for /metrics.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "from": {
+                  "description": "Sources of the extra rule. Empty = no extra rule.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "egress": {
+          "description": "Egress rules.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "dns": {
+              "description": "DNS.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "namespace": {
+                  "description": "Namespace of the DNS pods.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "podLabels": {
+                  "description": "Labels of the DNS pods.",
+                  "type": [
+                    "object",
+                    "array",
+                    "string",
+                    "null"
+                  ],
+                  "maxItems": 0,
+                  "maxLength": 0
+                },
+                "ports": {
+                  "description": "DNS ports.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": [
+                      "integer",
+                      "string"
+                    ]
+                  }
+                },
+                "extraTo": {
+                  "description": "Extra DNS peers, for example NodeLocal DNSCache.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "postgresCIDRs": {
+              "description": "External PostgreSQL addresses (CIDR).",
+              "type": [
+                "array",
+                "object",
+                "string",
+                "null"
+              ],
+              "maxProperties": 0,
+              "maxLength": 0,
+              "items": {
+                "type": "string"
+              }
+            },
+            "postgresPort": {
+              "description": "Port of the external PostgreSQL.",
+              "type": [
+                "integer",
+                "string",
+                "null"
+              ],
+              "minimum": 1,
+              "pattern": "^[0-9]*$",
+              "maximum": 65535
+            },
+            "redisCIDRs": {
+              "description": "External Redis addresses (CIDR).",
+              "type": [
+                "array",
+                "object",
+                "string",
+                "null"
+              ],
+              "maxProperties": 0,
+              "maxLength": 0,
+              "items": {
+                "type": "string"
+              }
+            },
+            "redisPort": {
+              "description": "Port of the external Redis.",
+              "type": [
+                "integer",
+                "string",
+                "null"
+              ],
+              "minimum": 1,
+              "pattern": "^[0-9]*$",
+              "maximum": 65535
+            },
+            "ner": {
+              "description": "Egress to a remote name detection helper.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "to": {
+                  "description": "NetworkPolicy peers of the helper.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "port": {
+                  "description": "Port of the helper pod (0 = the port of the URL).",
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "pattern": "^[0-9]*$",
+                  "maximum": 65535
+                }
+              },
+              "additionalProperties": false
+            },
+            "https": {
+              "description": "HTTPS to public addresses.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "enabled": {
+                  "description": "Allow HTTPS (443) to public addresses.",
+                  "type": [
+                    "boolean",
+                    "string",
+                    "integer",
+                    "null"
+                  ],
+                  "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off)?$",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "except": {
+                  "description": "Ranges excluded from the rule.",
+                  "type": [
+                    "array",
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "maxProperties": 0,
+                  "maxLength": 0,
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "extraEgress": {
+          "description": "Additional raw egress rules.",
+          "type": [
+            "array",
+            "object",
+            "string",
+            "null"
+          ],
+          "maxProperties": 0,
+          "maxLength": 0,
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "postgresql"
+        ],
+        "properties": {
+          "postgresql": {
+            "type": "object",
+            "required": [
+              "enabled"
+            ],
+            "properties": {
+              "enabled": {
+                "not": {
+                  "enum": [
+                    false,
+                    0,
+                    "",
+                    null
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "config": {
+            "properties": {
+              "database": {
+                "properties": {
+                  "driver": {
+                    "pattern": "^(sqlite|postgres|.*\\$\\{[^}]+\\}.*)?$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "postgresql"
+        ],
+        "properties": {
+          "postgresql": {
+            "type": "object",
+            "required": [
+              "enabled"
+            ],
+            "properties": {
+              "enabled": {
+                "not": {
+                  "enum": [
+                    false,
+                    0,
+                    "",
+                    null
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "postgresql": {
+            "properties": {
+              "auth": {
+                "properties": {
+                  "username": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "database": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "password": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "sslmode": {
+                "pattern": "^(disable|allow|prefer|require|verify-ca|verify-full|.*\\$\\{[^}]+\\}.*)?$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "postgresql"
+            ],
+            "properties": {
+              "postgresql": {
+                "type": "object",
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "not": {
+                      "enum": [
+                        false,
+                        0,
+                        "",
+                        null
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "config"
+            ],
+            "properties": {
+              "config": {
+                "type": "object",
+                "required": [
+                  "database"
+                ],
+                "properties": {
+                  "database": {
+                    "type": "object",
+                    "required": [
+                      "driver"
+                    ],
+                    "properties": {
+                      "driver": {
+                        "const": "postgres"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "config": {
+            "properties": {
+              "database": {
+                "properties": {
+                  "maxOpenConns": {
+                    "pattern": "^(-?[0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                  },
+                  "maxIdleConns": {
+                    "pattern": "^(-?[0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                  },
+                  "connMaxLifetime": {
+                    "anyOf": [
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "type": "object",
+            "required": [
+              "settings"
+            ],
+            "properties": {
+              "settings": {
+                "type": "object",
+                "required": [
+                  "audit"
+                ],
+                "properties": {
+                  "audit": {
+                    "type": "object",
+                    "required": [
+                      "enabled"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "not": {
+                          "enum": [
+                            false,
+                            0,
+                            "",
+                            null
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "config": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "audit": {
+                    "properties": {
+                      "bufferSize": {
+                        "minimum": 0,
+                        "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                      },
+                      "flushInterval": {
+                        "anyOf": [
+                          {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "type": "object",
+            "required": [
+              "settings"
+            ],
+            "properties": {
+              "settings": {
+                "type": "object",
+                "required": [
+                  "circuitBreaker"
+                ],
+                "properties": {
+                  "circuitBreaker": {
+                    "type": "object",
+                    "required": [
+                      "enabled"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "not": {
+                          "enum": [
+                            false,
+                            0,
+                            "",
+                            null
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "config": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "circuitBreaker": {
+                    "properties": {
+                      "threshold": {
+                        "minimum": 0,
+                        "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                      },
+                      "timeout": {
+                        "anyOf": [
+                          {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      },
+                      "halfOpenMax": {
+                        "minimum": 0,
+                        "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "type": "object",
+            "required": [
+              "settings"
+            ],
+            "properties": {
+              "settings": {
+                "type": "object",
+                "required": [
+                  "otel"
+                ],
+                "properties": {
+                  "otel": {
+                    "type": "object",
+                    "required": [
+                      "enabled"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "not": {
+                          "enum": [
+                            false,
+                            0,
+                            "",
+                            null
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "config": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "otel": {
+                    "properties": {
+                      "insecure": {
+                        "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                      },
+                      "sampleRate": {
+                        "pattern": "^([0-9]*\\.?[0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "type": "object",
+            "required": [
+              "settings"
+            ],
+            "properties": {
+              "settings": {
+                "type": "object",
+                "required": [
+                  "sso"
+                ],
+                "properties": {
+                  "sso": {
+                    "type": "object",
+                    "required": [
+                      "enabled"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "not": {
+                          "enum": [
+                            false,
+                            0,
+                            "",
+                            null
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "config": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "sso": {
+                    "properties": {
+                      "defaultRole": {
+                        "pattern": "^(member|team_admin|.*\\$\\{[^}]+\\}.*)?$"
+                      },
+                      "autoProvision": {
+                        "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                      },
+                      "groupSync": {
+                        "pattern": "^(true|false|True|False|TRUE|FALSE|yes|no|on|off|.*\\$\\{[^}]+\\}.*)?$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "type": "object",
+            "required": [
+              "settings"
+            ],
+            "properties": {
+              "settings": {
+                "type": "object",
+                "required": [
+                  "mcp"
+                ],
+                "properties": {
+                  "mcp": {
+                    "type": "object",
+                    "required": [
+                      "codeMode"
+                    ],
+                    "properties": {
+                      "codeMode": {
+                        "type": "object",
+                        "required": [
+                          "enabled"
+                        ],
+                        "properties": {
+                          "enabled": {
+                            "enum": [
+                              true,
+                              "true",
+                              "True",
+                              "TRUE",
+                              "yes",
+                              "on"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "config": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "mcp": {
+                    "properties": {
+                      "codeMode": {
+                        "properties": {
+                          "memoryLimitMb": {
+                            "minimum": 0,
+                            "maximum": 128,
+                            "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                          },
+                          "poolSize": {
+                            "minimum": 0,
+                            "maximum": 32,
+                            "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                          },
+                          "maxToolCalls": {
+                            "minimum": 0,
+                            "maximum": 1000,
+                            "pattern": "^([0-9]+|.*\\$\\{[^}]+\\}.*)?$"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "pii"
+        ],
+        "properties": {
+          "pii": {
+            "type": "object",
+            "required": [
+              "ner"
+            ],
+            "properties": {
+              "ner": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "sidecar",
+                      "remote"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pii": {
+            "properties": {
+              "ner": {
+                "properties": {
+                  "modelSha256": {
+                    "pattern": "^([0-9a-f]{64})?$"
+                  },
+                  "timeout": {
+                    "anyOf": [
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)|.*\\$\\{[^}]+\\}.*)?$"
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "pii"
+            ],
+            "properties": {
+              "pii": {
+                "type": "object",
+                "required": [
+                  "ner"
+                ],
+                "properties": {
+                  "ner": {
+                    "type": "object",
+                    "required": [
+                      "mode"
+                    ],
+                    "properties": {
+                      "mode": {
+                        "enum": [
+                          "sidecar",
+                          "remote"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "type": "object",
+              "required": [
+                "secrets"
+              ],
+              "properties": {
+                "secrets": {
+                  "type": "object",
+                  "required": [
+                    "existingSecret"
+                  ],
+                  "properties": {
+                    "existingSecret": {
+                      "not": {
+                        "enum": [
+                          false,
+                          0,
+                          "",
+                          null
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "secrets"
+            ],
+            "properties": {
+              "secrets": {
+                "type": "object",
+                "required": [
+                  "nerToken"
+                ],
+                "properties": {
+                  "nerToken": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "secrets": {
+            "properties": {
+              "nerToken": {
+                "minLength": 32
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "pii"
+        ],
+        "properties": {
+          "pii": {
+            "type": "object",
+            "required": [
+              "ner"
+            ],
+            "properties": {
+              "ner": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "sidecar"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pii": {
+            "properties": {
+              "ner": {
+                "properties": {
+                  "sidecar": {
+                    "properties": {
+                      "device": {
+                        "enum": [
+                          "cpu",
+                          "cuda",
+                          "",
+                          null
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
