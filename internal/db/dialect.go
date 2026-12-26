@@ -69,9 +69,10 @@ func (SQLiteDialect) ParseableTimestamp(col string) string {
 // needs no dialect-specific replacement; see the Dialect interface doc.
 func (SQLiteDialect) CanonicalNowDefault() string { return "" }
 
-// ColumnCount reads the table's column list through pragma_table_info.
+// ColumnCount reads the table's column list through pragma_table_info. SQLite
+// compares column names without case, so the lookup does too.
 func (SQLiteDialect) ColumnCount() string {
-	return "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?"
+	return "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ? COLLATE NOCASE"
 }
 
 // PostgresDialect implements Dialect for PostgreSQL.

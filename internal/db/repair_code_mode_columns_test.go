@@ -81,34 +81,64 @@ func columnShapes(t *testing.T, d *DB) string {
 	}
 	var out strings.Builder
 	for _, table := range []string{"mcp_servers", "mcp_tool_calls"} {
-		rows, err := d.SQL().QueryContext(context.Background(), query, table)
-		if err != nil {
-			t.Fatalf("columns of %s: %v", table, err)
-		}
-		for rows.Next() {
-			var name, typ, null, def string
-			if err := rows.Scan(&name, &typ, &null, &def); err != nil {
-				t.Fatalf("scan column: %v", err)
-			}
-			fmt.Fprintf(&out, "%s.%s %s %s %s\n", table, name, typ, null, def)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("columns of %s: %v", table, err)
-		}
-		_ = rows.Close()
+		writeColumnShapes(t, d, &out, query, table)
 	}
 	return out.String()
 }
 
+func writeColumnShapes(t *testing.T, d *DB, out *strings.Builder, query, table string) {
+	t.Helper()
+	rows, err := d.SQL().QueryContext(context.Background(), query, table)
+	if err != nil {
+		t.Fatalf("columns of %s: %v", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name, typ, null, def string
+		if err := rows.Scan(&name, &typ, &null, &def); err != nil {
+			t.Fatalf("scan column: %v", err)
+		}
+		fmt.Fprintf(out, "%s.%s %s %s %s\n", table, name, typ, null, def)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("columns of %s: %v", table, err)
+	}
+}
+
 func TestRepairCodeModeColumns_DatabaseFromV006(t *testing.T) {
 	t.Parallel()
+	server, call := codeModeColumns[0], codeModeColumns[1]
+	add := func(table, column, definition string) string {
+		return "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition
+	}
 	for _, tc := range []struct {
 		name string
-		// interrupted leaves the state of a run that stopped after the first column.
-		interrupted bool
+		// before changes the v0.0.6 schema and its rows ahead of the upgrade.
+		before       []string
+		wantEnabled  int
+		wantCodeMode int
 	}{
-		{name: "both missing"},
-		{name: "one already there", interrupted: true},
+		{name: "both missing", wantEnabled: 1},
+		{
+			name:   "only code_mode_enabled there",
+			before: []string{add(server.table, server.column, server.definition), "UPDATE mcp_servers SET code_mode_enabled = 0"},
+		},
+		{
+			name:         "only code_mode there",
+			before:       []string{add(call.table, call.column, call.definition), "UPDATE mcp_tool_calls SET code_mode = 1"},
+			wantEnabled:  1,
+			wantCodeMode: 1,
+		},
+		{
+			// SQLite takes this for the same column; PostgreSQL folds the
+			// unquoted name to lower case.
+			name: "added by hand in upper case",
+			before: []string{
+				add(server.table, "CODE_MODE_ENABLED", "INTEGER NOT NULL DEFAULT 1 CHECK (CODE_MODE_ENABLED IN (0, 1))"),
+				add(call.table, "CODE_MODE", call.definition),
+			},
+			wantEnabled: 1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -119,33 +149,27 @@ func TestRepairCodeModeColumns_DatabaseFromV006(t *testing.T) {
 				if hasColumn(t, d, "mcp_servers", "code_mode_enabled") || hasColumn(t, d, "mcp_tool_calls", "code_mode") {
 					t.Fatal("the v0.0.6 schema already has the columns")
 				}
-				if tc.interrupted {
-					c := codeModeColumns[0]
-					mustExec(t, d, "ALTER TABLE "+c.table+" ADD COLUMN "+c.column+" "+c.definition)
-					mustExec(t, d, "UPDATE mcp_servers SET code_mode_enabled = 0")
+				for _, statement := range tc.before {
+					mustExec(t, d, statement)
 				}
 
 				if err := RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
 					t.Fatalf("RunMigrations: %v", err)
 				}
 
-				wantEnabled := 1
-				if tc.interrupted {
-					wantEnabled = 0
-				}
 				var alias string
 				var enabled, codeMode int
 				if err := d.SQL().QueryRowContext(ctx, "SELECT alias, code_mode_enabled FROM mcp_servers WHERE id = 'srv-old'").Scan(&alias, &enabled); err != nil {
 					t.Fatalf("read server: %v", err)
 				}
-				if alias != "alias-old" || enabled != wantEnabled {
-					t.Errorf("server = %q, %d; want alias-old, %d", alias, enabled, wantEnabled)
+				if alias != "alias-old" || enabled != tc.wantEnabled {
+					t.Errorf("server = %q, %d; want alias-old, %d", alias, enabled, tc.wantEnabled)
 				}
 				if err := d.SQL().QueryRowContext(ctx, "SELECT code_mode FROM mcp_tool_calls WHERE id = 'call-old'").Scan(&codeMode); err != nil {
 					t.Fatalf("read tool call: %v", err)
 				}
-				if codeMode != 0 {
-					t.Errorf("code_mode = %d, want 0", codeMode)
+				if codeMode != tc.wantCodeMode {
+					t.Errorf("code_mode = %d, want %d", codeMode, tc.wantCodeMode)
 				}
 
 				insertOldMCPRows(t, d, "new")
@@ -179,10 +203,23 @@ func TestRepairCodeModeColumns_Rerun(t *testing.T) {
 		mustExec(t, d, "UPDATE mcp_tool_calls SET code_mode = 1")
 		shapes, rows := columnShapes(t, d), snapshotDB(t, d)
 
-		mustExec(t, d, "DELETE FROM schema_migrations WHERE filename = ?", "0039_repair_code_mode_columns.go")
+		const name = "0039_repair_code_mode_columns.go"
+		assertRecorded := func() {
+			t.Helper()
+			applied, err := isMigrationApplied(ctx, d.SQL(), d.Dialect(), name)
+			if err != nil {
+				t.Fatalf("isMigrationApplied: %v", err)
+			}
+			if !applied {
+				t.Fatalf("%s is not recorded", name)
+			}
+		}
+		assertRecorded()
+		mustExec(t, d, "DELETE FROM schema_migrations WHERE filename = ?", name)
 		if err := RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
 			t.Fatalf("RunMigrations: %v", err)
 		}
+		assertRecorded()
 
 		if got := columnShapes(t, d); got != shapes {
 			t.Errorf("schema changed:\n got %s\nwant %s", got, shapes)
