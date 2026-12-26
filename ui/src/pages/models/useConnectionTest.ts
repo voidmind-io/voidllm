@@ -1,11 +1,12 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import apiClient from '../../api/client'
+import type { ModelResponse } from '../../hooks/useModels'
 import {
   normalizeBedrockRegion,
   validateBedrockEndpoint,
   validateBedrockRegion,
 } from './bedrock'
-import type { ModelErrors, ModelFormValues } from './modelForm'
+import { valuesFromModel, type ModelErrors, type ModelFormValues } from './modelForm'
 
 export interface TestResult {
   success: boolean
@@ -31,15 +32,37 @@ export const TEST_FIELDS: ReadonlySet<keyof ModelFormValues> = new Set([
 ])
 
 /**
+ * The saved values a probe of a stored model depends on. A test result is
+ * outdated once this changes.
+ */
+export function savedProbeSignature(model: ModelResponse): string {
+  const values = valuesFromModel(model)
+  return JSON.stringify([model.has_api_key, ...[...TEST_FIELDS].map((field) => values[field])])
+}
+
+/**
  * Probes the upstream with the values in the form. For a saved model its id is
  * sent along: without a typed key the server then uses the stored one, which it
  * does for the saved provider, address and region only. The test saves nothing.
+ * A change of savedSignature drops the result and any probe still running.
  */
-export function useConnectionTest(savedModelId?: string) {
+export function useConnectionTest(savedModelId?: string, savedSignature = '') {
   const [result, setResult] = useState<TestResult | null>(null)
   const [testing, setTesting] = useState(false)
   const [errors, setErrors] = useState<ModelErrors>({})
   const seqRef = useRef(0)
+
+  // The result leaves in the same render as the new saved values arrive.
+  const [testedSignature, setTestedSignature] = useState(savedSignature)
+  if (testedSignature !== savedSignature) {
+    setTestedSignature(savedSignature)
+    setResult(null)
+    setTesting(false)
+  }
+  // A probe started for the old values must not answer for the new ones.
+  useLayoutEffect(() => {
+    seqRef.current += 1
+  }, [savedSignature])
 
   // Invalidates any in-flight probe so a late response cannot restore a stale result.
   function reset() {
@@ -70,7 +93,8 @@ export function useConnectionTest(savedModelId?: string) {
         base_url: v.baseUrl.trim(),
       }
       if (savedModelId) body.model_id = savedModelId
-      // An empty key would stand for "no key" instead of the stored one.
+      // The server reads an empty api_key like an absent one, so a saved model
+      // is sent a typed key only.
       if (!isIam && (!savedModelId || v.apiKey.trim())) body.api_key = v.apiKey.trim()
       if (v.name.trim()) body.model_name = v.name.trim()
       if (v.provider === 'azure') {

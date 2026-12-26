@@ -1,9 +1,10 @@
 /** "Test Connection" with the stored key of a saved model. */
-import { fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { baseUrlBox, loaded, model, saveButton, serve } from './testServer'
-import { openCreatePage, renderModels } from './testHarness'
+import { modelQueryKey } from '../../hooks/useModels'
+import { baseUrlBox, loaded, model, saveButton, serve, STORED_KEY_ELSEWHERE, type Server } from './testServer'
+import { flush, openCreatePage, renderModels } from './testHarness'
 
 beforeEach(() => vi.restoreAllMocks())
 
@@ -80,10 +81,10 @@ describe('testing a saved model', () => {
     expect(screen.getByText(HINT)).toBeInTheDocument()
   })
 
-  it('changes nothing in the form, and the stored key works again at the saved address', async () => {
+  it('is refused at a changed address and works with the stored key again at the saved one', async () => {
     const server = await open()
     setUrl(OTHER)
-    await runTest()
+    await runTest(new RegExp(STORED_KEY_ELSEWHERE))
     expect(baseUrlBox()).toHaveValue(OTHER)
     expect(keyBox()).toHaveValue('')
     expect(screen.getByText('Unsaved changes (1)')).toBeInTheDocument()
@@ -104,6 +105,112 @@ describe('testing a saved model', () => {
     const server = await open()
     server.fail = () => ({ status: 400, message: 'no such model' })
     await runTest(/no such model/)
+  })
+})
+
+describe('a test result and the saved values', () => {
+  async function openWithQuery() {
+    const server = serve({ models: [model()] })
+    const { queryClient } = renderModels('/models/m1')
+    await loaded()
+    const refetch = async (next: Parameters<typeof model>[0]) => {
+      server.models = [model(next)]
+      await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
+      // The query tells the page in a later tick.
+      await flush()
+    }
+    return { server, refetch }
+  }
+
+  /** Holds the answer of the test back until the returned function is called. */
+  function holdTest(server: Server) {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.hold = (_, url) => (url.includes('/test-connection') ? held : undefined)
+    return async () => {
+      release()
+      await flush()
+    }
+  }
+
+  async function save() {
+    await userEvent.click(saveButton()!)
+    await screen.findByText('Model updated')
+  }
+
+  const noResult = () => {
+    expect(screen.queryByText(/Connected/)).toBeNull()
+    expect(testButton()).not.toHaveAttribute('aria-busy')
+  }
+
+  const changes = {
+    'a new address': () => {
+      setUrl(OTHER)
+      fireEvent.change(keyBox(), { target: { value: 'sk-new' } })
+    },
+    'a replaced key': () => fireEvent.change(keyBox(), { target: { value: 'sk-new' } }),
+  }
+
+  it.each(Object.entries(changes))('drops a finished result when %s is saved', async (_, change) => {
+    await openWithQuery()
+    change()
+    await runTest()
+    await save()
+    noResult()
+  })
+
+  it.each(Object.entries(changes))('drops a running test when %s is saved', async (_, change) => {
+    const { server } = await openWithQuery()
+    change()
+    const answer = holdTest(server)
+    await userEvent.click(testButton())
+    await save()
+    await answer()
+    noResult()
+  })
+
+  it('drops a finished result when a refetch brings another address', async () => {
+    const { refetch } = await openWithQuery()
+    await runTest()
+    await refetch({ base_url: OTHER })
+    expect(baseUrlBox()).toHaveValue(OTHER)
+    noResult()
+  })
+
+  it('drops a running test when a refetch brings another address', async () => {
+    const { server, refetch } = await openWithQuery()
+    const answer = holdTest(server)
+    await userEvent.click(testButton())
+    await refetch({ base_url: OTHER })
+    await answer()
+    noResult()
+  })
+
+  it('keeps a finished result over a refetch that changes nothing tested', async () => {
+    const { refetch } = await openWithQuery()
+    await runTest()
+    await refetch({ updated_at: '2024-02-01T00:00:00Z', max_context_tokens: 1000 })
+    expect(screen.getByText(/Connected/)).toBeInTheDocument()
+  })
+
+  it('keeps a running test over a refetch that changes nothing tested', async () => {
+    const { server, refetch } = await openWithQuery()
+    const answer = holdTest(server)
+    await userEvent.click(testButton())
+    await refetch({ updated_at: '2024-02-01T00:00:00Z' })
+    expect(testButton()).toHaveAttribute('aria-busy', 'true')
+    await answer()
+    expect(screen.getByText(/Connected/)).toBeInTheDocument()
+  })
+
+  it('keeps the result when only a price is saved', async () => {
+    await openWithQuery()
+    await runTest()
+    fireEvent.change(screen.getByRole('spinbutton', { name: /^input price/i }), { target: { value: '2' } })
+    await save()
+    expect(screen.getByText(/Connected/)).toBeInTheDocument()
   })
 })
 

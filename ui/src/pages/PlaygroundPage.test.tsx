@@ -274,6 +274,22 @@ describe('PlaygroundPage — default tab and model selection', () => {
     expect(body).not.toHaveProperty('max_tokens')
   })
 
+  it('sends the limit with a streamed request too', async () => {
+    const capturedBodies = new Map<string, string>()
+    const chat = { matcher: (u: string) => u.includes('/api/v1/playground/chat/completions'), response: {} }
+    setupFetchMock([availableModelsEntry(CHAT_MODELS), chat], capturedBodies)
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    fireEvent.change(maxTokensBox(), { target: { value: '256' } })
+    await userEvent.type(screen.getByPlaceholderText('Type your message...'), 'Hi')
+    await userEvent.click(screen.getByRole('button', { name: /send message/i }))
+    const key = 'POST:/api/v1/playground/chat/completions'
+    await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
+    const body = JSON.parse(capturedBodies.get(key) ?? '{}')
+    expect(body).toMatchObject({ stream: true, max_completion_tokens: 256 })
+    expect(body).not.toHaveProperty('max_tokens')
+  })
+
   it('sends no token limit once the field is emptied again', async () => {
     const body = await sendAndCapture(async () => {
       fireEvent.change(maxTokensBox(), { target: { value: '256' } })
