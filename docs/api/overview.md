@@ -397,7 +397,7 @@ curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID \
 |---|---|
 | `currency` | Currency of all cost values, always `USD` |
 | `cost_enforced` | Whether the current license enforces cost budgets. When `false`, cost budgets are listed but not enforced |
-| `unpriced_models` | Models the caller may use that have no price configured. Their requests count as zero cost |
+| `unpriced_models` | Models the caller may use that have no price configured and none from the catalog. Their requests count as zero cost, except that a request served by a pattern entry without a price is refused with `400 model_unpriced` while a cost limit applies |
 | `catalog_priced_models` | Pattern entries (for example `claude-*`) the caller may use that have no price of their own but are priced per request from the official list price catalog where the concrete model is listed there (otherwise the request is rejected under cost limits, or counted as 0). Every deployment that serves the entry must be covered by the catalog. Always present, empty when no such entry exists |
 | `budgets` | One entry per budget (scope, metric and window), highest `percent` first |
 | `budgets[].scope` | `org`, `team`, `user` or `key` |

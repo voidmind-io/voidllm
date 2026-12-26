@@ -13,12 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/pkg/sanitize"
 	"gopkg.in/yaml.v3"
-
-	"github.com/voidmind-io/voidllm/internal/money"
 )
 
 // Config is the top-level configuration structure for VoidLLM.

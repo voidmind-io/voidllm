@@ -364,7 +364,7 @@ cost = fresh input tokens  x input_per_1m        / 1,000,000
 
 `cached_input_per_1m` and `cache_write_per_1m` fall back to `input_per_1m` when they are not set. The cost is stored with each usage event, so a price change applies to new requests only.
 
-All amounts are US dollars: model prices, cost reports and cost budgets. For a self-hosted model there is no list price, so the owner of the instance enters a price of their own in US dollars. The former `settings.currency` setting no longer exists. A config file that still has it starts as before; a value other than `USD` is logged as a warning and has no effect, so check prices and cost limits that were entered in another currency.
+All amounts are US dollars: model prices, cost reports and cost budgets. For a self-hosted model there is no list price, so the owner of the instance enters a price of their own in US dollars. The former `settings.currency` setting no longer exists. A config file that still has it starts as before; a value other than `USD` is logged as a warning and has no effect, so check prices and cost limits that were entered in another currency. Usage recorded in another currency is not converted and counts as dollars.
 
 Requests served by a [pattern entry](#pattern-entries) without a price of its own are priced from the list price catalog by the concrete model id; if the model is not in the catalog and a cost limit applies, the request is rejected with `400 model_unpriced`.
 

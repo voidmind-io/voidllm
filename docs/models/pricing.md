@@ -6,9 +6,9 @@ order: 4
 ---
 # Suggested List Prices
 
-Model prices are entered by hand. A model without a price counts as 0 toward cost budgets and cost reports, which silently weakens both. To make that easy to avoid, VoidLLM can suggest the official list price for many hosted models. The price data comes from [models.dev](https://models.dev), a community-maintained database published under the MIT license.
+Model prices are entered by hand. An exact model without a price counts as 0 toward cost budgets and cost reports, which silently weakens both. A [pattern entry](../configuration.md#pattern-entries) (for example `claude-*`) without a price of its own is instead billed from the price catalog by the concrete model id; if the catalog does not list that model and a cost limit applies, the request is refused with `400 model_unpriced`, and without a cost limit it counts as 0. To make that easy to avoid, VoidLLM can suggest the official list price for many hosted models. The price data comes from [models.dev](https://models.dev), a community-maintained database published under the MIT license.
 
-Suggestions never change anything on their own. An admin reviews a suggested price and applies it like a manual edit. Once applied it is an ordinary stored price, and later catalog updates do not change it. The proxy computes costs from stored model prices only.
+Suggestions never change anything on their own. An admin reviews a suggested price and applies it like a manual edit. Once applied it is an ordinary stored price, and later catalog updates do not change it. The proxy computes the cost of such a model from its stored price; only pattern entries without a price use the catalog at request time.
 
 ## What is suggested
 
