@@ -15,10 +15,11 @@ components keep their own licenses, see the NOTICE file.
 You may, free of charge:
 
 a) read and copy the Enterprise Files;
-b) run VoidLLM, also in production, as published by VoidMind and with the
-   features that it makes available without a license key. This includes the
-   parts of the Enterprise Files that run in every installation, and access to
-   data and settings that were created while a license key was valid;
+b) run VoidLLM, also in production, as published by VoidMind or with changes
+   to files that are not Enterprise Files, and with the features that VoidMind
+   makes available without a license key. This includes the parts of the
+   Enterprise Files that run in every installation, and access to data and
+   settings that were created while a license key was valid;
 c) modify the Enterprise Files and run them with all features for development
    and testing, but not in production;
 d) pass on unmodified copies of VoidLLM, in source or compiled form, together
@@ -30,16 +31,18 @@ Using the features that VoidLLM makes available only with a license key in
 production requires a valid VoidLLM Pro or Enterprise subscription, a trial, or
 another written agreement with VoidMind that covers these features. With it you
 may also run modified Enterprise Files in production, within the scope of your
-plan and for as long as it is valid.
+plan and for as long as it is valid. Features that VoidLLM itself keeps running
+for a while after a license key ends, for example until the next restart, are
+covered.
 
 4. What you may not do
 
-a) You may not remove, change, disable or work around the license key check in
-   the Enterprise Files, or use another way to make features available in
-   production that your license key does not cover.
-b) You may not offer the Enterprise Files, or features that they provide, to
-   third parties as a hosted or managed service, unless VoidMind has agreed in
-   writing.
+a) Except for development and testing under section 2 c), you may not remove,
+   change, disable or work around the license key check in the Enterprise Files,
+   or use another way to make features available in production that your license
+   key does not cover.
+b) You may not offer features that need a license key to third parties as a
+   hosted or managed service, unless VoidMind has agreed in writing.
 c) You may not sell, rent or sublicense the Enterprise Files, or pass on
    modified copies of them. Changes proposed to the VoidLLM project itself are
    allowed.

@@ -12,7 +12,7 @@ Flat pricing - no per-user fees, no per-request charges, no per-token metering. 
 |---|---|---|---|---|
 | **Price** | Free | €99/mo | €399/mo | from about €1,000/mo, billed annually |
 | **Annual** | - | €990/yr | €3,990/yr | - |
-| **Use case** | Personal / evaluation | Teams & production | Organization-wide | Custom requirements (contact us) |
+| **Use case** | Personal use and small teams, also in production | Teams & production | Organization-wide | Custom requirements (contact us) |
 
 Want to try Pro or Enterprise features first? See [30-day trial](#30-day-trial).
 

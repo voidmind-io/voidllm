@@ -410,7 +410,7 @@ VoidLLM is open core:
 - The core is licensed under the [Apache License 2.0](LICENSE).
 - The files that carry the line `SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise` are under the [VoidLLM Enterprise License](LICENSE-ENTERPRISE). They hold the license check and code of the paid features, and are listed in [scripts/commercial-files.txt](scripts/commercial-files.txt).
 
-You may run VoidLLM as published, also in production, without a license key and with the features it makes available without one. Using the features that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. The license texts are what counts.
+You may run VoidLLM, also in production, as published by VoidMind or with changes to files that are not under the Enterprise License, without a license key and with the features VoidMind makes available without one. Using the features that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. The license texts are what counts.
 
 Versions published under the Business Source License 1.1 stay under that license.
 

@@ -10,7 +10,7 @@ VoidLLM Enterprise features are gated by a license key - a signed JWT (Ed25519).
 
 ## Software License and License Key
 
-The license key described on this page is separate from the license of the source code. The source is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE), except for the files under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE). That license lets you run VoidLLM as published without a license key, with the features it makes available without one. Using the features that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. This also applies to keys issued before the source was under these two licenses; nothing changes in how they work.
+The license key described on this page is separate from the license of the source code. The source is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE), except for the files under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE). You may run VoidLLM, also in production, as published by VoidMind or with changes to files that are not under the Enterprise License, without a license key and with the features VoidMind makes available without one. Using the features that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. This also applies to keys issued before the source was under these two licenses; nothing changes in how they work.
 
 ## Obtain a License
 
