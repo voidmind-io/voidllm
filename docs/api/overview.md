@@ -212,6 +212,8 @@ Rotating a key carries its daily and monthly token and cost budget over to the n
 
 `POST /api/v1/models/test-connection` answers with HTTP 200 whenever the probe could be run, and `success` tells whether the upstream accepted it. When the provider returned a model list, `models` holds its valid ids (sorted, at most 500), `total` the number of distinct valid ids and `truncated` whether `models` was cut off, so you can pick the exact upstream id. `GET /api/v1/pricing/catalog/models` searches the built-in price catalog for the same purpose, see [Model pricing](../models/pricing.md).
 
+To test a saved model, send its `model_id` and leave `api_key` out (or empty): the stored key is then used, so it does not have to be entered again. This only happens when the provider and the address in the request, including its path (for Bedrock without `base_url` also the region), are the saved ones. Otherwise nothing is sent and `success` is false with a message asking for the key. A typed `api_key` always takes precedence. A test never changes the model or its stored key; only saving does. An unknown or deleted `model_id` answers 404. Redirects are not followed.
+
 #### Stored upstream API keys
 
 Upstream API keys are never returned. Every model and deployment object in these responses, including the deployments nested in a model, has a boolean `has_api_key` that says whether a key is stored. A model or deployment created with an `api_key` is stored together with it: if the request fails, nothing is created and it can be repeated.

@@ -70,7 +70,7 @@ The container `voidllm-ner` in `sidecar` and `remote` setups is a program of its
 - **Target:** the `base_url` of each model or deployment you configure (OpenAI, Anthropic, Azure, Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM, custom). Code: `internal/proxy/handler.go`.
 - **Trigger:** every proxied client request.
 - **Data sent:** the request as the client sent it (after the header allowlist and the optional model name rewrite), with the provider credential you stored. This includes the prompt, because that is the purpose of the proxy. Optional [PII pseudonymization](pii.md) can replace identifiers before the request leaves.
-- **Also:** when a system administrator uses "test connection" for a model (`POST /api/v1/models/test-connection`, `internal/api/admin/models.go`), VoidLLM sends one test request to the base URL entered, with a 10 second timeout. Administrators can likewise trigger test requests for MCP servers, SSO issuers and alert channels.
+- **Also:** when a system administrator uses "test connection" for a model (`POST /api/v1/models/test-connection`, `internal/api/admin/models.go`), VoidLLM sends one test request to the base URL entered, with a 10 second timeout. For a saved model, the request carries the stored API key only if the provider and address entered are the saved ones. Administrators can likewise trigger test requests for MCP servers, SSO issuers and alert channels.
 - **Safeguards:** redirects are not followed.
 - **How to disable:** remove the model.
 

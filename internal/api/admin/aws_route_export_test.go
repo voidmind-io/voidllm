@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sync"
 )
 
 // awsTestRegion is the only region AWSTestURL produces hosts for.
@@ -29,7 +30,28 @@ func AWSTestURL(serverURL string) string {
 // other request through unchanged.
 type awsTestRouter struct{}
 
+// awsTestRegional maps regional Bedrock Runtime host names to local servers.
+var awsTestRegional sync.Map
+
+// AWSTestRoute makes the test-connection client send requests for the regional
+// Bedrock Runtime host of region to the local test server at serverURL. Every
+// test needs a region of its own.
+func AWSTestRoute(region, serverURL string) {
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		return
+	}
+	awsTestRegional.Store("bedrock-runtime."+region+".amazonaws.com", u.Host)
+}
+
 func (awsTestRouter) RoundTrip(req *http.Request) (*http.Response, error) {
+	if host, ok := awsTestRegional.Load(req.URL.Hostname()); ok {
+		r := req.Clone(req.Context())
+		r.URL.Scheme = "http"
+		r.URL.Host, _ = host.(string)
+		r.Host = r.URL.Host
+		return http.DefaultTransport.RoundTrip(r)
+	}
 	if m := awsTestHostRe.FindStringSubmatch(req.URL.Hostname()); m != nil {
 		r := req.Clone(req.Context())
 		r.URL.Scheme = "http"

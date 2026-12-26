@@ -3139,6 +3139,12 @@ definitions:
           GCPProject is the Google Cloud project ID. Required to build a working
           probe URL when Provider is "vertex".
         type: string
+      model_id:
+        description: |-
+          ModelID names the saved model that is being tested. When api_key is
+          absent or empty, the stored key of that model is used, but only for the
+          provider and address it is stored with.
+        type: string
       model_name:
         description: |-
           ModelName is the model identifier the probe request references. It is
@@ -5736,13 +5742,17 @@ paths:
       consumes:
       - application/json
       description: 'Probes the provider''s /models endpoint to verify URL and API
-        key without persisting any data. azure_deployment, gcp_project and gcp_location
-        must not contain / \ ? # % .. or control characters, and must not be a single
-        dot (400). The HTTP status is 200 whenever the probe could be run; success
-        tells whether the upstream accepted it. When the provider returned a model
-        list, models holds its valid ids (sorted, at most 500), total the number of
-        distinct valid ids and truncated whether models was cut off. Requires system
-        admin.'
+        key without persisting any data. With model_id and without api_key (absent
+        or empty) the stored key of that model is used, only when provider and address
+        (for Bedrock without base_url also region) are the saved ones, compared as
+        on saving; otherwise no request is sent and success is false. A typed api_key
+        always wins. Testing changes nothing. Redirects are not followed. azure_deployment,
+        gcp_project and gcp_location must not contain / \ ? # % .. or control characters,
+        and must not be a single dot (400). The HTTP status is 200 whenever the probe
+        could be run; success tells whether the upstream accepted it. When the provider
+        returned a model list, models holds its valid ids (sorted, at most 500), total
+        the number of distinct valid ids and truncated whether models was cut off.
+        Requires system admin.'
       parameters:
       - description: Connection parameters
         in: body
@@ -5767,6 +5777,14 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "403":
           description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
       security:
