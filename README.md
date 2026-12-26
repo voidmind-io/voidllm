@@ -1,18 +1,24 @@
 # VoidLLM
 
 [![CI](https://github.com/voidmind-io/voidllm/actions/workflows/ci.yml/badge.svg)](https://github.com/voidmind-io/voidllm/actions/workflows/ci.yml)
-[![codecov](https://codecov.io/gh/voidmind-io/voidllm/graph/badge.svg?token=1OCK31RDMG)](https://codecov.io/gh/voidmind-io/voidllm)
-[![Go Report Card](https://goreportcard.com/badge/github.com/voidmind-io/voidllm)](https://goreportcard.com/report/github.com/voidmind-io/voidllm)
-[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/voidllm)](https://artifacthub.io/packages/search?repo=voidllm)
-[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/voidmind-io/voidllm/badge)](https://securityscorecards.dev/viewer/?uri=github.com/voidmind-io/voidllm)
-[![Snyk](https://snyk.io/test/github/voidmind-io/voidllm/badge.svg)](https://snyk.io/test/github/voidmind-io/voidllm)
 [![Release](https://img.shields.io/github/v/release/voidmind-io/voidllm)](https://github.com/voidmind-io/voidllm/releases/latest)
-[![Go](https://img.shields.io/github/go-mod/go-version/voidmind-io/voidllm)](go.mod)
 [![License: Apache 2.0 + Enterprise](https://img.shields.io/badge/License-Apache_2.0_%2B_Enterprise-blue.svg)](#license)
 
 **Give your teams access to LLMs without handing out provider keys and without storing a single prompt.**
 
 VoidLLM is a self-hosted LLM proxy and AI gateway between your applications and your providers: OpenAI, Anthropic, Azure, Google Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM or any custom endpoint. Keys, access rights, budgets and usage follow your organizations, teams and users. It is one Go binary, with under 2 ms proxy overhead without the PII filter.
+
+## Why VoidLLM?
+
+| Problem | How VoidLLM solves it |
+|---|---|
+| Teams share raw API keys in Slack | Virtual keys with org/team/user scoping and RBAC |
+| No visibility into who's spending what | Per-key, per-team, per-org usage tracking + cost estimation |
+| One runaway script burns the monthly budget | Rate limits + token and cost budgets enforced by the proxy at every level |
+| Switching providers means changing every app | Model aliases - clients call `default`, the proxy routes it anywhere |
+| Provider goes down, everything breaks | Multi-deployment load balancing with automatic failover |
+| Logged prompts become a liability | Zero-knowledge proxy architecture - content never touches disk |
+| Names and account numbers go to the provider | [PII filter](#pii-filter-beta) replaces them with pseudonyms (beta) |
 
 ![VoidLLM Dashboard](docs/screenshots/VoidLLM-Dashboard.jpg)
 
@@ -28,18 +34,6 @@ VoidLLM is a self-hosted LLM proxy and AI gateway between your applications and 
 > **Privacy-First by Design:** VoidLLM is a zero-knowledge LLM proxy - it never stores, logs, or persists any prompt or response content. Not as a setting you can toggle - by architecture. Only metadata is tracked: who made the request, which model, how many tokens, how long it took. Your data stays yours.
 
 ---
-
-## Why VoidLLM?
-
-| Problem | How VoidLLM solves it |
-|---|---|
-| Teams share raw API keys in Slack | Virtual keys with org/team/user scoping and RBAC |
-| No visibility into who's spending what | Per-key, per-team, per-org usage tracking + cost estimation |
-| One runaway script burns the monthly budget | Rate limits + token and cost budgets enforced by the proxy at every level |
-| Switching providers means changing every app | Model aliases - clients call `default`, the proxy routes it anywhere |
-| Provider goes down, everything breaks | Multi-deployment load balancing with automatic failover |
-| Logged prompts become a liability | Zero-knowledge proxy architecture - content never touches disk |
-| Names and account numbers go to the provider | [PII filter](#pii-filter-beta) replaces them with pseudonyms (beta) |
 
 ## How it works
 
@@ -354,6 +348,9 @@ See the [Security Hardening guide](docs/security/hardening.md) for the full list
 - [Security Questionnaire Answers](docs/enterprise/security-questionnaire.md) - pre-written answers for procurement reviews
 - [Privacy Architecture](docs/security/privacy.md) and [Hardening](docs/security/hardening.md)
 
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/voidmind-io/voidllm/badge)](https://securityscorecards.dev/viewer/?uri=github.com/voidmind-io/voidllm)
+[![Snyk](https://snyk.io/test/github/voidmind-io/voidllm/badge.svg)](https://snyk.io/test/github/voidmind-io/voidllm)
+
 ## CLI Tools
 
 ```bash
@@ -370,6 +367,11 @@ voidllm license verify < license.jwt
 - [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md) - report vulnerabilities privately to security@voidmind.io
 - [Code of Conduct](CODE_OF_CONDUCT.md)
+
+[![codecov](https://codecov.io/gh/voidmind-io/voidllm/graph/badge.svg?token=1OCK31RDMG)](https://codecov.io/gh/voidmind-io/voidllm)
+[![Go Report Card](https://goreportcard.com/badge/github.com/voidmind-io/voidllm)](https://goreportcard.com/report/github.com/voidmind-io/voidllm)
+[![Go](https://img.shields.io/github/go-mod/go-version/voidmind-io/voidllm)](go.mod)
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/voidllm)](https://artifacthub.io/packages/search?repo=voidllm)
 
 ## License
 

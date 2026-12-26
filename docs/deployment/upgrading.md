@@ -6,65 +6,104 @@ order: 6
 ---
 # Upgrading to 1.0
 
-This page is for every installation that runs a 0.0.x version, or a 1.0 alpha. What stays stable from 1.0 on is described in [Versioning and Stability](../versioning.md).
+For most installations the upgrade is: back up, keep the encryption key, pull the new version, start it. You can go from any 0.0.x version straight to 1.0, and database migrations run at start. What stays stable from 1.0 on is described in [Versioning and Stability](../versioning.md).
 
-## Before You Start
+## The Normal Case
 
-1. **Note your encryption key.** It is `settings.encryption_key` in the YAML, or else `VOIDLLM_ENCRYPTION_KEY`. With Docker, read it before you remove the old container:
-   ```bash
-   docker inspect voidllm --format '{{range .Config.Env}}{{println .}}{{end}}'
-   ```
-2. **Stop VoidLLM.**
-3. **Back up** the database and the key, see [Backup](database.md#backup). Do not use a plain `cp` of `voidllm.db` on a running instance. The backup steps end with starting VoidLLM again (`docker start`, or scaling to 1). For the upgrade, leave that last step out.
+**Before you run anything:**
 
-The new version needs the **same encryption key**. With another key, VoidLLM still starts, but:
+- Read [You have to do something if](#you-have-to-do-something-if). Some steps come before the upgrade.
+- Note your **encryption key**: `settings.encryption_key` in the YAML, or else `VOIDLLM_ENCRYPTION_KEY`. The new version needs the same one. With another key, existing API keys and sessions are refused with `401` and stored provider keys cannot be read.
+- **Back up** the database and the key as described in [Backup](database.md#backup), but leave out its last step (`docker start`, or scaling to 1). The upgrade removes for good what earlier versions [left behind after deletions](database.md#upgrading), and only the backup brings it back.
 
-- Existing API keys and sessions are refused with `401`.
-- Models added in the UI or the API log `failed to decrypt model api key` with `message authentication failed`.
-- Other stored secrets, such as MCP credentials, cannot be read.
+With Helm, follow [Helm and GitOps](#helm-and-gitops) instead of the commands below.
 
-If you see this, stop VoidLLM, set the old key and start again.
+**Docker Compose.** If your Compose file names a version, set it to the new one first. Stop VoidLLM, back up, then start the new version:
 
-## Upgrade
+```bash
+docker compose pull
+docker compose stop
+# back up now
+docker compose up -d
+```
 
-You can go from any 0.0.x version straight to 1.0. No version in between is needed. Database migrations run at start. Before you start the new version, check the sections on [old Docker volumes](#docker-volumes-from-0033-or-older) and [databases created by 0.0.6](#databases-created-by-006).
+**Docker.** The new container needs the same volume, config file and environment variables as the old one. Read them while the old container still exists:
 
-With Docker, pull the new image, remove the old container and start a new one with the same volume, config file and environment variables. If you started the old container without `-v ...:/data`, the data is in an anonymous volume that a new container does not use. Copy it into a named volume first.
+```bash
+docker inspect voidllm --format '{{range .Config.Env}}{{println .}}{{end}}{{range .Mounts}}{{.Name}} {{.Source}} -> {{println .Destination}}{{end}}'
+```
 
-With Helm, see [Helm and GitOps](#helm-and-gitops).
+If you started the old container without `-v ...:/data`, its data is in an anonymous volume that a new container does not use. Copy it into a named volume before you remove the old container. The `docker run` line is an example, add your own options to it:
+
+```bash
+docker pull ghcr.io/voidmind-io/voidllm:latest
+docker stop -t 60 voidllm
+# back up now
+docker rm voidllm
+docker run -d --name voidllm -p 8080:8080 \
+  -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY \
+  -v voidllm_data:/data \
+  ghcr.io/voidmind-io/voidllm:latest
+```
+
+**Binary.** Stop VoidLLM, back up, replace the binary, start it.
+
+## You Have to Do Something If
+
+| If | Then |
+|---|---|
+| your Docker volume was first written by 0.0.33 or older | [change its owner](#docker-volumes-from-0033-or-older), or VoidLLM does not start |
+| your database was first created by 0.0.6 | [add two columns](#databases-created-by-006), or VoidLLM does not start |
+| you use Helm | [check the encryption key and your values](#helm-and-gitops) |
+| you use `voidllm.yaml`, or scripts that change models | [check your models](#models) |
+| anyone is or was team admin, or you use SSO or invites | [check users and roles](#users-teams-and-roles) |
+| scripts use team keys, or read MCP server URLs | [check your MCP scripts](#mcp-servers) |
+| you have token or cost budgets for Anthropic models, or keys of a deleted team | [check limits and keys](#budgets-keys-and-addresses) |
+| an address of a model or MCP server holds a credential | [change it](#budgets-keys-and-addresses) |
+| the PII filter is on | [check your clients](#pii-filter) |
+| you ran a 1.0 alpha | [check your PII policies](#10-alpha-testers) |
+| you come from 0.0.37 or older | [check what changed on the way](#versions-you-skip) |
 
 ## Docker Volumes From 0.0.33 or Older
 
-The image user changed from UID 100, GID 101 to UID 101, GID 102. A volume first written by 0.0.33 or older still belongs to the old user, and VoidLLM does not start:
+**If** the volume was first written by 0.0.33 or older, it still belongs to UID 100, GID 101. The image now runs as UID 101, GID 102: an Alpine package update added a system user that took the old number, and since 0.0.36 the numbers are fixed, so this will not happen again. Without the change VoidLLM stops with:
 
 ```
 startup failed ... apply sqlite pragma "PRAGMA journal_mode = WAL;": attempt to write a readonly database (1544)
 ```
 
-With VoidLLM stopped, change the owner:
+The Helm chart is not affected. Stop VoidLLM and change the owner before you start the new version.
+
+For a named volume, use its name in place of `voidllm_data` (`docker volume ls`; Compose adds the project name in front):
 
 ```bash
 docker run --rm -v voidllm_data:/data alpine chown -R 101:102 /data
 ```
 
-Use the name of your volume (`docker volume ls`; Compose adds the project name in front). For a bind mount, run `sudo chown -R 101:102 <directory>`. The Helm chart is not affected.
+For a bind mount:
+
+```bash
+sudo chown -R 101:102 <directory>
+```
 
 ## Databases Created by 0.0.6
 
-This applies if the database was first created by 0.0.6, even if you upgraded it to 0.0.7 later. VoidLLM does not start and logs:
+**If** the database was first created by 0.0.6, even if you upgraded it to 0.0.7 later, VoidLLM does not start and logs:
 
 ```
 startup failed ... get mcp server by alias "voidllm": ... no such column: code_mode_enabled
 ```
 
-Stop VoidLLM, back up, and run these two statements once:
+Stop VoidLLM and [back up](database.md#backup) first. Then run these two statements once, and start the new version after that:
 
 ```sql
 ALTER TABLE mcp_servers ADD COLUMN code_mode_enabled INTEGER NOT NULL DEFAULT 1 CHECK (code_mode_enabled IN (0,1));
 ALTER TABLE mcp_tool_calls ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0;
 ```
 
-The image has no `sqlite3`. With Docker, use a helper container (it downloads `sqlite` from the Alpine package mirror):
+- **PostgreSQL:** if the log names a missing `code_mode_enabled` column, run them with `psql`.
+- **Kubernetes with SQLite:** copy the database files out as in [Backup](database.md#kubernetes), run the statements with `sqlite3` on your computer and copy the files back as in [Restore](database.md#restore).
+- **Docker with SQLite:** the image has no `sqlite3`, so use a helper container (it downloads `sqlite` from the Alpine package mirror). If you removed the old container already, replace `--volumes-from voidllm` with `-v voidllm_data:/data`.
 
 ```bash
 docker run --rm --volumes-from voidllm alpine sh -c 'apk add --no-cache sqlite && sqlite3 /data/voidllm.db \
@@ -72,122 +111,66 @@ docker run --rm --volumes-from voidllm alpine sh -c 'apk add --no-cache sqlite &
   "ALTER TABLE mcp_tool_calls ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0;"'
 ```
 
-If you removed the old container already, use `-v voidllm_data:/data` instead of `--volumes-from voidllm`. On Kubernetes, copy the database files out as in [Backup](database.md#kubernetes), run the statements with `sqlite3` on your computer and copy the files back as in [Restore](database.md#restore). With PostgreSQL, if the log names a missing `code_mode_enabled` column, run the same statements with `psql`.
+## Models
 
-Then start the new version.
+- **If a script changes `base_url` or `provider`** of a model or deployment with a stored key: send `api_key` with the change, or `"api_key": ""` to remove the stored key. Without it the script gets `400 api_key_required`. A change of the path counts too. See [Stored upstream API keys](../api/overview.md#stored-upstream-api-keys).
+- **If `voidllm.yaml` has models without `api_key`:** before the upgrade, compare them with what the UI shows. Where provider or address differ, also only in the path, set `api_key` in the file. Otherwise the stored key is removed at start. See [API keys of YAML models](../configuration.md#api-keys-of-yaml-models).
+- **If `voidllm.yaml` has `fallback` lines, `settings.fallback_max_depth` is above `0` and you have an Enterprise or trial license:** remove the lines you do not want before the upgrade. They were not used before, and requests can now go to another provider and price.
+- **If you deactivated a model from `voidllm.yaml`** and expect it back after a restart: activate it. It now stays off, and requests for it get `404 model_not_found`.
+- **If `settings.health_check.health.enabled` is `true`** and a server or gateway drops requests without a key instead of answering them: switch the `health` probe off and use the `models` or `functional` probe. The `health` probe now sends no key, so such a server is shown as unhealthy.
 
-## What Behaves Differently
+## Users, Teams and Roles
 
-Check the parts that apply to you:
+- **If someone has the organization role `team_admin`:** the role is gone. The person becomes `member` of the organization and `team_admin` in every team they already belong to, and loses the admin rights if they are in no team. Before the upgrade, add them to their teams, or give them the role afterwards.
+- **If any team membership has `team_admin`:** review the team admins of every team before the upgrade. Entries of people who were `member` of the organization had no effect before and count now. See [RBAC](../security/rbac.md#upgrading).
+- **If `settings.sso.default_role` is `team_admin`:** change it to `member`. New users become `member` either way.
+- **If invites are open whose creator has left or lost the right to invite:** send them again. The old link answers like an expired one, although the list shows it as `pending`.
+- **If you remove users, memberships, teams or organizations:** first move what others still need. Removing them now also deletes the MCP servers that belong to them, and removing an organization membership revokes the person's keys bound to its teams.
 
-- [Everyone](#everyone)
-- [Models and voidllm.yaml](#models-and-voidllmyaml)
-- [Users, teams and roles](#users-teams-and-roles)
-- [MCP servers](#mcp-servers)
-- [Scripts and integrations on the admin API](#scripts-and-integrations-on-the-admin-api)
-- [Paid license](#paid-license)
-- [PII filter](#pii-filter)
-- [1.0 alpha testers](#10-alpha-testers)
-- [Versions you skip](#changes-from-versions-you-may-skip)
+## MCP Servers
 
-### Everyone
+- **If a script uses a team key or a team service account** to delete, activate or deactivate MCP servers, change their address, alias or sign-in, run OAuth discovery or unblock tools: give it the user key of a team admin or an org-level service account. Otherwise it gets `403`. See [Team keys and team service accounts](../mcp/servers.md#team-keys-and-team-service-accounts).
+- **If a script reads `url`, `oauth_token_url`, `oauth_issuer` or `oauth_resource`** with a key that may not change the server: it now receives only scheme, host and port. Use a key that may change the server.
 
-- **The license of the software changes.** Up to 0.0.39 VoidLLM was published under the Business Source License 1.1. From 1.0 the core is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE) and the license check and code of the paid features are under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE). Versions already published keep their license, and license keys keep working. If you build from source, fork or redistribute VoidLLM, read both texts.
-- **Deletion cleanup.** The upgrade removes for good what earlier versions left behind: among others, MCP servers of deleted organizations, teams and users with their stored credentials, and SSO settings and alert channels of deleted organizations. Back up first. See [the full list](database.md#upgrading).
-- **Keys of a deleted team** are refused with `401`. Create new keys in an existing team.
-- **Anthropic streams are counted completely.** Input and cache tokens of Anthropic streams are counted completely, so costs of such requests can be higher than before. They count against token and cost budgets.
-  - *Do:* check budgets that are set tight.
-- **Credentials in addresses.** If you have put credentials directly into the address of a model or MCP server, for example `user:password@` or a key in the query of the URL, change them once after the upgrade, and use the fields made for keys instead.
+## Budgets, Keys and Addresses
 
-### Models and voidllm.yaml
+- **If you have tight token or cost budgets for Anthropic models:** check them. Input and cache tokens of Anthropic streams are counted completely, so costs of such requests can be higher than before.
+- **If clients still use keys of a deleted team:** create new keys in an existing team. The old ones are refused with `401`.
+- **If you have put credentials directly into the address of a model or MCP server,** for example `user:password@` or a key in the query of the URL: change them once after the upgrade, and use the fields made for keys instead.
 
-- **A stored upstream API key belongs to the whole address**, path included, and to the provider.
-  - *You notice it:* a script that changes `base_url` or `provider` of a model or deployment with a stored key gets `400 api_key_required`, and nothing is changed.
-  - *Do:* send `api_key` with the change, or `"api_key": ""` to remove the stored key. See [Stored upstream API keys](../api/overview.md#stored-upstream-api-keys).
-- **The same rule applies to `voidllm.yaml`.**
-  - *You notice it:* at start, an entry without `api_key` whose provider or address differs from the stored one loses the stored key, and the log says `removed the stored upstream API key because voidllm.yaml points to another provider or address`. This also happens when the address was changed in the UI and the file puts its own back.
-  - *Do:* before the upgrade, compare your entries without `api_key` with what the UI shows. Where provider or address differ, also only in the path, set `api_key` in the file. See [API keys of YAML models](../configuration.md#api-keys-of-yaml-models).
-- **Deactivated models stay off.** A model from `voidllm.yaml` that was deactivated in the UI or through the API is no longer served again after a restart.
-  - *You notice it:* requests for it get `404 model_not_found`.
-  - *Do:* activate it if you want it served.
-- **Health probes send no API key.** This concerns you only with `settings.health_check.health.enabled: true`.
-  - *You notice it:* a server or gateway that drops requests without a key, instead of answering them, is shown as unhealthy. Any HTTP answer, also `401` or `403`, counts as reachable.
-  - *Do:* switch the `health` probe off (one setting for the whole instance) and use the `models` or `functional` probe.
+## PII Filter
 
-### Users, teams and roles
+**If** `settings.pii.enabled` is `true`, more values are replaced and more requests are refused, see [What changes when you upgrade](../security/pii.md#what-changes-when-you-upgrade).
 
-- **The organization role `team_admin` is gone.** These users become `member` of the organization and `team_admin` in every team they already belong to. A user in no team loses the admin rights.
-  - *Do:* before the upgrade, add these users to their teams, or give them the role afterwards.
-- **Existing `team_admin` entries on team memberships count now**, also ones that had no effect because the person was a `member` of the organization.
-  - *Do:* review the team admins of every team before the upgrade. See [RBAC](../security/rbac.md#upgrading).
-- **`settings.sso.default_role: team_admin`** logs a warning and new users become `member`. Change it to `member`.
-- **Invites of people who left stop working.** An invite is only good while the person who created it still exists and could still create it.
-  - *You notice it:* the link answers like an expired one, although the invite list shows it as `pending`.
-  - *Do:* send the invite again.
-- **The last system admin is protected.** Demoting or deleting the last system admin who can sign in, or removing the only organization membership of a system admin, is refused with `409`.
-- **Setting a password ends sessions.** When an admin sets a user's password, all sessions of that user end. API keys keep working.
-- **Removing someone or something removes what belongs to it.** Removing an organization membership also removes the person's team memberships and revokes their keys bound to those teams. Deleting an organization, team or user, or removing a membership, also deletes the MCP servers that belong to it.
+- **If clients send token ids or prompt embeddings,** as LangChain's `OpenAIEmbeddings` does by default: set `check_embedding_ctx_length=False`. Otherwise they get `400 token_input_not_anonymizable`.
+- **If clients send images to rerank or score,** or personal data in the names of unknown request fields: remove them, or the requests are refused.
+- **If an alert or log filter matches `pii anonymization enabled`:** change it to `pii filter enabled`.
 
-### MCP servers
+## 1.0 Alpha Testers
 
-- **Team keys and team service accounts have limited rights.** They can no longer delete, activate or deactivate the MCP servers of their team, change their address, alias or sign-in, run OAuth discovery or unblock tools.
-  - *You notice it:* a script that uses such a key gets `403`.
-  - *Do:* use the user key of a team admin or an org-level service account. See [Team keys and team service accounts](../mcp/servers.md#team-keys-and-team-service-accounts).
-- **Server URLs are shortened for callers who may not change them.** They receive only scheme, host and port of `url`, `oauth_token_url`, `oauth_issuer` and `oauth_resource`. Logs carry only those too.
+**If** you ran a 1.0 alpha and stored PII policies of organizations or teams: remove those you do not want applied. They apply now, also without a license. See [Without the license](../security/pii.md#without-the-license).
 
-### Scripts and integrations on the admin API
+## Versions You Skip
 
-The changes above for [models](#models-and-voidllmyaml), [users](#users-teams-and-roles) and [MCP servers](#mcp-servers) apply. In addition:
-
-- **Audit log entries** carry the `org_id` of the organization that was changed, not of the person who made the change. Older entries are not rewritten. If you export or filter the audit log, see [Which organization an entry belongs to](../enterprise/audit.md#which-organization-an-entry-belongs-to).
-- **`GET /api/v1/license`** reports `plan: "pro"` for Pro keys, which were reported as `enterprise` before. It no longer lists `custom_roles`, which was never a feature. Keys that carry it stay valid.
-
-### Paid license
-
-This concerns installations with a Pro, Enterprise or trial license.
-
-- **Fallbacks from `voidllm.yaml` start to work** (license with fallback chains). Earlier versions did not use a `fallback` set in the file.
-  - *You notice it:* with `settings.fallback_max_depth` above `0`, requests of a model that is unavailable now go to its fallback model, possibly at another provider and price.
-  - *Do:* before the upgrade, check every `fallback` line in the file and remove those you do not want. A stored fallback is changed in the UI or the API, see [Load Balancing](../models/load-balancing.md).
-- **A paid key in the configuration replaces a stored trial**, if it was issued after the trial. Otherwise a key stored in the database still wins over the configured one, and a warning at startup says so when a stored paid key hides a different one.
-- **Several instances:** while old and new instances run side by side, an old one can write an older license key back. Upgrade all of them, then check System -> License.
-
-### PII filter
-
-This concerns installations with `settings.pii.enabled: true`. More is replaced and more requests are refused than before. Read [What changes when you upgrade](../security/pii.md#what-changes-when-you-upgrade) first. In short:
-
-- Token ids and prompt embeddings are refused with `400 token_input_not_anonymizable`. LangChain's `OpenAIEmbeddings` needs `check_embedding_ctx_length=False`.
-- Rerank and score requests with images, and requests with PII in the name of an unknown field, are refused.
-- The log line `pii anonymization enabled` is now `pii filter enabled`. Adjust alerts that match the old text.
-
-### 1.0 alpha testers
-
-- **Stored PII policies of organizations and teams apply**, also without a license. See [Without the license](../security/pii.md#without-the-license).
-- **A central detection service (`mode: remote`) no longer takes the instance out of the load balancer.** `/readyz` answers `200` while the service is down, and only requests that need detection are refused with `503`.
-  - *Do:* monitor `pii_detector` in `/readyz` or the metric `voidllm_pii_ner_up`.
-
-### Changes from versions you may skip
-
-- MCP access to global servers is closed by default, grant it per organization ([0.0.8](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#008--2026-03-30)).
-- Browser clients of the MCP endpoints need their origin in `settings.mcp.allowed_origins` ([0.0.30](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0030---2026-09-30)).
-- Behind a reverse proxy, set `server.trusted_proxies` so logins are throttled per client ([0.0.37](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0037---2026-12-09)).
-- Redis needs an Enterprise or trial license, without one limits and budgets apply per instance ([0.0.38](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0038---2026-12-13)).
-- Users who sign in through SSO can no longer sign in with a local password ([0.0.38](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0038---2026-12-13)).
-- If you use the PII filter: more kinds of values are replaced, for example by the new name rules, which are on by default ([0.0.39](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0039---2026-12-20)).
+- **If you come from 0.0.7 or older** and use global MCP servers: grant access per organization. It is [closed by default](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#008--2026-03-30).
+- **If you come from 0.0.29 or older** and browser clients use the MCP endpoints: add their origins to [`settings.mcp.allowed_origins`](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0030---2026-09-30).
+- **If you come from 0.0.36 or older** and run behind a reverse proxy: set [`server.trusted_proxies`](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0037---2026-12-09), so logins are throttled per client.
+- **If you come from 0.0.37 or older** and use Redis without an Enterprise or trial license: run one instance. Without the license [limits and budgets apply per instance](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0038---2026-12-13).
+- **If you come from 0.0.37 or older** and SSO users or their scripts sign in with a local password: use SSO. The [password no longer works](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0038---2026-12-13) for them.
 
 ## Helm and GitOps
 
-**Set your own encryption key** before you upgrade. If the chart generated the key and you render with `helm template` (many GitOps tools do), every render creates a new one.
+In the commands here, `voidllm` is the release name. For another release, find its Secret and Deployment with `kubectl get secret,deploy -l app.kubernetes.io/instance=<release>`.
 
-In the commands here, `voidllm` is the release name. For another release, find its Secret and Deployment with `kubectl get secret,deploy -l app.kubernetes.io/instance=<release>`. Read the key in use:
+**1. Set your own encryption key.** If the chart generated the key and you render with `helm template` (many GitOps tools do), every render creates a new one. If a render has already replaced it, take the old key from your backup. Otherwise read the key in use:
 
 ```bash
 kubectl get secret voidllm -o jsonpath='{.data.VOIDLLM_ENCRYPTION_KEY}' | base64 -d
 ```
 
-Set exactly this value as `secrets.encryptionKey`, or put it into your own Secret and set `secrets.existingSecret`, see the [chart README](https://github.com/voidmind-io/voidllm/blob/main/chart/voidllm/README.md). If a render has already replaced it, take the old key from your backup.
+Set exactly this value as `secrets.encryptionKey`, or put it into your own Secret and set `secrets.existingSecret`, see the [chart README](https://github.com/voidmind-io/voidllm/blob/main/chart/voidllm/README.md).
 
-**Check your values file** before the upgrade:
+**2. Check your values file.** With more than one replica and no Redis, the chart only renders with `allowPerInstanceLimits: true`.
 
 ```bash
 helm repo update
@@ -196,16 +179,19 @@ helm template voidllm voidllm/voidllm -f my-values.yaml > /dev/null
 
 The chart has a schema for its values from 1.0, so this reports obvious mistakes, such as a word where a number is needed, and unknown keys under `pii` and `networkPolicy.egress.ner`. Unknown keys elsewhere are accepted, so a clean run does not prove that every value is right. Correct what it reports.
 
-Then stop, back up and upgrade:
+**3. Stop, back up and upgrade.** The backup leaves the Deployment scaled to zero.
 
 ```bash
 helm upgrade voidllm voidllm/voidllm -f my-values.yaml
 ```
 
-Check that the pod is running. You scaled to zero for the backup, so if no pod starts, scale the Deployment back to 1. The chart does not render with more than one replica without Redis, unless you set `allowPerInstanceLimits: true`.
+**4. Check that the pod is running.** If no pod starts, scale the Deployment back to 1.
 
 ## Going Back
 
-To return to the old version, stop VoidLLM and [restore the backup](database.md#restore). Leave out the last step there (`docker start`, or scaling to 1), because it would start the new version again. Then start the old version with the same encryption key. Starting an older version on migrated data is not supported.
+Starting an older version on migrated data is not supported. To return to the old version:
 
-For an image of 0.0.33 or older, the whole volume must belong to `100:101` again: `chown -R 100:101 /data`.
+1. Stop VoidLLM.
+2. [Restore the backup](database.md#restore), but leave out the last step there (`docker start`, or scaling to 1), because it would start the new version again.
+3. If the old image is 0.0.33 or older, give the volume back to its user: `chown -R 100:101 /data`.
+4. Start the old version with the same encryption key.
