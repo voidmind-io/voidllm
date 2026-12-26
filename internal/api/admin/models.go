@@ -1776,15 +1776,15 @@ func modelIDsFromList(ids []string) (capped []string, total int) {
 	return out, total
 }
 
-// lacksStoredProbeFields reports whether req leaves out a field that its probe
-// needs and that a saved model can supply.
-func lacksStoredProbeFields(req testConnectionRequest) bool {
+// needsSavedModel reports whether the probe of req depends on its saved model
+// even with a typed key: for a field the request leaves out, or to tell a
+// pattern entry from an exact name that ends with "*".
+func needsSavedModel(req testConnectionRequest) bool {
 	switch req.Provider {
 	case "vertex":
-		return req.GCPProject == "" || req.GCPLocation == "" ||
-			(req.ProbeModel == "" && modelpattern.IsPattern(req.ModelName))
+		return req.GCPProject == "" || req.GCPLocation == "" || modelpattern.IsPattern(req.ModelName)
 	case "gemini":
-		return req.ProbeModel == "" && modelpattern.IsPattern(req.ModelName)
+		return modelpattern.IsPattern(req.ModelName)
 	}
 	return false
 }
@@ -1971,13 +1971,13 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
 	}
-	if msg := validateUpstreamPathFields(&req.AzureDeployment, &req.GCPProject, &req.GCPLocation); msg != "" {
-		return apierror.BadRequest(c, msg)
-	}
 	// keyModel is the saved model whose stored key stands in for the api_key the
 	// request lacks. It stays nil when there is no key to use.
 	var keyModel *db.Model
-	if req.ModelID != "" && (req.APIKey == "" || lacksStoredProbeFields(req)) {
+	// literalName is true when model_name is the name of a saved exact entry:
+	// it is probed as it is, also when it ends with "*".
+	literalName := false
+	if req.ModelID != "" && (req.APIKey == "" || needsSavedModel(req)) {
 		m, err := h.DB.GetModel(ctx, req.ModelID)
 		switch {
 		case errors.Is(err, db.ErrNotFound):
@@ -1991,12 +1991,18 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 			return apierror.InternalError(c, "failed to get model")
 		default:
 			fillStoredProbeFields(&req, m)
+			literalName = !m.MatchPrefix && req.ModelName == m.Name
 			requestIAM := req.Provider == provider.Bedrock && req.BedrockAuth == provider.BedrockAuthIAM
 			storedIAM := m.Provider == provider.Bedrock && m.BedrockAuth == provider.BedrockAuthIAM
 			if req.APIKey == "" && m.APIKeyEncrypted != nil && !requestIAM && !storedIAM {
 				keyModel = m
 			}
 		}
+	}
+	// Checked after the saved model has filled its fields in, so that values
+	// from the config file are checked as well.
+	if msg := validateUpstreamPathFields(&req.AzureDeployment, &req.GCPProject, &req.GCPLocation); msg != "" {
+		return apierror.BadRequest(c, msg)
 	}
 	if req.BaseURL == "" && req.Provider == provider.Bedrock {
 		// Surface missing or invalid region/model ID with a specific message
@@ -2063,7 +2069,7 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	// A chat probe names its model in the URL, so for a pattern entry it calls
 	// the probe model. Probes with the models list name no model.
 	probeModelName := req.ModelName
-	if (req.Provider == "gemini" || req.Provider == "vertex") && modelpattern.IsPattern(req.ModelName) {
+	if (req.Provider == "gemini" || req.Provider == "vertex") && !literalName && modelpattern.IsPattern(req.ModelName) {
 		if !modelpattern.Match(req.ModelName, req.ProbeModel) {
 			return c.JSON(testConnectionResponse{
 				Success: false,

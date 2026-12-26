@@ -1,6 +1,7 @@
 package admin_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -134,5 +135,69 @@ func TestTestConnection_SavedModelFields(t *testing.T) {
 				t.Errorf("paths = %v, want %q", paths, tc.wantPath)
 			}
 		})
+	}
+}
+
+// Fields of the saved model are checked like fields of the request: a value
+// from the config file, which the API did not check, sends no probe.
+func TestTestConnection_SavedPathFieldsAreChecked(t *testing.T) {
+	t.Parallel()
+	recorder := &pathRecorder{}
+	upstream := newRecordingServer(t, recorder.handle)
+	env := newStoredKeyEnv(t)
+	id := env.createModel(t, map[string]any{
+		"provider": "vertex", "base_url": upstream.URL + "/v1", "api_key": storedUpstreamKey,
+		"gcp_project": "proj", "gcp_location": "europe-west1",
+	})
+	if _, err := env.db.SQL().ExecContext(context.Background(),
+		"UPDATE models SET gcp_project = 'a/../b' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	status, raw := env.post(t, modelTestConnectionURL(), env.admin, map[string]any{
+		"provider": "vertex", "base_url": upstream.URL + "/v1", "model_name": "gemini-pro", "model_id": id,
+	})
+	if status != http.StatusBadRequest || !strings.Contains(raw, "gcp_project") {
+		t.Errorf("status = %d, body %s, want 400 about gcp_project", status, raw)
+	}
+	if paths := recorder.seen(); len(paths) != 0 {
+		t.Errorf("probes sent: %v", paths)
+	}
+}
+
+// A saved exact entry whose name ends with "*" is probed under that name, as
+// every exact entry is. A pattern written in the form still needs a probe model.
+func TestTestConnection_SavedLiteralWildcardName(t *testing.T) {
+	t.Parallel()
+	recorder := &pathRecorder{}
+	upstream := newRecordingServer(t, recorder.handle)
+	env := newStoredKeyEnv(t)
+	id := env.createModel(t, map[string]any{"provider": "gemini", "base_url": upstream.URL + "/v1", "api_key": storedUpstreamKey})
+	if _, err := env.db.SQL().ExecContext(context.Background(), "UPDATE models SET name = 'gem-*' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []map[string]any{
+		{},
+		{"api_key": "typed"},
+		{"api_key": "typed", "probe_model": "gem-x"},
+	} {
+		request := map[string]any{"provider": "gemini", "base_url": upstream.URL + "/v1", "model_name": "gem-*", "model_id": id}
+		for k, v := range extra {
+			request[k] = v
+		}
+		status, raw := env.post(t, modelTestConnectionURL(), env.admin, request)
+		if status != http.StatusOK || !strings.Contains(raw, "connected successfully") {
+			t.Errorf("%v: status = %d, body %s", extra, status, raw)
+		}
+	}
+	const literal = "/v1/v1beta/models/gem-*:generateContent"
+	if paths := recorder.seen(); len(paths) != 3 || paths[0] != literal || paths[1] != literal || paths[2] != literal {
+		t.Errorf("paths = %v, want the literal name three times", paths)
+	}
+
+	_, raw := env.post(t, modelTestConnectionURL(), env.admin, map[string]any{
+		"provider": "gemini", "base_url": upstream.URL + "/v1", "model_name": "other-*", "model_id": id,
+	})
+	if !strings.Contains(raw, "set a probe_model") || len(recorder.seen()) != 3 {
+		t.Errorf("new pattern name: body %s, probes %v", raw, recorder.seen())
 	}
 }
