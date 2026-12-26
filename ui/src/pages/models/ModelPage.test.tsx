@@ -119,11 +119,10 @@ describe('saving', () => {
     expect(server.writes).toHaveLength(0)
   })
 
-  it('tests the connection with a typed key only', async () => {
+  it('tests the connection with a typed key', async () => {
     const server = serve({ models: [model()] })
     renderModels('/models/m1')
     await loaded()
-    expect(screen.getByText(/stored api key is not used by this test/i)).toBeInTheDocument()
     await userEvent.type(screen.getByLabelText(/^api key/i), 'sk-typed')
     await userEvent.click(screen.getByRole('button', { name: /test connection/i }))
     expect(await screen.findByText(/Connected/)).toBeInTheDocument()
@@ -132,6 +131,7 @@ describe('saving', () => {
       base_url: 'https://api.openai.com/v1',
       api_key: 'sk-typed',
       model_name: 'gpt-4o',
+      model_id: 'm1',
     })
   })
 })

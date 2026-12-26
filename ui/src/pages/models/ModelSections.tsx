@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { ModelIdSearch } from '../../components/features/ModelIdSearch'
 import { PriceListHint } from '../../components/features/PriceListHint'
 import { Button } from '../../components/ui/Button'
@@ -69,6 +69,10 @@ export function ModelSections({
   const isAzure = values.provider === 'azure'
   const isBedrock = values.provider === 'bedrock'
   const isIam = isBedrock && values.bedrockAuth === 'iam'
+
+  // A test without a typed key reaches the saved provider and address only.
+  const testNeedsKey = Boolean(keyState?.movedFromStored) && !isIam && !values.apiKey.trim()
+  const testHintId = useId()
 
   const { data: modelsData } = useModels()
   /** The fallback that a type change removed. */
@@ -270,6 +274,7 @@ export function ModelSections({
                       (isBedrock ? !values.region.trim() || !values.bedrockModelId.trim() : !values.baseUrl.trim())
                     }
                     onClick={() => void test.run(values)}
+                    aria-describedby={testNeedsKey ? testHintId : undefined}
                   >
                     Test Connection
                   </Button>
@@ -279,9 +284,10 @@ export function ModelSections({
                     </span>
                   )}
                 </div>
-                {keyState?.stored && !isIam && !values.apiKey.trim() && !keyState.remove && (
-                  <p className="text-xs text-text-tertiary">
-                    The stored API key is not used by this test. Enter a key above to test with it.
+                {testNeedsKey && (
+                  <p id={testHintId} className="text-xs text-text-tertiary">
+                    Enter the API key above to test this provider and address. The stored key is only used for the saved
+                    ones.
                   </p>
                 )}
                 {test.result?.success && test.result.models && (

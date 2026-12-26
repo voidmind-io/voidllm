@@ -44,7 +44,7 @@ import { ModelSections } from './ModelSections'
 import { providerLabels, typeBadgeVariant, typeLabels } from './options'
 import { SavedDeployments } from './SavedDeployments'
 import { isCardEdited, NEW_CARD, openCard, rebaseCard, type OpenCard, type OpenCards } from './savedDeployments'
-import { TEST_FIELDS, useConnectionTest } from './useConnectionTest'
+import { savedProbeSignature, TEST_FIELDS, useConnectionTest } from './useConnectionTest'
 import { useHealthByName } from './useHealthByName'
 
 /** Why the server no longer lets this page save, or null. */
@@ -112,7 +112,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const healthByName = useHealthByName()
   const { toast } = useToast()
   const navigate = useNavigate()
-  const test = useConnectionTest()
+  const test = useConnectionTest(model.id, savedProbeSignature(base))
 
   // One save at a time, model or deployment: MODEL_SAVE or the key of a card.
   // The ref also stops a double click that arrives before anything is disabled.
@@ -206,10 +206,13 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
       setJump((n) => n + 1)
       return
     }
+    const params = buildSave(values, base)
     void runSave(
       MODEL_SAVE,
-      () => updateModel.mutateAsync({ modelId: base.id, params: buildSave(values, base) }),
+      () => updateModel.mutateAsync({ modelId: base.id, params }),
       async (updated) => {
+        // A replaced key does not show in the model, so the signature misses it.
+        if (params.api_key !== undefined) test.reset()
         // Form and cache take the same state: a fresh fetch, or else the response.
         const { fresh, lost: gone } = await reload()
         // The response carries no deployments, so the known ones are kept.

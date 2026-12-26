@@ -54,6 +54,9 @@ export interface Server {
   writes: { method: string; url: string; body: Record<string, unknown> }[]
 }
 
+export const STORED_KEY_ELSEWHERE =
+  'Enter the API key to test a changed provider or address. The stored key is only used for the saved one.'
+
 export function serve(initial: Omit<Server, 'writes'>): Server {
   const server: Server = { ...initial, writes: [] }
   vi.stubGlobal(
@@ -64,6 +67,15 @@ export function serve(initial: Omit<Server, 'writes'>): Server {
       return response
     }),
   )
+  /** As the server: the stored key of model_id goes to its saved destination only. */
+  function storedKeyElsewhere(body: Record<string, unknown>): boolean {
+    const saved = server.models.find((m) => m.id === body.model_id)
+    if (!saved?.has_api_key || body.api_key) return false
+    if (body.bedrock_auth === 'iam' || saved.bedrock_auth === 'iam') return false
+    const target = (provider: unknown, url: unknown, region: unknown) =>
+      `${String(provider)} ${String(url || (provider === 'bedrock' ? (region ?? '') : ''))}`
+    return target(saved.provider, saved.base_url, saved.region) !== target(body.provider, body.base_url, body.region)
+  }
   async function answer(input: RequestInfo | URL, init?: RequestInit) {
       const url = String(input)
       const method = (init?.method ?? 'GET').toUpperCase()
@@ -81,7 +93,10 @@ export function serve(initial: Omit<Server, 'writes'>): Server {
       if (failure) return reply(failure.status, { error: { message: failure.message, code: failure.code } })
       if (url.includes('/license')) return reply(200, { features: server.features ?? [] })
       if (url.includes('/models/health')) return reply(200, { models: [] })
-      if (url.includes('/test-connection')) return reply(200, { success: true, message: 'Connected', models: server.testModels })
+      if (url.includes('/test-connection')) {
+        if (storedKeyElsewhere(body)) return reply(200, { success: false, message: STORED_KEY_ELSEWHERE })
+        return reply(200, { success: true, message: 'Connected', models: server.testModels })
+      }
       if (url.includes('/pricing/')) return reply(404, { error: { message: 'none' } })
       if (url.includes('/deployments')) {
         const target = url.split('/deployments/')[1]

@@ -98,6 +98,8 @@ export interface KeyState {
   target: string
   /** A key is stored: the entry says so, or the server has just asked for it. */
   stored: boolean
+  /** The provider or address differs from the one the stored key belongs to. */
+  movedFromStored: boolean
   /** "Save without a key" can be offered. Bedrock with API key authentication needs one. */
   canRemove: boolean
   /** The stored key is removed by this save. */
@@ -144,7 +146,7 @@ export function keyState(v: KeyValues, stored: StoredDestination, keptUrl = ''):
   const canRemove = asking && !isBedrock && hasKey
   const remove = canRemove && v.removeKeyFor === target
   const error = changed ? SERVER_CHANGED_ERROR : KEY_AGAIN_ERROR
-  return { target, stored: hasKey, canRemove, remove, missing: asking && !remove, error }
+  return { target, stored: hasKey, movedFromStored: hasKey && moved, canRemove, remove, missing: asking && !remove, error }
 }
 
 export function isKeyRequired(err: unknown): boolean {

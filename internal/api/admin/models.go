@@ -1679,11 +1679,14 @@ type testConnectionRequest struct {
 	Provider string `json:"provider"`
 	BaseURL  string `json:"base_url"`
 	APIKey   string `json:"api_key"`
-	// ModelName is the model identifier the probe request references. It is
-	// required to build a meaningful request for providers whose synthetic
-	// probe must name a model in the URL or body (anthropic, gemini,
-	// vertex); providers tested via a models-list probe (openai, vllm,
-	// ollama, custom) ignore it.
+	// ModelID names the saved model that is being tested. When api_key is
+	// absent or empty, the stored key of that model is used, but only for the
+	// provider and address it is stored with.
+	ModelID string `json:"model_id,omitempty"`
+	// ModelName is the model identifier a chat probe names in its URL or body.
+	// It is required when Provider is "gemini" or "vertex". Azure probes name
+	// AzureDeployment and bedrock probes BedrockModelID instead, and providers
+	// tested via the models list (openai, anthropic, vllm, custom) ignore it.
 	ModelName string `json:"model_name,omitempty"`
 	// AzureDeployment is the Azure OpenAI deployment name. Required to build
 	// a working probe URL when Provider is "azure".
@@ -1726,6 +1729,11 @@ type testConnectionResponse struct {
 	Total     *int  `json:"total,omitempty"`
 	Truncated *bool `json:"truncated,omitempty"`
 }
+
+// storedKeyElsewhereMessage answers a connection test that would take the
+// stored API key of a model to another provider or address.
+const storedKeyElsewhereMessage = "Enter the API key to test a changed provider or address. " +
+	"The stored key is only used for the saved one."
 
 const (
 	// testConnectionMaxBody is the most bytes of a probe response that are read.
@@ -1890,11 +1898,15 @@ func validateBedrockFields(region, modelID, modelType string) string {
 }
 
 // TestModelConnection handles POST /api/v1/models/test-connection.
-// It probes the upstream provider's GET /models endpoint to verify connectivity
-// and authentication without persisting any data.
+// It probes the upstream provider, with GET /models where it has a models list
+// and with a minimal chat request otherwise (azure, vertex, gemini, bedrock),
+// to verify connectivity and authentication without persisting any data. A
+// request with model_id and
+// without api_key is probed with the stored key of that model, provided the
+// request points to the destination the key is stored for.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
+// @Description  Probes the provider to verify URL and API key without persisting any data: with its models list, or for azure, vertex, gemini and bedrock with a minimal chat request. model_name is required for gemini and vertex, azure_deployment for azure, bedrock_model_id for bedrock. With model_id and without api_key (absent or empty) the stored key of that model is used, only when provider and address (for Bedrock without base_url also region) are the saved ones, compared as on saving; if a key is stored and they differ, no request is sent and success is false. A model without a stored key is tested without one. In this case an unknown or deleted model_id answers 404; with an api_key model_id is ignored. A typed api_key always wins. Testing changes nothing. Redirects are not followed. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1903,12 +1915,17 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // @Failure      400   {object}  swaggerErrorResponse
 // @Failure      401   {object}  swaggerErrorResponse
 // @Failure      403   {object}  swaggerErrorResponse
+// @Failure      404   {object}  swaggerErrorResponse
+// @Failure      500   {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /models/test-connection [post]
 //
 // Security notes:
 //   - Only http and https URL schemes are accepted; file://, gopher://, etc. are rejected.
-//   - HTTP redirects are not followed (testClient.CheckRedirect) to prevent redirect-based SSRF.
+//   - HTTP redirects are not followed (testClient.CheckRedirect) to prevent redirect-based SSRF
+//     and so that no API key is sent to another address.
+//   - A stored API key is only sent to the destination it is stored for (upstreamTarget) and
+//     appears in no response, log line or error text.
 //   - Raw error details are never returned to the caller. Server-side logs carry
 //     only scheme and host of the URL and a static error text.
 //   - Private and loopback addresses are intentionally NOT blocked because self-hosted
@@ -1924,6 +1941,24 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	if msg := validateUpstreamPathFields(&req.AzureDeployment, &req.GCPProject, &req.GCPLocation); msg != "" {
 		return apierror.BadRequest(c, msg)
 	}
+	// keyModel is the saved model whose stored key stands in for the api_key the
+	// request lacks. It stays nil when there is no key to use.
+	var keyModel *db.Model
+	if req.ModelID != "" && req.APIKey == "" {
+		m, err := h.DB.GetModel(ctx, req.ModelID)
+		if err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				return apierror.NotFound(c, "model not found")
+			}
+			h.Log.ErrorContext(ctx, "test-connection: get model", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to get model")
+		}
+		requestIAM := req.Provider == provider.Bedrock && req.BedrockAuth == provider.BedrockAuthIAM
+		storedIAM := m.Provider == provider.Bedrock && m.BedrockAuth == provider.BedrockAuthIAM
+		if m.APIKeyEncrypted != nil && !requestIAM && !storedIAM {
+			keyModel = m
+		}
+	}
 	if req.BaseURL == "" && req.Provider == provider.Bedrock {
 		// Surface missing or invalid region/model ID with a specific message
 		// before falling back to the generic base_url error.
@@ -1936,7 +1971,7 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 		if msg, ok := validateProviderIdentity(req); !ok {
 			return c.JSON(testConnectionResponse{Success: false, Message: msg})
 		}
-		if msg := provider.ValidateBedrockAuth(req.BedrockAuth, req.BedrockRoleARN, req.APIKey != ""); msg != "" {
+		if msg := provider.ValidateBedrockAuth(req.BedrockAuth, req.BedrockRoleARN, req.APIKey != "" || keyModel != nil); msg != "" {
 			return apierror.BadRequest(c, msg)
 		}
 		if !provider.ValidBedrockBaseURLShape(req.BaseURL) {
@@ -1968,6 +2003,22 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 			Success: false,
 			Message: msg,
 		})
+	}
+
+	// The stored key is read last, when everything that decides where the probe
+	// goes is final, and compared the way saving compares.
+	if keyModel != nil {
+		saved := upstreamTarget{provider: keyModel.Provider, baseURL: keyModel.BaseURL, region: keyModel.Region}
+		probed := upstreamTarget{provider: req.Provider, baseURL: req.BaseURL, region: req.Region}
+		if saved.destination() != probed.destination() {
+			return c.JSON(testConnectionResponse{Success: false, Message: storedKeyElsewhereMessage})
+		}
+		plaintext, err := h.decryptModelAPIKey(keyModel)
+		if err != nil {
+			h.Log.ErrorContext(ctx, "test-connection: decrypt api key", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to decrypt model api key")
+		}
+		req.APIKey = plaintext
 	}
 
 	// Use a background context with an explicit timeout so the outbound request

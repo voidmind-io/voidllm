@@ -133,6 +133,17 @@ describe('PlaygroundPage - PII preview', () => {
     expect(calls.preview[0]).toBe(calls.chat[0])
   })
 
+  it('previews the request with its token limit', async () => {
+    const calls = setup(okPreview())
+    await ready()
+    await userEvent.click(toggle())
+    fireEvent.change(screen.getByRole('textbox', { name: 'Max tokens' }), { target: { value: '256' } })
+    await send('hello')
+    await waitFor(() => expect(calls.preview).toHaveLength(1))
+    expect(JSON.parse(calls.preview[0])).toHaveProperty('max_completion_tokens', 256)
+    expect(JSON.parse(calls.preview[0])).not.toHaveProperty('max_tokens')
+  })
+
   it('renders highlights, tooltip and badge from the preview', async () => {
     setup(okPreview())
     await ready()

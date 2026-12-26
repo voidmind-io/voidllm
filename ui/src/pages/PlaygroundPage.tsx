@@ -92,7 +92,7 @@ interface EmbedResult {
 
 const MAX_MESSAGES = 50
 const DEFAULT_TEMPERATURE = 0.7
-const DEFAULT_MAX_TOKENS = 4096
+const MAX_TOKENS_ERROR = 'Enter a whole number greater than 0, or leave empty.'
 
 // Same-origin tunnel routes (authenticated, mounted on the admin app in both
 // single-port and dual-port mode) - never call /v1/* directly from the UI,
@@ -396,7 +396,8 @@ export default function PlaygroundPage() {
   const [streaming, setStreaming] = useState(true)
   const [temperature, setTemperature] = useState(DEFAULT_TEMPERATURE)
   const [useModelDefaultTemp, setUseModelDefaultTemp] = useState(true)
-  const [maxTokens, setMaxTokens] = useState(DEFAULT_MAX_TOKENS)
+  // As typed. Empty leaves the limit to the model: nothing is sent then.
+  const [maxTokens, setMaxTokens] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [dragActive, setDragActive] = useState(false)
   const [preparing, setPreparing] = useState(0)
@@ -433,7 +434,6 @@ export default function PlaygroundPage() {
   const dragDepthRef = useRef(0)
 
   const tempLabelId = useId()
-  const maxTokensLabelId = useId()
 
   useEffect(() => {
     attachmentsRef.current = attachments
@@ -506,6 +506,13 @@ export default function PlaygroundPage() {
     isPatternModel && concreteId.trim() !== '' ? validateConcreteId(concreteId.trim(), effectiveModel) : null
   const modelReady = effectiveModel !== '' && (!isPatternModel || (concreteId.trim() !== '' && concreteIdError === null))
   const requestModel = isPatternModel ? concreteId.trim() : effectiveModel
+
+  const maxTokensText = maxTokens.trim()
+  const maxTokensValue = Number(maxTokensText)
+  const maxTokensError =
+    maxTokensText !== '' && !(/^\d+$/.test(maxTokensText) && Number.isSafeInteger(maxTokensValue) && maxTokensValue > 0)
+      ? MAX_TOKENS_ERROR
+      : undefined
 
   // The badge reflects the latest user message only, and only while the
   // model it was previewed for is still selected.
@@ -732,7 +739,7 @@ export default function PlaygroundPage() {
 
   async function handleSend() {
     if (!modelReady || (!message.trim() && attachments.length === 0) || loading) return
-    if (preparingRef.current > 0) return
+    if (preparingRef.current > 0 || maxTokensError !== undefined) return
 
     const userMessage: ChatMessage = {
       id: localId(),
@@ -760,7 +767,8 @@ export default function PlaygroundPage() {
       messages,
       stream: streaming,
       ...(useModelDefaultTemp ? {} : { temperature }),
-      max_tokens: maxTokens,
+      // Newer OpenAI models reject max_tokens.
+      ...(maxTokensText === '' ? {} : { max_completion_tokens: maxTokensValue }),
     })
     if (requestBodySize(requestBody) > MAX_REQUEST_BYTES) {
       setError(REQUEST_TOO_LARGE_MESSAGE)
@@ -1012,7 +1020,8 @@ export default function PlaygroundPage() {
     }
   }
 
-  const canSend = modelReady && (!!message.trim() || attachments.length > 0) && !loading && preparing === 0
+  const canSend =
+    modelReady && maxTokensError === undefined && (!!message.trim() || attachments.length > 0) && !loading && preparing === 0
   const isEmbedding = effectiveTab === 'embedding'
 
   return (
@@ -1157,6 +1166,10 @@ export default function PlaygroundPage() {
                     <span className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary">
                       Advanced parameters
                     </span>
+                    {/* The send button is off, also while the section is closed. */}
+                    {maxTokensError && (
+                      <span className="ml-auto mr-2 whitespace-nowrap text-[10px] text-error group-open:hidden">Check max tokens</span>
+                    )}
                     <svg
                       className="h-3.5 w-3.5 text-text-tertiary transition-transform duration-200 group-open:rotate-180"
                       fill="none"
@@ -1214,30 +1227,15 @@ export default function PlaygroundPage() {
                     </div>
 
                     {/* Max Tokens */}
-                    <div>
-                      <label
-                        id={maxTokensLabelId}
-                        className="block text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5"
-                      >
-                        Max tokens
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={128000}
-                        value={maxTokens}
-                        aria-labelledby={maxTokensLabelId}
-                        onChange={(e) => {
-                          const v = parseInt(e.target.value, 10)
-                          if (!isNaN(v) && v > 0) setMaxTokens(v)
-                        }}
-                        className={cn(
-                          'block w-full rounded-md border border-border bg-bg-tertiary px-3 py-2 text-sm text-text-primary placeholder:text-text-tertiary',
-                          'transition-colors duration-150',
-                          'focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/40',
-                        )}
-                      />
-                    </div>
+                    <Input
+                      label="Max tokens"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={maxTokens}
+                      onChange={(e) => setMaxTokens(e.target.value)}
+                      placeholder="Model default"
+                      error={maxTokensError}
+                    />
 
                     {/* API Key override */}
                     <Input
