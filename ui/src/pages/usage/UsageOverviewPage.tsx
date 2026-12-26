@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { CostIcon } from '../../components/ui/CostIcon'
 import { StatCard } from '../../components/ui/StatCard'
 import { AreaChart } from '../../components/ui/charts'
+import { LoadError } from '../../components/features/privacy/LoadError'
 import { useMe } from '../../hooks/useMe'
 import { useUsage, useMyUsage } from '../../hooks/useUsage'
 import { useMCPUsage } from '../../hooks/useMCPUsage'
@@ -70,7 +71,7 @@ function ArrowRightIcon() {
 // ---------------------------------------------------------------------------
 
 export default function UsageOverviewPage() {
-  const { data: me } = useMe()
+  const { data: me, isError: meFailed, refetch: refetchMe } = useMe()
   const orgId = me?.org_id ?? ''
 
   const canViewOrgUsage = isOrgAdmin(me)
@@ -134,8 +135,17 @@ export default function UsageOverviewPage() {
   const mcpSuccessRate = mcpSummary.calls > 0 ? (mcpSummary.success / mcpSummary.calls) * 100 : 0
   const mcpAvgDuration = mcpSummary.calls > 0 ? mcpSummary.totalDurationMs / mcpSummary.calls : 0
 
-  const llmLoading = !meLoaded || (llmTotals.isLoading && (canViewOrgUsage ? !!orgId : true))
-  const mcpLoading = mcpTotals.isLoading && !!orgId
+  const llmLoading = !meLoaded || (llmTotals.data === undefined && (canViewOrgUsage ? !!orgId : true))
+  const mcpLoading = mcpTotals.data === undefined && !!orgId
+  // Only a failed first request counts: data from an earlier one stays visible.
+  const llmTotalsFailed = llmTotals.isError && llmTotals.data === undefined
+  const llmTrendFailed = llmTrend.isError && llmTrend.data === undefined
+  const mcpTotalsFailed = mcpTotals.isError && mcpTotals.data === undefined
+  const mcpTrendFailed = mcpTrend.isError && mcpTrend.data === undefined
+
+  if (!me && meFailed) {
+    return <LoadError message="Failed to load your account." onRetry={() => void refetchMe()} />
+  }
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -159,37 +169,45 @@ export default function UsageOverviewPage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <StatCard
-            label="Requests 24h"
-            value={llmLoading ? '...' : formatNumber(llmSummary.requests)}
-            icon={<ActivityIcon />}
-            iconColor="purple"
-            className="p-3"
-          />
-          <StatCard
-            label="Tokens 24h"
-            value={llmLoading ? '...' : formatTokens(llmSummary.tokens)}
-            icon={<SparklesIcon />}
-            iconColor="blue"
-            className="p-3"
-          />
-          <StatCard
-            label="Cost 24h"
-            value={llmLoading ? '...' : formatCost(llmSummary.cost)}
-            icon={<CostIcon />}
-            iconColor="green"
-            className="p-3"
-          />
-        </div>
+        {llmTotalsFailed ? (
+          <LoadError message="Failed to load the LLM usage." onRetry={() => void llmTotals.refetch()} />
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <StatCard
+              label="Requests 24h"
+              value={llmLoading ? '...' : formatNumber(llmSummary.requests)}
+              icon={<ActivityIcon />}
+              iconColor="purple"
+              className="p-3"
+            />
+            <StatCard
+              label="Tokens 24h"
+              value={llmLoading ? '...' : formatTokens(llmSummary.tokens)}
+              icon={<SparklesIcon />}
+              iconColor="blue"
+              className="p-3"
+            />
+            <StatCard
+              label="Cost 24h"
+              value={llmLoading ? '...' : formatCost(llmSummary.cost)}
+              icon={<CostIcon />}
+              iconColor="green"
+              className="p-3"
+            />
+          </div>
+        )}
 
         <div>
           <p className="text-xs text-text-tertiary mb-3">Requests - last 7 days</p>
-          <AreaChart
-            data={llmTrendData}
-            height={140}
-            formatValue={formatNumber}
-          />
+          {llmTrendFailed ? (
+            <LoadError message="Failed to load the LLM requests." onRetry={() => void llmTrend.refetch()} />
+          ) : (
+            <AreaChart
+              data={llmTrendData}
+              height={140}
+              formatValue={formatNumber}
+            />
+          )}
         </div>
       </div>
 
@@ -207,38 +225,46 @@ export default function UsageOverviewPage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <StatCard
-            label="Tool Calls 24h"
-            value={mcpLoading ? '...' : formatNumber(mcpSummary.calls)}
-            icon={<ToolIcon />}
-            iconColor="purple"
-            className="p-3"
-          />
-          <StatCard
-            label="Success Rate"
-            value={mcpLoading ? '...' : `${mcpSuccessRate.toFixed(1)}%`}
-            icon={<CheckCircleIcon />}
-            iconColor="green"
-            className="p-3"
-          />
-          <StatCard
-            label="Avg Duration"
-            value={mcpLoading ? '...' : `${formatNumber(Math.round(mcpAvgDuration))} ms`}
-            icon={<ClockIcon />}
-            iconColor="blue"
-            className="p-3"
-          />
-        </div>
+        {mcpTotalsFailed ? (
+          <LoadError message="Failed to load the MCP usage." onRetry={() => void mcpTotals.refetch()} />
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <StatCard
+              label="Tool Calls 24h"
+              value={mcpLoading ? '...' : formatNumber(mcpSummary.calls)}
+              icon={<ToolIcon />}
+              iconColor="purple"
+              className="p-3"
+            />
+            <StatCard
+              label="Success Rate"
+              value={mcpLoading ? '...' : `${mcpSuccessRate.toFixed(1)}%`}
+              icon={<CheckCircleIcon />}
+              iconColor="green"
+              className="p-3"
+            />
+            <StatCard
+              label="Avg Duration"
+              value={mcpLoading ? '...' : `${formatNumber(Math.round(mcpAvgDuration))} ms`}
+              icon={<ClockIcon />}
+              iconColor="blue"
+              className="p-3"
+            />
+          </div>
+        )}
 
         <div>
           <p className="text-xs text-text-tertiary mb-3">Tool calls - last 7 days</p>
-          <AreaChart
-            data={mcpTrendData}
-            height={140}
-            color="#22c55e"
-            formatValue={formatNumber}
-          />
+          {mcpTrendFailed ? (
+            <LoadError message="Failed to load the tool calls." onRetry={() => void mcpTrend.refetch()} />
+          ) : (
+            <AreaChart
+              data={mcpTrendData}
+              height={140}
+              color="#22c55e"
+              formatValue={formatNumber}
+            />
+          )}
         </div>
       </div>
       )}
