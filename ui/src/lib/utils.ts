@@ -15,13 +15,16 @@ export function formatTokens(n: number): string {
   return new Intl.NumberFormat().format(n)
 }
 
-/** Format a number as USD currency. */
-export function formatCost(n: number): string {
+/**
+ * Format a cost in the given ISO currency, normally settings.currency as /me
+ * reports it. Components use useCostFormatter, which supplies it.
+ */
+export function formatCost(n: number, currency: string): string {
   // Show more decimals for small amounts (LLM costs are often fractions of a cent)
   const decimals = Math.abs(n) < 0.01 ? 6 : Math.abs(n) < 1 ? 4 : 2
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
-    currency: 'USD',
+    currency,
     minimumFractionDigits: 2,
     maximumFractionDigits: decimals,
   }).format(n)

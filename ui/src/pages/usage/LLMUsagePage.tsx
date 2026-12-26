@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { CostIcon } from '../../components/ui/CostIcon'
 import { StatCard } from '../../components/ui/StatCard'
 import { Table } from '../../components/ui/Table'
 import type { Column } from '../../components/ui/Table'
@@ -8,7 +9,8 @@ import { AreaChart, DonutChart, HorizontalBar } from '../../components/ui/charts
 import { useMe } from '../../hooks/useMe'
 import { useUsage, useMyUsage, useCrossOrgUsage } from '../../hooks/useUsage'
 import type { UsageDataPoint } from '../../hooks/useUsage'
-import { formatNumber, formatTokens, formatCost, shortenId } from '../../lib/utils'
+import { formatNumber, formatTokens, shortenId } from '../../lib/utils'
+import { useCostFormatter } from '../../hooks/useCostFormatter'
 import { exportData } from '../../lib/export'
 import { isOrgAdmin } from '../../lib/roles'
 import { cacheHitRate, formatHitRate } from '../../lib/cache'
@@ -41,7 +43,10 @@ const GROUP_BY_HEADERS: Record<string, string> = {
   org: 'Org',
 }
 
-function buildColumns(groupBy: string): Column<UsageDataPoint>[] {
+function buildColumns(
+  groupBy: string,
+  formatCost: (amount: number) => string,
+): Column<UsageDataPoint>[] {
   return [
     {
       key: 'group_key',
@@ -158,15 +163,6 @@ function SparklesIcon() {
   )
 }
 
-function DollarIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="12" y1="1" x2="12" y2="23" />
-      <path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6" />
-    </svg>
-  )
-}
-
 function DownloadIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -187,6 +183,7 @@ export default function LLMUsagePage() {
   const [crossOrg, setCrossOrg] = useState(false)
 
   const { data: me } = useMe()
+  const formatCost = useCostFormatter()
   const orgId = me?.org_id ?? ''
   const isSystemAdmin = me?.is_system_admin === true
   const canViewOrgUsage = isOrgAdmin(me)
@@ -263,7 +260,7 @@ export default function LLMUsagePage() {
     return [...usage.data].sort((a, b) => b.total_tokens - a.total_tokens)
   }, [usage])
 
-  const columns = useMemo(() => buildColumns(groupBy), [groupBy])
+  const columns = useMemo(() => buildColumns(groupBy, formatCost), [groupBy, formatCost])
 
   const isDataLoading = !meLoaded || (isLoading && (crossOrgActive ? isSystemAdmin : canViewOrgUsage ? !!orgId : true))
 
@@ -346,7 +343,7 @@ export default function LLMUsagePage() {
         <StatCard
           label="Est. Cost"
           value={isDataLoading ? '...' : formatCost(totals.cost)}
-          icon={<DollarIcon />}
+          icon={<CostIcon />}
           iconColor="green"
         />
         <StatCard

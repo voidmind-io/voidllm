@@ -7,6 +7,7 @@ import { useLicense } from '../../hooks/useLicense'
 import { useUpdateCheck } from '../../hooks/useUpdateCheck'
 import { announceSessionChange, clearSession, sessionToken } from '../../lib/session'
 import { logoutRequest } from '../../api/auth'
+import { CostIcon } from '../ui/CostIcon'
 
 function formatRole(role?: string): string {
   if (!role) return '...'
@@ -127,15 +128,6 @@ function IconBarChart() {
   )
 }
 
-function IconDollar() {
-  return (
-    <svg {...iconProps}>
-      <line x1="12" y1="1" x2="12" y2="23" />
-      <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-    </svg>
-  )
-}
-
 function IconClipboard() {
   return (
     <svg {...iconProps}>
@@ -214,7 +206,7 @@ function buildNavigation(hasFeature: (f: string) => boolean): NavGroup[] {
       label: 'Analytics',
       items: [
         { label: 'Usage', path: '/usage', icon: <IconBarChart /> },
-        { label: 'Cost Reports', path: '/cost-reports', icon: <IconDollar />, minRole: 'org_admin', locked: !hasFeature('cost_reports') },
+        { label: 'Cost Reports', path: '/cost-reports', icon: <CostIcon {...iconProps} />, minRole: 'org_admin', locked: !hasFeature('cost_reports') },
       ],
     },
     {

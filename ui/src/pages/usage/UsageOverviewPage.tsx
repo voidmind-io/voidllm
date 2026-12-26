@@ -1,12 +1,14 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
+import { CostIcon } from '../../components/ui/CostIcon'
 import { StatCard } from '../../components/ui/StatCard'
 import { AreaChart } from '../../components/ui/charts'
 import { useMe } from '../../hooks/useMe'
 import { useUsage, useMyUsage } from '../../hooks/useUsage'
 import { useMCPUsage } from '../../hooks/useMCPUsage'
 import { isOrgAdmin } from '../../lib/roles'
-import { formatNumber, formatTokens, formatCost } from '../../lib/utils'
+import { formatNumber, formatTokens } from '../../lib/utils'
+import { useCostFormatter } from '../../hooks/useCostFormatter'
 import { buildTrendChartData } from '../../lib/timeSeries'
 
 // ---------------------------------------------------------------------------
@@ -25,15 +27,6 @@ function SparklesIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M12 3l1.88 5.76a1 1 0 00.95.69H21l-5.12 3.72a1 1 0 00-.36 1.12L17.4 20 12 16.28 6.6 20l1.88-5.71a1 1 0 00-.36-1.12L3 9.45h6.17a1 1 0 00.95-.69L12 3z" />
-    </svg>
-  )
-}
-
-function DollarIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="12" y1="1" x2="12" y2="23" />
-      <path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6" />
     </svg>
   )
 }
@@ -79,6 +72,7 @@ function ArrowRightIcon() {
 
 export default function UsageOverviewPage() {
   const { data: me } = useMe()
+  const formatCost = useCostFormatter()
   const orgId = me?.org_id ?? ''
 
   const canViewOrgUsage = isOrgAdmin(me)
@@ -185,7 +179,7 @@ export default function UsageOverviewPage() {
           <StatCard
             label="Cost 24h"
             value={llmLoading ? '...' : formatCost(llmSummary.cost)}
-            icon={<DollarIcon />}
+            icon={<CostIcon />}
             iconColor="green"
             className="p-3"
           />

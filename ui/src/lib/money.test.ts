@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseMoneyInput, formatMoney, formatIntegerString, effectiveMoneyInput, costLimitToInput, decimalEquals, normalizeDecimal } from './utils'
+import { parseMoneyInput, formatMoney, formatCost, formatIntegerString, effectiveMoneyInput, costLimitToInput, decimalEquals, normalizeDecimal } from './utils'
 
 describe('parseMoneyInput', () => {
   it('treats empty and whitespace as unlimited', () => {
@@ -123,5 +123,21 @@ describe('locale-aware money and integers', () => {
     expect(formatIntegerString('12345678', 'hi-IN')).toBe('1,23,45,678')
     expect(formatIntegerString('12345', 'es-ES')).toBe('12.345')
     expect(formatIntegerString('9007199254740993', 'de-DE')).toBe('9.007.199.254.740.993')
+  })
+})
+
+describe('formatCost', () => {
+  it.each([
+    [1234.5, 'USD', '$1,234.50'],
+    [0.5, 'USD', '$0.50'],
+    [0.123456, 'USD', '$0.1235'],
+    [0.000123, 'EUR', '\u20ac0.000123'],
+    [12.5, 'EUR', '\u20ac12.50'],
+    [-0.25, 'EUR', '-\u20ac0.25'],
+    [1234, 'JPY', '\u00a51,234.00'],
+    [0.000123, 'JPY', '\u00a50.000123'],
+    [2, 'XYZ', 'XYZ\u00a02.00'],
+  ])('formats %s %s', (amount, currency, expected) => {
+    expect(formatCost(amount, currency)).toBe(expected)
   })
 })

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { CostIcon } from '../components/ui/CostIcon'
 import { PageHeader } from '../components/ui/PageHeader'
 import { StatCard } from '../components/ui/StatCard'
 import { Table } from '../components/ui/Table'
@@ -11,7 +12,8 @@ import { useUsage } from '../hooks/useUsage'
 import type { UsageDataPoint } from '../hooks/useUsage'
 import { AdminOnlyNotice } from '../components/ui/AdminOnlyNotice'
 import { isOrgAdmin } from '../lib/roles'
-import { formatNumber, formatCost } from '../lib/utils'
+import { formatNumber } from '../lib/utils'
+import { useCostFormatter } from '../hooks/useCostFormatter'
 import { exportData } from '../lib/export'
 import { cacheHitRate, formatHitRate, sumSavings } from '../lib/cache'
 
@@ -44,15 +46,6 @@ const RANGE_DAYS: Record<TimeRange, number> = {
 // ---------------------------------------------------------------------------
 // Icons
 // ---------------------------------------------------------------------------
-
-function IconDollar() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="12" y1="1" x2="12" y2="23" />
-      <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-    </svg>
-  )
-}
 
 function IconTrendingDown() {
   return (
@@ -99,7 +92,10 @@ interface ModelCostRow extends UsageDataPoint {
   avg_cost_per_request: number
 }
 
-function buildModelColumns(totalCost: number): Column<ModelCostRow>[] {
+function buildModelColumns(
+  totalCost: number,
+  formatCost: (amount: number) => string,
+): Column<ModelCostRow>[] {
   void totalCost // referenced through row.pct pre-computed
   return [
     {
@@ -178,66 +174,68 @@ interface DayCostRow extends UsageDataPoint {
   change_pct: number | null
 }
 
-const dayColumns: Column<DayCostRow>[] = [
-  {
-    key: 'group_key',
-    header: 'Date',
-    render: (row) => (
-      <span className="font-mono text-text-primary">{row.group_key}</span>
-    ),
-  },
-  {
-    key: 'cost_estimate',
-    header: 'Cost',
-    align: 'right',
-    render: (row) => (
-      <span className="text-text-primary font-medium">{formatCost(row.cost_estimate)}</span>
-    ),
-  },
-  {
-    key: 'total_requests',
-    header: 'Requests',
-    align: 'right',
-    render: (row) => (
-      <span className="text-text-secondary">{formatNumber(row.total_requests)}</span>
-    ),
-  },
-  {
-    key: 'avg_cost_per_request',
-    header: 'Avg Cost / Request',
-    align: 'right',
-    render: (row) => (
-      <span className="text-text-tertiary">
-        {row.total_requests > 0
-          ? formatCost(row.cost_estimate / row.total_requests)
-          : formatCost(0)}
-      </span>
-    ),
-  },
-  {
-    key: 'change_pct',
-    header: 'vs Prior Day',
-    align: 'right',
-    render: (row) => {
-      if (row.change_pct === null) {
-        return <span className="text-text-tertiary">—</span>
-      }
-      const isPositive = row.change_pct > 0
-      const isNeutral = row.change_pct === 0
-      const colorClass = isNeutral
-        ? 'text-text-tertiary'
-        : isPositive
-          ? 'text-error'
-          : 'text-success'
-      const arrow = isNeutral ? '—' : isPositive ? '▲' : '▼'
-      return (
-        <span className={colorClass}>
-          {arrow} {Math.abs(row.change_pct).toFixed(1)}%
-        </span>
-      )
+function buildDayColumns(formatCost: (amount: number) => string): Column<DayCostRow>[] {
+  return [
+    {
+      key: 'group_key',
+      header: 'Date',
+      render: (row) => (
+        <span className="font-mono text-text-primary">{row.group_key}</span>
+      ),
     },
-  },
-]
+    {
+      key: 'cost_estimate',
+      header: 'Cost',
+      align: 'right',
+      render: (row) => (
+        <span className="text-text-primary font-medium">{formatCost(row.cost_estimate)}</span>
+      ),
+    },
+    {
+      key: 'total_requests',
+      header: 'Requests',
+      align: 'right',
+      render: (row) => (
+        <span className="text-text-secondary">{formatNumber(row.total_requests)}</span>
+      ),
+    },
+    {
+      key: 'avg_cost_per_request',
+      header: 'Avg Cost / Request',
+      align: 'right',
+      render: (row) => (
+        <span className="text-text-tertiary">
+          {row.total_requests > 0
+            ? formatCost(row.cost_estimate / row.total_requests)
+            : formatCost(0)}
+        </span>
+      ),
+    },
+    {
+      key: 'change_pct',
+      header: 'vs Prior Day',
+      align: 'right',
+      render: (row) => {
+        if (row.change_pct === null) {
+          return <span className="text-text-tertiary">—</span>
+        }
+        const isPositive = row.change_pct > 0
+        const isNeutral = row.change_pct === 0
+        const colorClass = isNeutral
+          ? 'text-text-tertiary'
+          : isPositive
+            ? 'text-error'
+            : 'text-success'
+        const arrow = isNeutral ? '—' : isPositive ? '▲' : '▼'
+        return (
+          <span className={colorClass}>
+            {arrow} {Math.abs(row.change_pct).toFixed(1)}%
+          </span>
+        )
+      },
+    },
+  ]
+}
 
 // ---------------------------------------------------------------------------
 // CostReportsPage
@@ -246,6 +244,7 @@ const dayColumns: Column<DayCostRow>[] = [
 function CostReportsContent() {
   const [range, setRange] = useState<TimeRange>('30d')
   const { data: me } = useMe()
+  const formatCost = useCostFormatter()
   const { data: license } = useLicense()
   const orgId = me?.org_id ?? ''
 
@@ -296,7 +295,8 @@ function CostReportsContent() {
   }, [dayUsage])
 
   const dayRowsDesc = useMemo(() => [...dayRows].reverse(), [dayRows])
-  const modelColumns = useMemo(() => buildModelColumns(totalCost), [totalCost])
+  const modelColumns = useMemo(() => buildModelColumns(totalCost, formatCost), [totalCost, formatCost])
+  const dayColumns = useMemo(() => buildDayColumns(formatCost), [formatCost])
 
   if (!featureEnabled) {
     return (
@@ -365,7 +365,7 @@ function CostReportsContent() {
         <StatCard
           label="Total Cost"
           value={isModelLoading ? '—' : formatCost(totalCost)}
-          icon={<IconDollar />}
+          icon={<CostIcon strokeWidth="1.75" />}
           iconColor="purple"
         />
         <StatCard
