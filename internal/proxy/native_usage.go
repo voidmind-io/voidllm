@@ -16,6 +16,15 @@ type messagesUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 }
 
+// raiseInput applies the input and cache figures of a message_delta to u. They
+// are cumulative, so the larger value wins; a value that is missing or null
+// decodes as zero and lowers nothing. Output tokens are left to the caller.
+func (u *messagesUsage) raiseInput(delta messagesUsage) {
+	u.InputTokens = max(u.InputTokens, delta.InputTokens)
+	u.CacheReadInputTokens = max(u.CacheReadInputTokens, delta.CacheReadInputTokens)
+	u.CacheCreationInputTokens = max(u.CacheCreationInputTokens, delta.CacheCreationInputTokens)
+}
+
 // info converts the Anthropic usage into the normalized UsageInfo, using the
 // same additive convention as AnthropicAdapter: PromptTokens is the sum of
 // input, cache-read and cache-creation tokens.
@@ -161,15 +170,12 @@ func (n *nativeStream) observe(line []byte) {
 			}
 		case "message_delta":
 			// Newer API versions report cumulative input and cache figures here
-			// as well; the larger of start and delta wins, output comes from the
-			// delta.
+			// as well (see raiseInput); output comes from the delta.
 			var ev struct {
 				Usage messagesUsage `json:"usage"`
 			}
 			if jsonx.Unmarshal(data, &ev) == nil {
-				n.msg.InputTokens = max(n.msg.InputTokens, ev.Usage.InputTokens)
-				n.msg.CacheReadInputTokens = max(n.msg.CacheReadInputTokens, ev.Usage.CacheReadInputTokens)
-				n.msg.CacheCreationInputTokens = max(n.msg.CacheCreationInputTokens, ev.Usage.CacheCreationInputTokens)
+				n.msg.raiseInput(ev.Usage)
 				if ev.Usage.OutputTokens > 0 {
 					n.msg.OutputTokens = ev.Usage.OutputTokens
 				}
