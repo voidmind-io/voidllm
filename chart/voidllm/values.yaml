@@ -108,8 +108,6 @@ config:
     tokenCounting:
       enabled: true
     softLimitThreshold: 0.9
-    # -- ISO 4217 currency code for cost and budget display (empty = app default, USD)
-    currency: ""
     # -- Periodic deletion of old records. Durations in Go syntax (e.g. 2160h);
     # only keys that are set are rendered. Empty = keep forever (or app default).
     retention:

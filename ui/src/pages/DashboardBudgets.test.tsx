@@ -27,7 +27,6 @@ const teamCost: BudgetEntry = { ...orgCost, scope: 'team', scope_id: 't1', name:
 
 function status(overrides: Partial<BudgetStatus> = {}): BudgetStatus {
   return {
-    currency: 'USD',
     cost_enforced: true,
     unpriced_models: [],
     budgets: [orgTokens, orgCost, teamCost],

@@ -53,7 +53,6 @@ export interface PriceSuggestionsResponse {
   data: PriceSuggestion[]
   unpriced_count?: number
   differs_count?: number
-  currency?: string
   source: string
   snapshot_date: string
 }

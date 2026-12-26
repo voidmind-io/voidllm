@@ -905,7 +905,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	proxyHandler.BudgetCounter = budgetCounter
 	proxyHandler.License = licHolder
 	proxyHandler.PriceCatalog = pricingManager
-	proxyHandler.Currency = cfg.Settings.Currency
 	proxyHandler.ShutdownState = shutdownState
 	proxyHandler.Tracer = tracer
 	proxyHandler.MaxRequestBody = cfg.Server.Proxy.MaxRequestBody
@@ -1522,7 +1521,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	adminHandler.PrivateAllowlist = privateAllowlist
 	adminHandler.MCPAllowedOrigins = cfg.Settings.MCP.AllowedOrigins
 	adminHandler.FallbackMaxDepth = cfg.Settings.FallbackMaxDepth
-	adminHandler.Currency = cfg.Settings.Currency
 	adminHandler.Pricing = pricingManager
 	adminHandler.BudgetCounter = budgetCounter
 	alertSender := alerts.NewSender(alertPolicy)
@@ -1534,7 +1532,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		License:       licHolder,
 		EncryptionKey: encKey,
 		Sender:        alertSender,
-		Currency:      cfg.Settings.Currency,
 		Log:           log,
 
 		AllowPrivateDestinations: cfg.Settings.BudgetAlerts.AllowPrivateDestinations,

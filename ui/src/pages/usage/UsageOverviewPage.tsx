@@ -7,8 +7,7 @@ import { useMe } from '../../hooks/useMe'
 import { useUsage, useMyUsage } from '../../hooks/useUsage'
 import { useMCPUsage } from '../../hooks/useMCPUsage'
 import { isOrgAdmin } from '../../lib/roles'
-import { formatNumber, formatTokens } from '../../lib/utils'
-import { useCostFormatter } from '../../hooks/useCostFormatter'
+import { formatNumber, formatTokens, formatCost } from '../../lib/utils'
 import { buildTrendChartData } from '../../lib/timeSeries'
 
 // ---------------------------------------------------------------------------
@@ -72,7 +71,6 @@ function ArrowRightIcon() {
 
 export default function UsageOverviewPage() {
   const { data: me } = useMe()
-  const formatCost = useCostFormatter()
   const orgId = me?.org_id ?? ''
 
   const canViewOrgUsage = isOrgAdmin(me)

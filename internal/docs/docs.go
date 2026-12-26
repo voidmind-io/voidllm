@@ -10123,7 +10123,7 @@ const docTemplate = `{
                     }
                 },
                 "catalog_priced_models": {
-                    "description": "CatalogPricedModels lists the pattern entries without a price of their\nown that are priced per request from the official list price catalog by\nthe concrete model id. It is always present and only filled when the\ninstance currency is USD (or unset), because list prices are USD. A\nrequest for a model the catalog does not list is rejected while a cost\nlimit applies.",
+                    "description": "CatalogPricedModels lists the pattern entries without a price of their\nown that are priced per request from the official list price catalog by\nthe concrete model id. It is always present. A request for a model the\ncatalog does not list is rejected while a cost limit applies.",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -10134,11 +10134,11 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "currency": {
-                    "description": "Currency is the ISO 4217 code that cost values are denominated in.",
+                    "description": "Currency is the currency of all cost values, always \"USD\".",
                     "type": "string"
                 },
                 "unpriced_models": {
-                    "description": "UnpricedModels lists the models without any configured price; their\nrequests count as zero cost. A pattern entry (name ending with \"*\")\nwithout a price is listed too when the instance currency is not USD or\nthe entry's provider has no list prices (self-hosted providers).",
+                    "description": "UnpricedModels lists the models without any configured price; their\nrequests count as zero cost. A pattern entry (name ending with \"*\")\nwithout a price is listed too when the entry's provider has no list\nprices (self-hosted providers).",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -11493,7 +11493,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "currency": {
-                    "description": "Currency is the ISO 4217 code that cost limits and model prices are\ndenominated in (settings.currency). Read-only.",
+                    "description": "Currency is the currency of cost limits and model prices, always \"USD\".",
                     "type": "string"
                 },
                 "display_name": {
@@ -12886,7 +12886,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "currency": {
-                    "description": "Currency is the instance currency of the stored prices. List prices are USD.",
+                    "description": "Currency is the currency of the stored and the list prices, always \"USD\".",
                     "type": "string"
                 },
                 "data": {
@@ -12896,7 +12896,7 @@ const docTemplate = `{
                     }
                 },
                 "differs_count": {
-                    "description": "DiffersCount is the number of suggestions with reason \"differs\". It is\nalways 0 when the instance currency is not USD.",
+                    "description": "DiffersCount is the number of suggestions with reason \"differs\".",
                     "type": "integer"
                 },
                 "snapshot_date": {

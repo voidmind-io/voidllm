@@ -6,9 +6,9 @@ order: 4
 ---
 # Suggested List Prices
 
-Model prices are entered by hand. A model without a price counts as 0 toward cost budgets and cost reports, which silently weakens both. To make that easy to avoid, VoidLLM can suggest the official list price for many hosted models. The price data comes from [models.dev](https://models.dev), a community-maintained database published under the MIT license.
+Model prices are entered by hand. An exact model without a price counts as 0 toward cost budgets and cost reports, which silently weakens both. A [pattern entry](../configuration.md#pattern-entries) (for example `claude-*`) without a price of its own is instead billed from the price catalog by the concrete model id; if the catalog does not list that model and a cost limit applies, the request is refused with `400 model_unpriced`, and without a cost limit it counts as 0. To make that easy to avoid, VoidLLM can suggest the official list price for many hosted models. The price data comes from [models.dev](https://models.dev), a community-maintained database published under the MIT license.
 
-Suggestions never change anything on their own. An admin reviews a suggested price and applies it like a manual edit. Once applied it is an ordinary stored price, and later catalog updates do not change it. The proxy computes costs from stored model prices only.
+Suggestions never change anything on their own. An admin reviews a suggested price and applies it like a manual edit. Once applied it is an ordinary stored price, and later catalog updates do not change it. The proxy computes the cost of such a model from its stored price; only pattern entries without a price use the catalog at request time.
 
 ## What is suggested
 
@@ -25,7 +25,7 @@ Prices are USD per one million tokens: input, output, cached input (cache read) 
 
 Only prices the source lists are suggested: a missing cache read or cache write price stays absent, and applying a suggestion never clears a price you already stored.
 
-If you run VoidLLM with a `settings.currency` other than `USD`, the review dialog shows your current prices in your currency and the list prices in USD, and asks for an exchange rate (1 USD = x). Applied values are the USD price times that rate, rounded to six decimals. The rate must be above 0 and at most 1,000,000. VoidLLM does not look up exchange rates. Because a stored price cannot be compared with a USD list price, only models without a price (`unpriced`) are suggested on such instances; `differs` suggestions are skipped.
+All prices in VoidLLM are US dollars. A self-hosted model (`vllm`, `ollama`, `custom`) has no list price; enter a price of your own in US dollars if its requests should count towards costs and cost budgets.
 
 ## Limitations
 
@@ -59,7 +59,7 @@ All endpoints are under `/api/v1`.
 | `GET /pricing/catalog/lookup?provider=&name=&bedrock_model_id=` | `org_admin` | List price for one model, or 404 when there is none |
 | `GET /pricing/catalog/models?provider=&q=&type=&limit=` | `org_admin` | Search the catalog of one provider (required) to find the exact model id: `q` is a case-insensitive substring of the model id, `type` filters by model type (`chat`, `embedding`, ...), `limit` defaults to 50 (maximum 500). Newest release first, with `type`, `release_date` and the list prices (`null` when not listed). Bad input returns 400 with the code `provider_required`, `invalid_provider`, `invalid_query`, `invalid_type` or `invalid_limit` |
 | `GET /pricing/catalog/info` | `org_admin` | Source, license, snapshot date, refresh state and number of entries |
-| `GET /pricing/suggestions` | `system_admin` | Models without a price or with a stored price that differs from the list price, with `unpriced_count`, `differs_count` and the instance `currency` |
+| `GET /pricing/suggestions` | `system_admin` | Models without a price or with a stored price that differs from the list price, with `unpriced_count`, `differs_count` and `currency` (always `USD`) |
 
 Suggestions include every model, also those defined in the YAML config. These are flagged `read_only: true` because they cannot be edited through the API; change their `pricing` block in the config file instead.
 

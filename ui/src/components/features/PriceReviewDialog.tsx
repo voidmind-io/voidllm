@@ -7,7 +7,7 @@ import type { Column } from '../ui/Table'
 import { useUpdateModel } from '../../hooks/useModels'
 import { useToast } from '../../hooks/useToast'
 import type { PriceSuggestion, PriceSet, CatalogInfo } from '../../hooks/usePricing'
-import { describeListPrice, describePrices, isUsd, listPriceParams, parseRate, RATE_MESSAGE } from '../../lib/listPrice'
+import { describePrices, listPriceParams } from '../../lib/listPrice'
 
 type RowStatus = { state: 'pending' } | { state: 'done' } | { state: 'error'; message: string }
 
@@ -17,19 +17,17 @@ export interface PriceReviewDialogProps {
   suggestions: PriceSuggestion[]
   snapshotDate: string
   info?: CatalogInfo
-  /** Instance currency; list prices are USD and converted with an exchange rate the admin enters. */
-  currency?: string
 }
 
-function describeCurrent(p: PriceSet, currency?: string): string {
+function describeCurrent(p: PriceSet): string {
   const total =
     p.input_price_per_1m + p.output_price_per_1m + (p.cached_input_price_per_1m ?? 0) + (p.cache_write_price_per_1m ?? 0)
   if (total === 0) return 'no price'
-  return describePrices(p, currency)
+  return describePrices(p)
 }
 
 /** Lets a system admin review list price suggestions and apply the selected ones as normal model edits. */
-export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, info, currency }: PriceReviewDialogProps) {
+export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, info }: PriceReviewDialogProps) {
   const updateModel = useUpdateModel()
   const { toast } = useToast()
 
@@ -37,10 +35,6 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
   const [selected, setSelected] = useState<Set<string>>(() => new Set(selectable.map((s) => s.model_id)))
   const [statuses, setStatuses] = useState<Record<string, RowStatus>>({})
   const [applying, setApplying] = useState(false)
-  const [rateText, setRateText] = useState('')
-  const usd = isUsd(currency)
-  const rate = usd ? 1 : parseRate(rateText)
-  const code = (currency ?? '').toUpperCase()
 
   const pendingSelected = selectable.filter((s) => selected.has(s.model_id) && statuses[s.model_id]?.state !== 'done')
   const allSelected = selectable.length > 0 && selectable.every((s) => selected.has(s.model_id))
@@ -62,7 +56,7 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
 
   async function handleApply() {
     const targets = pendingSelected
-    if (targets.length === 0 || rate === null) return
+    if (targets.length === 0) return
     setApplying(true)
     setStatuses((prev) => {
       const next = { ...prev }
@@ -75,7 +69,7 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
       try {
         await updateModel.mutateAsync({
           modelId: t.model_id,
-          params: listPriceParams(t.list, rate),
+          params: listPriceParams(t.list),
         })
         ok++
         setStatuses((prev) => ({ ...prev, [t.model_id]: { state: 'done' } }))
@@ -121,14 +115,14 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
     {
       key: 'current',
       header: 'Current',
-      render: (row) => <span className="text-xs text-text-secondary">{describeCurrent(row.current, currency)}</span>,
+      render: (row) => <span className="text-xs text-text-secondary">{describeCurrent(row.current)}</span>,
     },
     {
       key: 'list',
       header: 'List price',
       render: (row) => (
         <div className="space-y-1">
-          <span className="text-xs text-text-secondary">{describeListPrice(row.list)}</span>
+          <span className="text-xs text-text-secondary">{describePrices(row.list)}</span>
           {row.list.canonical_id && <span className="block text-xs text-text-tertiary">{row.list.canonical_id}</span>}
           {row.list.approximate && <Badge variant="warning">approximate</Badge>}
         </div>
@@ -164,7 +158,7 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
           <Button variant="secondary" onClick={onClose} disabled={applying}>
             Close
           </Button>
-          <Button onClick={() => void handleApply()} loading={applying} disabled={pendingSelected.length === 0 || rate === null}>
+          <Button onClick={() => void handleApply()} loading={applying} disabled={pendingSelected.length === 0}>
             Apply selected ({pendingSelected.length})
           </Button>
         </div>
@@ -174,27 +168,6 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
         <p className="text-sm text-text-secondary">
           Applying sets the prices like a manual edit. Later catalog changes never change stored prices.
         </p>
-        {!usd && (
-          <div className="space-y-2 rounded-md border border-warning/20 bg-warning/10 px-3 py-2 text-sm text-warning">
-            <p>
-              List prices are in USD; your instance uses {code}. Enter an exchange rate to convert them. Only models
-              without a price are suggested.
-            </p>
-            <label className="flex items-center gap-2">
-              <span>Exchange rate (1 USD = x {code})</span>
-              <input
-                type="text"
-                inputMode="decimal"
-                                aria-label={`Exchange rate (1 USD = x ${code})`}
-                value={rateText}
-                disabled={applying}
-                onChange={(e) => setRateText(e.target.value)}
-                className="w-28 rounded border border-border bg-bg-secondary px-2 py-1 text-text-primary"
-              />
-            </label>
-            {rateText.trim() !== '' && rate === null && <p role="alert">{RATE_MESSAGE}</p>}
-          </div>
-        )}
         <label className="flex items-center gap-2 text-sm text-text-secondary">
           <input
             type="checkbox"

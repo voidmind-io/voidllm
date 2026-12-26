@@ -331,7 +331,7 @@ export function ModelSections({
       <Anchor id="limits" title="Limits and prices">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
-            label="Input Price per 1M tokens"
+            label="Input Price per 1M tokens (USD)"
             type="number"
             value={values.inputPrice}
             onChange={(e) => set('inputPrice', e.target.value)}
@@ -339,7 +339,7 @@ export function ModelSections({
             disabled={disabled}
           />
           <Input
-            label="Output Price per 1M tokens"
+            label="Output Price per 1M tokens (USD)"
             type="number"
             value={values.outputPrice}
             onChange={(e) => set('outputPrice', e.target.value)}
@@ -347,7 +347,7 @@ export function ModelSections({
             disabled={disabled}
           />
           <Input
-            label="Cached Input Price per 1M tokens"
+            label="Cached Input Price per 1M tokens (USD)"
             description="Leave empty to bill cached reads at the input price"
             type="number"
             value={values.cachedInputPrice}
@@ -356,7 +356,7 @@ export function ModelSections({
             disabled={disabled}
           />
           <Input
-            label="Cache Write Price per 1M tokens"
+            label="Cache Write Price per 1M tokens (USD)"
             description="Leave empty to use the input price"
             type="number"
             value={values.cacheWritePrice}

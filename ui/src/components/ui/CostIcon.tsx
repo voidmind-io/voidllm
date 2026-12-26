@@ -1,6 +1,6 @@
 import type { SVGProps } from 'react'
 
-/** A banknote, marking costs without naming a currency. */
+/** A banknote, marking costs. */
 export function CostIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <svg

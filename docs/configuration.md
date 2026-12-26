@@ -160,7 +160,7 @@ models:
       - dolphin
       - default
     max_context_tokens: 32000     # Informational, shown in UI
-    pricing:                      # In settings.currency, used for cost tracking and cost budgets
+    pricing:                      # In US dollars, used for cost tracking and cost budgets
       input_per_1m: 0.15          # Price per 1M input tokens
       output_per_1m: 0.60         # Price per 1M output tokens
       # cached_input_per_1m: 0.075  # Per 1M cached-read input tokens (default: input_per_1m)
@@ -297,22 +297,18 @@ name that matches only itself.
 - **Pricing.** The price of the entry is used when it sets one. Otherwise the cost comes from
   the built-in list price catalog by the concrete id (see [Cost budgets](#cost-budgets)).
   The price is fixed when the request is admitted, so a catalog refresh while it runs does
-  not change its cost. Catalog prices are USD: they are only used when `settings.currency`
-  is `USD`, in any other currency only the price set on the entry counts. The check covers
-  the deployments that can serve the requested endpoint. Cache savings in usage reports are
+  not change its cost. The check covers the deployments that can serve the requested endpoint. Cache savings in usage reports are
   not computed for ids served by a pattern entry.
   When a cost limit applies to the caller and the concrete model has no price, the request
   is rejected with `400 model_unpriced` ("this model has no price; ask an admin to set one")
   instead of being counted as free. Without a cost limit, or while cost budgets are not
-  enforced, the request is served and records no cost. When `settings.currency` is `USD`
-  (or unset), `GET /api/v1/budgets/status` lists such an entry under `catalog_priced_models`
+  enforced, the request is served and records no cost. `GET /api/v1/budgets/status` lists such an entry under `catalog_priced_models`
   instead of `unpriced_models`, and `GET /api/v1/pricing/suggestions` does not suggest a
   price for it. That means: priced per request from the official list where the concrete
   model is listed there; otherwise the request is rejected under cost limits, or counted
   as 0 without one. The status judges every deployment that serves the entry, and a concrete
   id granted one by one is judged against the deployments serving it. Pattern entries of self-hosted providers (`vllm`, `ollama`, `custom`) have no
-  catalog prices and stay in `unpriced_models`, as does every pattern entry without an
-  explicit price in another currency.
+  catalog prices and stay in `unpriced_models`.
 - **Health.** `/models` and connectivity probes work per entry as for any model. The
   functional probe needs a concrete model, so it is skipped unless `probe_model` is set (the
   id must match the pattern; it is the model id that costs a request per interval).
@@ -368,7 +364,7 @@ cost = fresh input tokens  x input_per_1m        / 1,000,000
 
 `cached_input_per_1m` and `cache_write_per_1m` fall back to `input_per_1m` when they are not set. The cost is stored with each usage event, so a price change applies to new requests only.
 
-Prices, cost reports and cost budgets are all in one currency, set with `settings.currency` (an ISO 4217 code such as `USD` or `EUR`, default `USD`). It is a label: VoidLLM does not convert between currencies, and changing it does not convert stored prices, limits or usage. Enter prices in the currency you set.
+All amounts are US dollars: model prices, cost reports and cost budgets. For a self-hosted model there is no list price, so the owner of the instance enters a price of their own in US dollars. The former `settings.currency` setting no longer exists. A config file that still has it starts as before; a value other than `USD` is logged as a warning and has no effect, so check prices and cost limits that were entered in another currency. Usage recorded in another currency is not converted and counts as dollars.
 
 Requests served by a [pattern entry](#pattern-entries) without a price of its own are priced from the list price catalog by the concrete model id; if the model is not in the catalog and a cost limit applies, the request is rejected with `400 model_unpriced`.
 
@@ -695,10 +691,6 @@ settings:
   # variable VOIDLLM_SETTINGS_UPDATE_CHECK (true/false) when the YAML leaves it
   # unset; a value in the YAML always wins.
   update_check: true
-
-  # Currency of model prices, cost reports and cost limits (ISO 4217, default USD).
-  # A label only: no exchange rates are applied.
-  currency: USD
 
   # Suggested list prices (data from models.dev, MIT). The bundled catalog is
   # always available; this setting only enables the daily online refresh.

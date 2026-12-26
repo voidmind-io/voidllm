@@ -9,8 +9,7 @@ import { AreaChart, DonutChart, HorizontalBar } from '../../components/ui/charts
 import { useMe } from '../../hooks/useMe'
 import { useUsage, useMyUsage, useCrossOrgUsage } from '../../hooks/useUsage'
 import type { UsageDataPoint } from '../../hooks/useUsage'
-import { formatNumber, formatTokens, shortenId } from '../../lib/utils'
-import { useCostFormatter } from '../../hooks/useCostFormatter'
+import { formatNumber, formatTokens, shortenId, formatCost } from '../../lib/utils'
 import { exportData } from '../../lib/export'
 import { isOrgAdmin } from '../../lib/roles'
 import { cacheHitRate, formatHitRate } from '../../lib/cache'
@@ -43,10 +42,7 @@ const GROUP_BY_HEADERS: Record<string, string> = {
   org: 'Org',
 }
 
-function buildColumns(
-  groupBy: string,
-  formatCost: (amount: number) => string,
-): Column<UsageDataPoint>[] {
+function buildColumns(groupBy: string): Column<UsageDataPoint>[] {
   return [
     {
       key: 'group_key',
@@ -183,7 +179,6 @@ export default function LLMUsagePage() {
   const [crossOrg, setCrossOrg] = useState(false)
 
   const { data: me } = useMe()
-  const formatCost = useCostFormatter()
   const orgId = me?.org_id ?? ''
   const isSystemAdmin = me?.is_system_admin === true
   const canViewOrgUsage = isOrgAdmin(me)
@@ -260,7 +255,7 @@ export default function LLMUsagePage() {
     return [...usage.data].sort((a, b) => b.total_tokens - a.total_tokens)
   }, [usage])
 
-  const columns = useMemo(() => buildColumns(groupBy, formatCost), [groupBy, formatCost])
+  const columns = useMemo(() => buildColumns(groupBy), [groupBy])
 
   const isDataLoading = !meLoaded || (isLoading && (crossOrgActive ? isSystemAdmin : canViewOrgUsage ? !!orgId : true))
 

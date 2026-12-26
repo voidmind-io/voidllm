@@ -49,7 +49,6 @@ const ME = {
   role: 'org_admin',
   org_id: 'org-1',
   is_system_admin: false,
-  currency: 'USD',
 }
 
 let patchBodies: Record<string, unknown>[] = []
@@ -83,7 +82,7 @@ beforeEach(() => {
       }
       if (url.includes('/license')) return json({ edition: 'pro', valid: true, features: ['cost_reports'] })
       if (url.includes('/budgets/status')) {
-        return json({ currency: 'USD', cost_enforced: true, unpriced_models: [], budgets: [], warnings: [] })
+        return json({ cost_enforced: true, unpriced_models: [], budgets: [], warnings: [] })
       }
       if (url.includes('/teams/')) return json({ ...TEAM, ...serverLimits })
       if (url.endsWith('/orgs/org-1')) return json({ ...ORG, ...serverLimits })

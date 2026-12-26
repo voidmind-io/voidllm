@@ -21,7 +21,6 @@ export interface BudgetEntry {
 }
 
 export interface BudgetStatus {
-  currency: string
   cost_enforced: boolean
   unpriced_models: string[]
   /** Pattern entries priced per request from the official list prices. */

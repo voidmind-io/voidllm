@@ -16,6 +16,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/modelpattern"
+	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 )
 
@@ -117,24 +118,12 @@ type priceSuggestionsResponse struct {
 	Data []priceSuggestion `json:"data"`
 	// UnpricedCount is the number of suggestions with reason "unpriced".
 	UnpricedCount int `json:"unpriced_count"`
-	// DiffersCount is the number of suggestions with reason "differs". It is
-	// always 0 when the instance currency is not USD.
+	// DiffersCount is the number of suggestions with reason "differs".
 	DiffersCount int `json:"differs_count"`
-	// Currency is the instance currency of the stored prices. List prices are USD.
+	// Currency is the currency of the stored and the list prices, always "USD".
 	Currency     string `json:"currency"`
 	Source       string `json:"source"`
 	SnapshotDate string `json:"snapshot_date"`
-}
-
-// currencyUSD is the currency of the list prices.
-const currencyUSD = "USD"
-
-// instanceCurrency returns the instance currency, USD when unset.
-func (h *Handler) instanceCurrency() string {
-	if h.Currency == "" {
-		return currencyUSD
-	}
-	return h.Currency
 }
 
 // catalog returns the active price catalog, falling back to the embedded one
@@ -413,10 +402,9 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 	if cat == nil {
 		return apierror.InternalError(c, errNoCatalog.Error())
 	}
-	currency := h.instanceCurrency()
 	resp := priceSuggestionsResponse{
 		Data:         []priceSuggestion{},
-		Currency:     currency,
+		Currency:     money.Currency,
 		Source:       cat.Source,
 		SnapshotDate: cat.SnapshotDate,
 	}
@@ -429,7 +417,7 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 			return apierror.InternalError(c, "failed to list models")
 		}
 		for i := range models {
-			if s, ok := suggestionFor(cat, &models[i], currency == currencyUSD); ok {
+			if s, ok := suggestionFor(cat, &models[i]); ok {
 				resp.Data = append(resp.Data, s)
 				if s.Reason == "unpriced" {
 					resp.UnpricedCount++
@@ -453,12 +441,10 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(resp)
 }
 
-// suggestionFor builds the suggestion for a stored model, if any. Stored prices
-// that differ from the list price are only reported when compareDiffs is true:
-// the list price is USD, so a comparison is meaningless in another currency.
-func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceSuggestion, bool) {
+// suggestionFor builds the suggestion for a stored model, if any.
+func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
 	if m.MatchPrefix && modelpattern.IsValidPattern(m.Name) {
-		if compareDiffs && pricing.ValidProvider(m.Provider) {
+		if pricing.ValidProvider(m.Provider) {
 			// Priced per request from the catalog, nothing to suggest.
 			return priceSuggestion{}, false
 		}
@@ -480,8 +466,6 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceS
 	case cur.InputPricePer1M == 0 && cur.OutputPricePer1M == 0 &&
 		cur.CachedInputPricePer1M == 0 && cur.CacheWritePricePer1M == 0:
 		reason = "unpriced"
-	case !compareDiffs:
-		return priceSuggestion{}, false
 	case priceDiffers(cur.InputPricePer1M, e.Input),
 		presentAndDiffers(cur.OutputPricePer1M, e.Output),
 		presentAndDiffers(cur.CachedInputPricePer1M, e.CachedInput),

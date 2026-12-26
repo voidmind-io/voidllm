@@ -157,8 +157,8 @@ budget runs out still finish, and they can take usage past the limit.
 
 ### Cost budgets
 
-`daily_cost_limit` and `monthly_cost_limit` are amounts in the instance
-currency (`settings.currency`, see [Configuration](../configuration.md#cost-budgets)).
+`daily_cost_limit` and `monthly_cost_limit` are amounts in US dollars
+(see [Configuration](../configuration.md#cost-budgets)).
 The cost of a request is the estimate from the model's configured pricing, the
 same figure the usage views show. A model without pricing adds no cost.
 

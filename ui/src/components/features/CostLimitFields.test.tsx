@@ -22,9 +22,9 @@ beforeEach(() => {
     vi.fn(async (url: string) => {
       if (url.includes('/license')) return json({ edition: 'x', valid: true, features })
       if (url.includes('/budgets/status')) {
-        return json({ currency: 'EUR', cost_enforced: true, unpriced_models: unpriced, catalog_priced_models: catalogPriced, budgets: [], warnings: [] })
+        return json({ cost_enforced: true, unpriced_models: unpriced, catalog_priced_models: catalogPriced, budgets: [], warnings: [] })
       }
-      return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false, currency: 'EUR' })
+      return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false })
     }),
   )
 })
@@ -54,11 +54,12 @@ function renderFields(props: { storedDaily?: string; storedMonthly?: string } = 
 }
 
 describe('CostLimitFields', () => {
-  it('renders editable inputs with the currency from the current user', async () => {
+  it('renders editable inputs labelled in US dollars', async () => {
     renderFields()
-    const daily = await screen.findByLabelText('Daily Cost Limit (EUR)')
+    const daily = await screen.findByLabelText('Daily Cost Limit (USD)')
+    await waitFor(() => expect(daily).toBeEnabled())
     expect(daily).toBeEnabled()
-    expect(screen.getByLabelText('Monthly Cost Limit (EUR)')).toBeEnabled()
+    expect(screen.getByLabelText('Monthly Cost Limit (USD)')).toBeEnabled()
     expect(screen.queryByText(/require.* license|without a .* license/)).not.toBeInTheDocument()
   })
 
@@ -98,7 +99,7 @@ describe('CostLimitFields', () => {
       'fetch',
       vi.fn(async (url: string) => {
         if (url.includes('/license')) return new Promise<Response>(() => {})
-        return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false, currency: 'EUR' })
+        return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false })
       }),
     )
     renderFields({ storedDaily: '25.00' })
@@ -108,18 +109,11 @@ describe('CostLimitFields', () => {
     expect(screen.queryByText(/not enforced/)).not.toBeInTheDocument()
   })
 
-  it('does not request budget status with polling for the currency', async () => {
-    renderFields()
-    await screen.findByLabelText('Daily Cost Limit (EUR)')
-    const urls = vi.mocked(fetch).mock.calls.map((c) => String(c[0]))
-    expect(urls.filter((u) => u.includes('/budgets/status')).length).toBeLessThanOrEqual(1)
-  })
-
   it('lists unpriced models', async () => {
     unpriced = ['llama3', 'mistral']
     renderFields()
     expect(
-      await screen.findByText('Requests to these models count as 0 toward cost limits: llama3, mistral'),
+      await screen.findByText('Requests to these models count as 0 toward cost limits: llama3, mistral. Through a wildcard entry, a model without a price is refused under a cost limit instead.'),
     ).toBeInTheDocument()
   })
 
@@ -127,7 +121,7 @@ describe('CostLimitFields', () => {
     unpriced = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']
     renderFields()
     expect(
-      await screen.findByText('Requests to these models count as 0 toward cost limits: m1, m2, m3, m4, m5 and 2 more'),
+      await screen.findByText('Requests to these models count as 0 toward cost limits: m1, m2, m3, m4, m5 and 2 more. Through a wildcard entry, a model without a price is refused under a cost limit instead.'),
     ).toBeInTheDocument()
   })
 
