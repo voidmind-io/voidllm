@@ -6,7 +6,7 @@ order: 6
 ---
 # Upgrading to 1.0
 
-This page is for every installation that runs a 0.0.x version, or a 1.0 alpha.
+This page is for every installation that runs a 0.0.x version, or a 1.0 alpha. What stays stable from 1.0 on is described in [Versioning and Stability](../versioning.md).
 
 ## Before You Start
 

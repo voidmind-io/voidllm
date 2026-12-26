@@ -257,6 +257,7 @@ This is the Claude Code format (it needs `"type": "http"`). Cursor uses the same
 | Docker | [Docker deployment](docs/deployment/docker.md) |
 | Kubernetes | [Helm chart](docs/deployment/kubernetes.md) |
 | Upgrading | [Upgrading to 1.0](docs/deployment/upgrading.md) |
+| Versioning | [What stays stable from 1.0](docs/versioning.md) |
 | Agent setup | [Let an AI agent set up your instance](docs/guides/agent-setup.md) |
 | Open WebUI | [Open WebUI + Ollama recipe](docs/deployment/open-webui.md) |
 | Providers | [OpenAI, Anthropic, Azure, Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM](docs/models/providers.md) |

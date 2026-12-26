@@ -12,6 +12,7 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 
 - [Quick Start](getting-started.md) - from `docker run` to first proxied request
 - [Configuration Reference](configuration.md) - all YAML settings with examples
+- [Versioning and Stability](versioning.md) - what stays stable from 1.0, beta features, fixes
 
 ## Deployment
 
