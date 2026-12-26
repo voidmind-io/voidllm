@@ -33,6 +33,12 @@ type Dialect interface {
 	// to canonical that no DEFAULT change is needed (the application write path
 	// always supplies an explicit, already-canonical value regardless).
 	CanonicalNowDefault() string
+	// ColumnCount returns a query that counts the columns with a given name
+	// (second parameter) in a given table (first parameter): 1 when the column
+	// exists, 0 otherwise. The table name is resolved the same way an
+	// unqualified name in an ALTER TABLE statement is, so a table of the same
+	// name in another schema is never looked at.
+	ColumnCount() string
 }
 
 // SQLiteDialect implements Dialect for SQLite.
@@ -62,6 +68,12 @@ func (SQLiteDialect) ParseableTimestamp(col string) string {
 // CanonicalNowDefault returns "" — SQLite's existing CURRENT_TIMESTAMP default
 // needs no dialect-specific replacement; see the Dialect interface doc.
 func (SQLiteDialect) CanonicalNowDefault() string { return "" }
+
+// ColumnCount reads the table's column list through pragma_table_info. SQLite
+// compares column names without case, so the lookup does too.
+func (SQLiteDialect) ColumnCount() string {
+	return "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ? COLLATE NOCASE"
+}
 
 // PostgresDialect implements Dialect for PostgreSQL.
 type PostgresDialect struct{}
@@ -97,4 +109,11 @@ func (PostgresDialect) ParseableTimestamp(col string) string {
 // rendering.
 func (PostgresDialect) CanonicalNowDefault() string {
 	return `to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`
+}
+
+// ColumnCount reads pg_attribute for the one table that to_regclass finds on
+// the search_path.
+func (PostgresDialect) ColumnCount() string {
+	return "SELECT COUNT(*) FROM pg_catalog.pg_attribute " +
+		"WHERE attrelid = to_regclass($1) AND attname = $2 AND NOT attisdropped"
 }

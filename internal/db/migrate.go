@@ -57,6 +57,7 @@ type goMigration struct {
 var goMigrations = []goMigration{
 	{name: "0018_canonical_event_timestamps.go", fn: normalizeEventTimestamps},
 	{name: "0033_canonical_retention_timestamps.go", fn: normalizeRetentionTimestamps},
+	{name: "0039_repair_code_mode_columns.go", fn: repairCodeModeColumns},
 }
 
 // migrationLockKey is the PostgreSQL advisory lock key used to serialize
