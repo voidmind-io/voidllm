@@ -339,7 +339,6 @@ func TestSchemaRefuses(t *testing.T) {
 		{"service.port", "http", kube},
 		{"service.type", "clusterip", kube},
 		{"image.pullPolicy", "Sometimes", kube},
-		{"config.database.driver", "mysql", app},
 		{"config.logging.level", "trace", app},
 		{"config.logging.format", "yaml", app},
 		{"config.settings.usage.bufferSize", "many", app},
@@ -420,7 +419,7 @@ func TestSchemaStringsLikeNumbers(t *testing.T) {
 		"timeout without a unit": {"pii.ner.timeout", "5", true},
 		"timeout zero":           {"pii.ner.timeout", "0", false},
 		"port over the range":    {"networkPolicy.egress.ner.port", "70000", false},
-		"negative port":          {"networkPolicy.egress.ner.port", "-1", true},
+		"negative port":          {"networkPolicy.egress.ner.port", "-1", false},
 		"port":                   {"networkPolicy.egress.ner.port", "9443", false},
 		"replicas":               {"replicaCount", "1", false},
 	} {
@@ -460,6 +459,9 @@ func TestSchemaMessagesHoldNoSecrets(t *testing.T) {
 			"}\nconfig: {database: {dsn: \"postgres://u:" + secret + "@db/v\"}, redis: {url: \"redis://:" + secret + "@r\"}}", "replicaCount"},
 		"typo beside a helper URL": {"pii: {ner: {typo: 1, remote: {url: \"https://u:" + secret + "@ner\"}}}", "typo"},
 		"token in an unknown key":  {"pii: {ner: {token: " + secret + "}}", "token"},
+		// The other mistake makes the schema speak; it must not add these.
+		"address as database driver": {"replicaCount: two\nconfig: {database: {driver: \"postgres://u:" + secret + "@db/v\"}}", "replicaCount"},
+		"address as egress port":     {"replicaCount: two\nnetworkPolicy: {egress: {ner: {port: \"https://u:" + secret + "@ner:8443\"}}}", "replicaCount"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

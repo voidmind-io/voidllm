@@ -89,7 +89,7 @@ config:
     # -- Take the Redis URL from the REDIS_URL key of secrets.existingSecret
     # instead of config.redis.url.
     urlFromSecret: false
-    # -- Key prefix for all Redis keys. Used when redis subchart is enabled.
+    # -- Key prefix for all Redis keys.
     keyPrefix: "voidllm:"
 
   logging:
@@ -404,10 +404,6 @@ securityContext:
     drop: [ALL]
 
 # ---------------------------------------------------------------------------
-# Optional subcharts
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
 # Istio (optional)
 # ---------------------------------------------------------------------------
 istio:
@@ -433,10 +429,11 @@ istio:
       - voidllm.example.com
 
 # ---------------------------------------------------------------------------
-# Optional subcharts
+# In-cluster PostgreSQL and Redis (optional, installed separately)
 # ---------------------------------------------------------------------------
 
-# -- Bitnami PostgreSQL subchart
+# -- Connect to a PostgreSQL reachable as <fullname>-postgresql. The chart does
+# not install it.
 postgresql:
   enabled: false
   auth:
@@ -450,7 +447,8 @@ postgresql:
     persistence:
       size: 10Gi
 
-# -- Bitnami Redis subchart (Enterprise feature). Without an Enterprise license
+# -- Connect to a Redis reachable as <fullname>-redis-master (Enterprise
+# feature). The chart does not install it. Without an Enterprise license
 # VoidLLM ignores Redis and runs single-instance (limits and budgets per pod).
 redis:
   enabled: false
@@ -518,8 +516,10 @@ networkPolicy:
       #   - ipBlock:
       #       cidr: 169.254.20.10/32
       extraTo: []
-    # -- External PostgreSQL / Redis addresses (CIDR) and ports. The in-cluster
-    # subcharts are allowed by pod selector automatically.
+    # -- External PostgreSQL / Redis addresses (CIDR) and ports. With
+    # postgresql.enabled or redis.enabled, pods labelled app.kubernetes.io/name
+    # postgresql or redis and app.kubernetes.io/instance <release name> are
+    # allowed by pod selector.
     postgresCIDRs: []
     postgresPort: 5432
     redisCIDRs: []

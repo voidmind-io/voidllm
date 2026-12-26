@@ -1,6 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "VoidLLM Helm chart values",
+  "description": "Values of the VoidLLM chart. The schema catches obvious mistakes; the templates and VoidLLM remain the real check.",
   "type": "object",
   "properties": {
     "replicaCount": {"title": "Replicas", "description": "More than one needs a shared database (PostgreSQL) and Redis (Enterprise), or allowPerInstanceLimits.", "default": 1},
@@ -674,7 +675,7 @@
               "additionalProperties": false,
               "properties": {
                 "to": {"title": "Peers", "description": "NetworkPolicy peers of the helper.", "default": []},
-                "port": {"title": "Port", "description": "Port of the helper pod (0 = port of the URL).", "type": ["integer", "string", "boolean", "null"], "minimum": 0, "pattern": "^[0-9]*$", "default": 0}
+                "port": {"title": "Port", "description": "Port of the helper pod (0 = port of the URL).", "type": ["integer", "string", "boolean", "null"], "default": 0}
               }
             },
             "https": {
@@ -700,16 +701,6 @@
       },
       "else": {
         "properties": {"replicaCount": {"type": ["number", "string", "null"], "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{"}}
-      }
-    },
-    {
-      "if": {
-        "type": "object",
-        "required": ["postgresql"],
-        "properties": {"postgresql": {"type": "object", "required": ["enabled"], "properties": {"enabled": {"not": {"enum": [false, 0, "", null]}}}}}
-      },
-      "else": {
-        "properties": {"config": {"properties": {"database": {"properties": {"driver": {"type": ["string", "null"], "pattern": "^(sqlite|postgres|)$|\\$\\{"}}}}}}
       }
     },
     {

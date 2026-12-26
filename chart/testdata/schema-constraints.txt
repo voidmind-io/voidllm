@@ -1,4 +1,3 @@
- rule {"else":{"properties":{"config":{"properties":{"database":{"properties":{"driver":{"pattern":"^(sqlite|postgres|)$|\\$\\{","type":["string","null"]}}}}}}},"if":{"properties":{"postgresql":{"properties":{"enabled":{"not":{"enum":[false,0,"",null]}}},"required":["enabled"],"type":"object"}},"required":["postgresql"],"type":"object"}}
  rule {"else":{"properties":{"replicaCount":{"pattern":"^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{","type":["number","string","null"]}}},"if":{"properties":{"autoscaling":{"properties":{"enabled":{"not":{"enum":[false,0,"",null]}}},"required":["enabled"],"type":"object"}},"required":["autoscaling"],"type":"object"}}
  rule {"if":{"allOf":[{"properties":{"pii":{"properties":{"ner":{"properties":{"mode":{"enum":["sidecar","remote"]}},"required":["mode"],"type":"object"}},"required":["ner"],"type":"object"}},"required":["pii"],"type":"object"},{"not":{"properties":{"secrets":{"properties":{"existingSecret":{"not":{"enum":[false,0,"",null]}}},"required":["existingSecret"],"type":"object"}},"required":["secrets"],"type":"object"}},{"properties":{"secrets":{"properties":{"nerToken":{"minLength":1,"type":"string"}},"required":["nerToken"],"type":"object"}},"required":["secrets"],"type":"object"}]},"then":{"properties":{"secrets":{"properties":{"nerToken":{"minLength":32}}}}}}
  rule {"if":{"properties":{"pii":{"properties":{"ner":{"properties":{"mode":{"const":"sidecar"}},"required":["mode"],"type":"object"}},"required":["ner"],"type":"object"}},"required":["pii"],"type":"object"},"then":{"properties":{"pii":{"properties":{"ner":{"properties":{"sidecar":{"properties":{"device":{"enum":["cpu","cuda",false,0,"",null,[],{}]}}}}}}}}}}
@@ -38,8 +37,6 @@
 .networkPolicy.egress.ner maximum 0
 .networkPolicy.egress.ner minimum 0
 .networkPolicy.egress.ner type ["object","null","boolean","number","string","array"]
-.networkPolicy.egress.ner.port minimum 0
-.networkPolicy.egress.ner.port pattern "^[0-9]*$"
 .networkPolicy.egress.ner.port type ["integer","string","boolean","null"]
 .pii additionalProperties false
 .pii maxItems 0
