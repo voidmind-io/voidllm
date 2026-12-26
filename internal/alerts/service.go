@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/voidmind-io/voidllm/internal/budgetstatus"
+	"github.com/voidmind-io/voidllm/internal/money"
 
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
@@ -82,8 +83,6 @@ type Config struct {
 	EncryptionKey []byte
 	// Sender delivers the alerts. Required.
 	Sender *Sender
-	// Currency is the ISO 4217 code of cost values.
-	Currency string
 	// Log is the logger; nil means slog.Default.
 	Log *slog.Logger
 	// Clock returns the current time; nil means time.Now. It must match the
@@ -356,7 +355,7 @@ func (s *Service) claim(ctx context.Context, org *db.Org, ch db.BudgetAlertChann
 		SentAt: s.cfg.Clock().UTC().Format(time.RFC3339),
 	}
 	if e.Metric == "cost" {
-		p.Currency = s.cfg.Currency
+		p.Currency = money.Currency
 	}
 	raw, err := jsonx.Marshal(p)
 	if err != nil {
@@ -501,6 +500,10 @@ func (s *Service) deliver(ev *db.BudgetAlertEvent, token string) {
 	if err := jsonx.Unmarshal([]byte(ev.Payload), &p); err != nil {
 		s.complete(ev, token, db.BudgetAlertStatusFailed, prior, codeInvalidPayload, time.Time{})
 		return
+	}
+	// An alert queued by an earlier version may name another currency.
+	if p.Currency != "" {
+		p.Currency = money.Currency
 	}
 	body, err := BuildBody(ch.Kind, p)
 	if err != nil {

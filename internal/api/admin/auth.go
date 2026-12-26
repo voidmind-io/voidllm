@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"log/slog"
 	"time"
@@ -63,8 +64,7 @@ type meResponse struct {
 	Role          string `json:"role"`
 	OrgID         string `json:"org_id,omitempty"`
 	IsSystemAdmin bool   `json:"is_system_admin"`
-	// Currency is the ISO 4217 code that cost limits and model prices are
-	// denominated in (settings.currency). Read-only.
+	// Currency is the currency of cost limits and model prices, always "USD".
 	Currency string `json:"currency"`
 	// MCPPersonalServersEnabled reports whether the caller's current
 	// organization allows members to create personal MCP servers. Populated
@@ -321,7 +321,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			Role:          role,
 			OrgID:         orgID,
 			IsSystemAdmin: user.IsSystemAdmin,
-			Currency:      h.Currency,
+			Currency:      money.Currency,
 
 			MCPPersonalServersEnabled: personalEnabled,
 			Teams:                     teams,
@@ -621,7 +621,7 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		Role:                      keyInfo.Role,
 		OrgID:                     keyInfo.OrgID,
 		IsSystemAdmin:             user.IsSystemAdmin,
-		Currency:                  h.Currency,
+		Currency:                  money.Currency,
 		MCPPersonalServersEnabled: personalEnabled,
 		Teams:                     teams,
 	})

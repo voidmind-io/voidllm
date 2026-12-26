@@ -13,6 +13,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/budgetstatus"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 )
@@ -36,21 +37,19 @@ type budgetStatusEntry = budgetstatus.Entry
 
 // budgetStatusResponse is the JSON envelope returned by BudgetStatus.
 type budgetStatusResponse struct {
-	// Currency is the ISO 4217 code that cost values are denominated in.
+	// Currency is the currency of all cost values, always "USD".
 	Currency string `json:"currency"`
 	// CostEnforced reports whether the license enforces cost budgets.
 	CostEnforced bool `json:"cost_enforced"`
 	// UnpricedModels lists the models without any configured price; their
 	// requests count as zero cost. A pattern entry (name ending with "*")
-	// without a price is listed too when the instance currency is not USD or
-	// the entry's provider has no list prices (self-hosted providers).
+	// without a price is listed too when the entry's provider has no list
+	// prices (self-hosted providers).
 	UnpricedModels []string `json:"unpriced_models"`
 	// CatalogPricedModels lists the pattern entries without a price of their
 	// own that are priced per request from the official list price catalog by
-	// the concrete model id. It is always present and only filled when the
-	// instance currency is USD (or unset), because list prices are USD. A
-	// request for a model the catalog does not list is rejected while a cost
-	// limit applies.
+	// the concrete model id. It is always present. A request for a model the
+	// catalog does not list is rejected while a cost limit applies.
 	CatalogPricedModels []string `json:"catalog_priced_models"`
 	// Budgets lists the visible budgets, highest percent first.
 	Budgets []budgetStatusEntry `json:"budgets"`
@@ -111,7 +110,7 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 
 	unpriced, catalogPriced := h.unpricedModels(keyInfo)
 	resp := budgetStatusResponse{
-		Currency:            h.Currency,
+		Currency:            money.Currency,
 		CostEnforced:        h.License != nil && license.CostBudgetsEnabled(h.License.Load()),
 		UnpricedModels:      unpriced,
 		CatalogPricedModels: catalogPriced,
@@ -166,16 +165,14 @@ func (h *Handler) budgetNow() time.Time {
 // are all zero and that the caller may access, using the same access check as
 // /me/available-models, split in two lists. The first holds the models that
 // really have no price. The second holds the pattern entries that have none of
-// their own but are priced per request from the list price catalog: only when
-// the instance currency is USD (the currency of the catalog) and the entry's
-// provider has catalog prices. Neither result is nil.
+// their own but are priced per request from the list price catalog, because
+// the entry's provider has catalog prices. Neither result is nil.
 func (h *Handler) unpricedModels(caller *auth.KeyInfo) (unpriced, catalogPriced []string) {
 	unpriced = []string{}
 	catalogPriced = []string{}
 	if h.Registry == nil {
 		return unpriced, catalogPriced
 	}
-	listPrices := h.instanceCurrency() == currencyUSD
 	for _, m := range h.Registry.AllModels() {
 		if hasExplicitModelPrice(m.Pricing) {
 			continue
@@ -183,7 +180,7 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) (unpriced, catalogPriced 
 		if h.AccessCache != nil && !h.AccessCache.Check(caller.OrgID, caller.TeamID, caller.ID, m.Name, m.Name) {
 			continue
 		}
-		if m.IsPattern() && listPrices && catalogServes(m) {
+		if m.IsPattern() && catalogServes(m) {
 			catalogPriced = append(catalogPriced, m.Name)
 			continue
 		}
@@ -196,7 +193,7 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) (unpriced, catalogPriced 
 		if hasExplicitModelPrice(g.Pricing) {
 			continue
 		}
-		if listPrices && cat != nil && catalogPricesAll(cat, g) {
+		if cat != nil && catalogPricesAll(cat, g) {
 			continue
 		}
 		unpriced = append(unpriced, g.ConcreteID())

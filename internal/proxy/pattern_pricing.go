@@ -92,14 +92,9 @@ func hasExplicitPrice(m Model) bool {
 	return pr.InputPer1M > 0 || pr.OutputPer1M > 0 || pr.CachedInputPer1M > 0 || pr.CacheWritePer1M > 0
 }
 
-// currencyUSD is the currency of the list price catalog.
-const currencyUSD = "USD"
-
 // listPrice returns the catalog price of a concrete model id for a provider.
-// Catalog prices are USD, so they are only used when the instance currency is
-// USD (or unset); in any other currency only explicit prices count.
 func (p *ProxyHandler) listPrice(provider, id string) (config.PricingConfig, bool) {
-	if p.PriceCatalog == nil || (p.Currency != "" && p.Currency != currencyUSD) {
+	if p.PriceCatalog == nil {
 		return config.PricingConfig{}, false
 	}
 	return p.priceMemo.lookup(p.PriceCatalog.Catalog(), provider, id)

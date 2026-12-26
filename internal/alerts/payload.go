@@ -61,7 +61,7 @@ type Payload struct {
 	Used string `json:"used"`
 	// Limit is the budget limit, formatted like Used.
 	Limit string `json:"limit"`
-	// Currency is the ISO 4217 code of cost values; empty for tokens.
+	// Currency is "USD" for cost values and empty for tokens.
 	Currency string `json:"currency,omitempty"`
 	// ResetsAt is the end of the budget window (UTC, RFC3339).
 	ResetsAt string `json:"resets_at"`

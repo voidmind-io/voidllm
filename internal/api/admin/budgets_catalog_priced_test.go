@@ -28,34 +28,18 @@ func TestBudgetStatus_CatalogPricedModels(t *testing.T) {
 		}},
 		{Name: "exact-unpriced", Provider: "anthropic", BaseURL: "http://localhost:1"},
 	}
-	tests := []struct {
-		name         string
-		currency     string
-		wantUnpriced []string
-		wantCatalog  []string
-	}{
-		{"usd", "USD", []string{"exact-unpriced", "local-*", "mixed-*"}, []string{"claude-*", "cloud-*"}},
-		{"unset currency counts as usd", "", []string{"exact-unpriced", "local-*", "mixed-*"}, []string{"claude-*", "cloud-*"}},
-		{"eur lists every unpriced pattern as unpriced", "EUR", []string{"claude-*", "cloud-*", "exact-unpriced", "local-*", "mixed-*"}, []string{}},
+	f := newBudgetFixture(t, "BudgetCatalogPriced", true, now, models)
+	got := f.status(t, f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "cp", UserID: f.userB.ID}))
+	if want := []string{"exact-unpriced", "local-*", "mixed-*"}; !equalStrings(got.UnpricedModels, want) {
+		t.Errorf("unpriced_models = %v, want %v", got.UnpricedModels, want)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newBudgetFixture(t, "BudgetCatalogPriced"+tc.name, true, now, models)
-			f.handler.Currency = tc.currency
-			got := f.status(t, f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "cp", UserID: f.userB.ID}))
-			if !equalStrings(got.UnpricedModels, tc.wantUnpriced) {
-				t.Errorf("unpriced_models = %v, want %v", got.UnpricedModels, tc.wantUnpriced)
-			}
-			if got.CatalogPricedModels == nil || !equalStrings(got.CatalogPricedModels, tc.wantCatalog) {
-				t.Errorf("catalog_priced_models = %v, want %v", got.CatalogPricedModels, tc.wantCatalog)
-			}
-			for _, name := range append(append([]string{}, got.UnpricedModels...), got.CatalogPricedModels...) {
-				if name == "gpt-*" || name == "mistral-*" {
-					t.Errorf("explicitly priced entry %q is listed", name)
-				}
-			}
-		})
+	if want := []string{"claude-*", "cloud-*"}; got.CatalogPricedModels == nil || !equalStrings(got.CatalogPricedModels, want) {
+		t.Errorf("catalog_priced_models = %v, want %v", got.CatalogPricedModels, want)
+	}
+	for _, name := range append(append([]string{}, got.UnpricedModels...), got.CatalogPricedModels...) {
+		if name == "gpt-*" || name == "mistral-*" {
+			t.Errorf("explicitly priced entry %q is listed", name)
+		}
 	}
 }
 

@@ -17,6 +17,8 @@ import (
 	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/pkg/sanitize"
 	"gopkg.in/yaml.v3"
+
+	"github.com/voidmind-io/voidllm/internal/money"
 )
 
 // Config is the top-level configuration structure for VoidLLM.
@@ -692,9 +694,6 @@ func (c MCPConfig) EffectiveStreamMaxBytes() int64 {
 // hit, not an edge case.
 const defaultToolCacheTTL = time.Hour
 
-// DefaultCurrency is the currency used when settings.currency is not set.
-const DefaultCurrency = "USD"
-
 // EffectiveToolCacheTTL returns the resolved freshness window mcp.ToolCache
 // falls back to for an upstream that sent no CacheableResult ttlMs hint: the
 // configured value (including an explicit 0, meaning entries never expire)
@@ -1120,10 +1119,11 @@ type SettingsConfig struct {
 	BudgetAlerts   BudgetAlertsConfig   `yaml:"budget_alerts"`
 	// Pricing configures the suggested list price catalog.
 	Pricing PricingCatalogConfig `yaml:"pricing"`
-	// Currency is the ISO 4217 code (three uppercase letters, default "USD")
-	// that model prices and cost limits are denominated in. It is a label
-	// only: no exchange rates are applied and changing it converts nothing.
-	Currency string `yaml:"currency" json:"currency"`
+	// Currency is a retired setting: all amounts are US dollars. It is read
+	// only so that an old config file which names another currency gets a
+	// warning at start. It has no other effect. It is a yaml.Node so that no
+	// value of it can stop the start.
+	Currency yaml.Node `yaml:"currency" json:"-"`
 	// FallbackMaxDepth limits how deep the model fallback chain can recurse
 	// per request. Valid range 0 to 10; the default 0 disables fallback and a
 	// negative value is read as 3. Ignored when no model has fallback
@@ -1328,6 +1328,7 @@ func Load(path string) (*Config, bool, error) {
 		return nil, false, fmt.Errorf("config: %w", err)
 	}
 	warnIgnoredDatabaseEnv(&cfg)
+	warnRetiredCurrency(&cfg)
 	cfg.setDefaults()
 
 	// If license_file is set and the inline license key is empty, read the
@@ -1436,6 +1437,26 @@ func applyUpdateCheckEnv(cfg *Config) error {
 		return err
 	}
 	return applyBoolEnv(&cfg.Settings.Network.ProxyGuardedDestinations, proxyGuardedDestinationEnv, "settings.network.proxy_guarded_destinations")
+}
+
+// warnRetiredCurrency logs a warning when the YAML still names a currency
+// other than US dollars in settings.currency. An empty value or USD in any
+// case stays silent.
+func warnRetiredCurrency(cfg *Config) {
+	node := &cfg.Settings.Currency
+	for node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	switch {
+	case node.Kind == 0, node.ShortTag() == "!!null":
+		return
+	case node.Kind == yaml.ScalarNode:
+		if v := strings.TrimSpace(node.Value); v == "" || strings.EqualFold(v, money.Currency) {
+			return
+		}
+	}
+	slog.Warn("config: settings.currency no longer exists, all amounts are US dollars; " +
+		"check prices and cost limits that were entered in another currency")
 }
 
 // warnIgnoredDatabaseEnv logs a warning when the YAML leaves the database DSN
@@ -1584,10 +1605,6 @@ func (c *Config) setDefaults() {
 	// "disabled" value and must not be overwritten to the default.
 	if c.Settings.FallbackMaxDepth < 0 {
 		c.Settings.FallbackMaxDepth = 3
-	}
-
-	if c.Settings.Currency == "" {
-		c.Settings.Currency = DefaultCurrency
 	}
 
 	// Bootstrap

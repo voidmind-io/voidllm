@@ -347,7 +347,7 @@ Orgs, teams and API keys accept the same limit fields on create (`POST`) and upd
 | `requests_per_minute`, `requests_per_day` | integer | Request rate limits |
 | `tokens_per_minute` | integer | Tokens per clock minute, cached prompt-cache reads not counted |
 | `daily_token_limit`, `monthly_token_limit` | integer | Token budgets |
-| `daily_cost_limit`, `monthly_cost_limit` | decimal string | Cost budgets in the instance currency (`settings.currency`) |
+| `daily_cost_limit`, `monthly_cost_limit` | decimal string | Cost budgets in US dollars |
 
 `0` means unlimited for every field. Who may set which level is described in [RBAC](../security/rbac.md#who-may-set-limits).
 
@@ -395,10 +395,10 @@ curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID \
 
 | Field | Meaning |
 |---|---|
-| `currency` | ISO 4217 code of all cost values (`settings.currency`) |
+| `currency` | Currency of all cost values, always `USD` |
 | `cost_enforced` | Whether the current license enforces cost budgets. When `false`, cost budgets are listed but not enforced |
 | `unpriced_models` | Models the caller may use that have no price configured. Their requests count as zero cost |
-| `catalog_priced_models` | Pattern entries (for example `claude-*`) the caller may use that have no price of their own but are priced per request from the official list price catalog where the concrete model is listed there (otherwise the request is rejected under cost limits, or counted as 0). Every deployment that serves the entry must be covered by the catalog. Always present, empty when `currency` is not `USD` or no such entry exists |
+| `catalog_priced_models` | Pattern entries (for example `claude-*`) the caller may use that have no price of their own but are priced per request from the official list price catalog where the concrete model is listed there (otherwise the request is rejected under cost limits, or counted as 0). Every deployment that serves the entry must be covered by the catalog. Always present, empty when no such entry exists |
 | `budgets` | One entry per budget (scope, metric and window), highest `percent` first |
 | `budgets[].scope` | `org`, `team`, `user` or `key` |
 | `budgets[].metric` | `tokens` or `cost` |

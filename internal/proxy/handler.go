@@ -95,10 +95,7 @@ type ProxyHandler struct {
 	// PriceCatalog supplies list prices for requests served by pattern entries
 	// that carry no explicit price. A nil value leaves such requests unpriced.
 	PriceCatalog PriceCatalogSource
-	// Currency is the instance currency (settings.currency). Catalog prices
-	// are USD and are only used when it is USD or empty.
-	Currency  string
-	priceMemo priceMemo
+	priceMemo    priceMemo
 }
 
 // NewProxyHandler constructs a ProxyHandler with a pre-configured HTTP client.

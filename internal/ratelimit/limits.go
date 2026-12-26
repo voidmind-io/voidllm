@@ -17,10 +17,10 @@ type Limits struct {
 	// Zero means unlimited.
 	MonthlyTokenLimit int64
 	// DailyCostLimit is the maximum cost allowed per calendar day (UTC), in
-	// micro-units of the configured currency. Zero means unlimited.
+	// micro-units of a US dollar. Zero means unlimited.
 	DailyCostLimit int64
 	// MonthlyCostLimit is the maximum cost allowed per calendar month (UTC), in
-	// micro-units of the configured currency. Zero means unlimited.
+	// micro-units of a US dollar. Zero means unlimited.
 	MonthlyCostLimit int64
 	// TokensPerMinute is the maximum number of tokens (cached prompt-cache reads
 	// excluded) allowed per minute. Zero means unlimited.

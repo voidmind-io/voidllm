@@ -484,10 +484,8 @@ definitions:
         description: |-
           CatalogPricedModels lists the pattern entries without a price of their
           own that are priced per request from the official list price catalog by
-          the concrete model id. It is always present and only filled when the
-          instance currency is USD (or unset), because list prices are USD. A
-          request for a model the catalog does not list is rejected while a cost
-          limit applies.
+          the concrete model id. It is always present. A request for a model the
+          catalog does not list is rejected while a cost limit applies.
         items:
           type: string
         type: array
@@ -495,15 +493,14 @@ definitions:
         description: CostEnforced reports whether the license enforces cost budgets.
         type: boolean
       currency:
-        description: Currency is the ISO 4217 code that cost values are denominated
-          in.
+        description: Currency is the currency of all cost values, always "USD".
         type: string
       unpriced_models:
         description: |-
           UnpricedModels lists the models without any configured price; their
           requests count as zero cost. A pattern entry (name ending with "*")
-          without a price is listed too when the instance currency is not USD or
-          the entry's provider has no list prices (self-hosted providers).
+          without a price is listed too when the entry's provider has no list
+          prices (self-hosted providers).
         items:
           type: string
         type: array
@@ -1672,9 +1669,8 @@ definitions:
   internal_api_admin.meResponse:
     properties:
       currency:
-        description: |-
-          Currency is the ISO 4217 code that cost limits and model prices are
-          denominated in (settings.currency). Read-only.
+        description: Currency is the currency of cost limits and model prices, always
+          "USD".
         type: string
       display_name:
         type: string
@@ -2734,17 +2730,15 @@ definitions:
   internal_api_admin.priceSuggestionsResponse:
     properties:
       currency:
-        description: Currency is the instance currency of the stored prices. List
-          prices are USD.
+        description: Currency is the currency of the stored and the list prices, always
+          "USD".
         type: string
       data:
         items:
           $ref: '#/definitions/internal_api_admin.priceSuggestion'
         type: array
       differs_count:
-        description: |-
-          DiffersCount is the number of suggestions with reason "differs". It is
-          always 0 when the instance currency is not USD.
+        description: DiffersCount is the number of suggestions with reason "differs".
         type: integer
       snapshot_date:
         type: string
