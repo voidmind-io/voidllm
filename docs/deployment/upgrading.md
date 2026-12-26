@@ -137,7 +137,7 @@ Check the parts that apply to you:
 The changes above for [models](#models-and-voidllmyaml), [users](#users-teams-and-roles) and [MCP servers](#mcp-servers) apply. In addition:
 
 - **Audit log entries** carry the `org_id` of the organization that was changed, not of the person who made the change. Older entries are not rewritten. If you export or filter the audit log, see [Which organization an entry belongs to](../enterprise/audit.md#which-organization-an-entry-belongs-to).
-- **`GET /api/v1/license`** no longer lists `custom_roles`, which was never a feature. Keys that carry it stay valid.
+- **`GET /api/v1/license`** reports `plan: "pro"` for Pro keys, which were reported as `enterprise` before. It no longer lists `custom_roles`, which was never a feature. Keys that carry it stay valid.
 
 ### Paid license
 
@@ -147,6 +147,7 @@ This concerns installations with a Pro, Enterprise or trial license.
   - *You notice it:* with `settings.fallback_max_depth` above `0`, requests of a model that is unavailable now go to its fallback model, possibly at another provider and price.
   - *Do:* before the upgrade, check every `fallback` line in the file and remove those you do not want. A stored fallback is changed in the UI or the API, see [Load Balancing](../models/load-balancing.md).
 - **A paid key in the configuration replaces a stored trial**, if it was issued after the trial. Otherwise a key stored in the database still wins over the configured one, and a warning at startup says so when a stored paid key hides a different one.
+- **Several instances:** while old and new instances run side by side, an old one can write an older license key back. Upgrade all of them, then check System -> License.
 
 ### PII filter
 
