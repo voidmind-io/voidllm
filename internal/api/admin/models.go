@@ -1906,7 +1906,7 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // request points to the destination the key is stored for.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider to verify URL and API key without persisting any data: with its models list, or for azure, vertex, gemini and bedrock with a minimal chat request. model_name is required for gemini and vertex, azure_deployment for azure, bedrock_model_id for bedrock. With model_id and without api_key (absent or empty) the stored key of that model is used, only when provider and address (for Bedrock without base_url also region) are the saved ones, compared as on saving; if a key is stored and they differ, no request is sent and success is false. A model without a stored key is tested without one. In this case an unknown or deleted model_id answers 404; with an api_key model_id is ignored. A typed api_key always wins. Testing changes nothing. Redirects are not followed. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
+// @Description  Probes the provider to verify URL and API key without persisting any data: with its models list, or for azure, vertex, gemini and bedrock with a minimal chat request. model_name is required for gemini and vertex, azure_deployment for azure, bedrock_model_id for bedrock. With model_id and without api_key (absent or empty) the stored key of that model is used, only when provider and address (for Bedrock without base_url also region) are the saved ones, compared as on saving; if a key is stored and they differ, no request is sent and success is false. A model without a stored key is tested without one. In this case an unknown or deleted model_id answers 404; with an api_key model_id is ignored. A typed api_key always wins. Testing changes nothing. Redirects are not followed: a 3xx answer is reported with success false. azure_deployment, gcp_project and gcp_location must not contain / \ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -2099,6 +2099,16 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 		return c.JSON(testConnectionResponse{
 			Success: false,
 			Message: "authentication failed (HTTP " + strconv.Itoa(resp.StatusCode) + ")",
+		})
+	}
+
+	// A redirect is not followed, so neither the address nor the key has been
+	// verified. The Location header is not repeated: it can carry credentials.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return c.JSON(testConnectionResponse{
+			Success: false,
+			Message: "the address redirects (HTTP " + strconv.Itoa(resp.StatusCode) +
+				"), which is not followed; enter the final address",
 		})
 	}
 
