@@ -64,7 +64,6 @@ func newCostFixture(t *testing.T, name string, licensed bool) *costFixture {
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,
 		License:    license.NewHolder(license.Verify("", licensed)),
-		Currency:   "EUR",
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	app := fiber.New()
@@ -419,8 +418,8 @@ func TestMe_ExposesCurrency(t *testing.T) {
 	if status != fiber.StatusOK {
 		t.Fatalf("me status = %d, body %v", status, body)
 	}
-	if body["currency"] != "EUR" {
-		t.Errorf("currency = %v, want EUR", body["currency"])
+	if body["currency"] != "USD" {
+		t.Errorf("currency = %v, want USD", body["currency"])
 	}
 }
 

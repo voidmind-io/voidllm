@@ -95,7 +95,7 @@ Create a workflow with the trigger "When a Teams webhook request is received" an
   "percent": 83.5,
   "used": "8.35",
   "limit": "10.00",
-  "currency": "EUR",
+  "currency": "USD",
   "resets_at": "2026-12-04T00:00:00Z",
   "sent_at": "2026-12-03T14:02:11Z"
 }
@@ -112,7 +112,7 @@ Create a workflow with the trigger "When a Teams webhook request is received" an
 | `threshold` | The configured percentage that was reached |
 | `percent` | Actual usage, can exceed 100 |
 | `used`, `limit` | Token counts as integers, cost as decimal amounts |
-| `currency` | ISO 4217 code, only present for `cost` |
+| `currency` | Always `USD`, only present for `cost` |
 | `resets_at` | End of the budget window |
 | `sent_at` | When the alert was created |
 

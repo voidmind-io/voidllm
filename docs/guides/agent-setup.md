@@ -149,13 +149,12 @@ Read your own identity with the admin key (`VL_BOOT=1` makes `vl` use `VOIDLLM_A
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 ME=$(VL_BOOT=1 vl GET /api/v1/me) && {
-  jq '{id, email, display_name, role, org_id, is_system_admin, currency}' <<<"$ME"
+  jq '{id, email, display_name, role, org_id, is_system_admin}' <<<"$ME"
   vl_state ORG_ID "$(jq -r .org_id <<<"$ME")"; vl_state ADMIN_USER_ID "$(jq -r .id <<<"$ME")"
-  vl_state CURRENCY "$(jq -r .currency <<<"$ME")"
 }
 ```
 
-Expected: HTTP 200, `role` is `system_admin`, `currency` is the ISO 4217 label that prices and cost limits are in. Later blocks get `$ORG_ID`, `$ADMIN_USER_ID` and `$CURRENCY` from `state.env`. If `role` is not `system_admin`, stop and tell the user: models and prices cannot be managed with this key. HTTP 401 means the key is wrong, for example the `VOIDLLM_ADMIN_KEY` trigger value instead of the printed `vl_uk_` key.
+Expected: HTTP 200, `role` is `system_admin`. Later blocks get `$ORG_ID` and `$ADMIN_USER_ID` from `state.env`. All prices and cost limits are in US dollars. If `role` is not `system_admin`, stop and tell the user: models and prices cannot be managed with this key. HTTP 401 means the key is wrong, for example the `VOIDLLM_ADMIN_KEY` trigger value instead of the printed `vl_uk_` key.
 
 Create the setup key with an expiry of 24 hours (RFC 3339, UTC). It is a user key owned by the admin user, so it has the admin's role. On macOS replace `date -u -d '+24 hours'` with `date -u -v+24H`:
 
@@ -197,7 +196,7 @@ Build on what already exists.
 Ask once, in one message, only what you do not know yet:
 
 - Which providers and models, and which env file variable holds each provider key. If the user does not care about models, propose one wildcard entry per provider (step 4).
-- The budget per person and per team, in the instance currency, and whether a cost cap, a token cap or both are wanted. If `cost_reports` was not in the license `features`, offer token caps and say that cost caps need Pro.
+- The budget per person and per team, in US dollars, and whether a cost cap, a token cap or both are wanted. If `cost_reports` was not in the license `features`, offer token caps and say that cost caps need Pro.
 - Who gets keys: the user themselves, named people (emails), teams, a CI service account.
 - Optional, ask once and otherwise leave unset: model access restrictions, a budget alert channel (Slack, Teams or webhook, whose URL must come from the env file), key expiry dates, and request or tokens-per-minute limits. Unset means unlimited or unrestricted.
 - Which clients will use VoidLLM: Claude Code, Codex, Open WebUI, an SDK.
@@ -295,7 +294,7 @@ For a wildcard entry `GET /v1/models` lists concrete ids, not the pattern: the p
 
 A model without a price counts as zero cost. This silently weakens cost budgets and cost reports. Never invent a price. The only sources are the built-in list price catalog (models.dev data, USD per 1M tokens, step 4) and prices the user gives you.
 
-Show the user the prices from step 4 and the `snapshot_date`. Apply a price to an **exact** model only after the user confirms. Catalog prices are USD; a listed `0` is a real zero, `null` (output and cache prices) means not listed. If `$CURRENCY` is not `USD`, ask the user for the amount in their currency instead of converting yourself. Set `cached_input_price_per_1m` and `cache_write_price_per_1m` only when the catalog lists them:
+Show the user the prices from step 4 and the `snapshot_date`. Apply a price to an **exact** model only after the user confirms. All prices are in US dollars, like the catalog; a listed `0` is a real zero, `null` (output and cache prices) means not listed. Set `cached_input_price_per_1m` and `cache_write_price_per_1m` only when the catalog lists them:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
@@ -306,7 +305,7 @@ vl PATCH "/api/v1/models/$MODEL_UUID" -d '{"input_price_per_1m": 3.0, "output_pr
 
 Expected: HTTP 200 with the updated model.
 
-Wildcard entries: do not set one price on the entry, because the models it serves cost different amounts. A request served by an unpriced wildcard is priced per request from the catalog by its concrete model id (USD instances only). If the model is not in the catalog, or the currency is not USD, and a cost limit applies, the request is rejected with `400 model_unpriced`; without a cost limit it is served and records no cost. Fix: create an exact entry with a price, or price the entry if every model it serves costs the same.
+Wildcard entries: do not set one price on the entry, because the models it serves cost different amounts. A request served by an unpriced wildcard is priced per request from the catalog by its concrete model id. If the model is not in the catalog and a cost limit applies, the request is rejected with `400 model_unpriced`; without a cost limit it is served and records no cost. Fix: create an exact entry with a price, or price the entry if every model it serves costs the same.
 
 Confirm that nothing important is unpriced:
 
@@ -316,14 +315,14 @@ vl GET /api/v1/pricing/suggestions \
   | jq '{unpriced_count, differs_count, currency, data: [.data[] | {model_name, provider, reason, pattern, read_only}]}'
 ```
 
-Expected: HTTP 200 listing only models that need attention (`unpriced`, or `differs` from the list price). Wildcards that are priced from the catalog (see `catalog_priced_models` in step 9) do not appear here; a `pattern: true` entry is one the catalog cannot price. Any exact `unpriced` model that is not self-hosted needs a price. `read_only: true` means the model comes from the config file; tell the user to edit it there. Self-hosted models have no list price and cost zero unless the user supplies one.
+Expected: HTTP 200 listing only models that need attention (`unpriced`, or `differs` from the list price). Wildcards that are priced from the catalog (see `catalog_priced_models` in step 9) do not appear here; a `pattern: true` entry is one the catalog cannot price. Any exact `unpriced` model that is not self-hosted needs a price. `read_only: true` means the model comes from the config file; tell the user to edit it there. Self-hosted models have no list price and cost zero unless the user supplies a price of their own in US dollars.
 
 ### 6. Teams, users and keys
 
 Limits on keys, teams and org memberships:
 
 - Token limits are integers: `daily_token_limit`, `monthly_token_limit`, `tokens_per_minute`. Request limits are integers: `requests_per_minute`, `requests_per_day`.
-- Cost limits are decimal strings in the instance currency: `daily_cost_limit`, `monthly_cost_limit`, for example `"150.00"`.
+- Cost limits are decimal strings in US dollars: `daily_cost_limit`, `monthly_cost_limit`, for example `"150.00"`.
 - `0` or omitted means unlimited for every limit. The most restrictive level wins (org, team, membership, key).
 - Where to put a budget: a **team** limit is a shared pool for all keys of that team. A **per-person** budget goes on the person's key, or on the person's org membership, which covers all of that person's keys (`PATCH /api/v1/orgs/$ORG_ID/members/<membership id>` with the same limit fields; find the membership with `vl_all "/api/v1/orgs/$ORG_ID/members"`).
 - Cost limits need a Pro license. Without it, a non-zero cost limit returns `403 feature_unavailable`. Token and request limits work in every edition. If you get this, tell the user and offer token limits instead of silently dropping the limit. Community also limits the number of teams per organization (`403 limit_reached`).

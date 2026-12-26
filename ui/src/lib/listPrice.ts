@@ -16,84 +16,41 @@ export interface PriceParams {
   cache_write_price_per_1m?: number
 }
 
-/** Reports whether the currency is USD (or unset, which means USD). */
-export function isUsd(currency: string | undefined): boolean {
-  return !currency || currency.toUpperCase() === 'USD'
+/** Rounds a price to 6 decimals. */
+function roundPrice(n: number): number {
+  return Number(n.toFixed(6))
 }
 
-/** Returns the display symbol of a currency code, falling back to the code. */
-export function currencySymbol(currency: string | undefined): string {
-  if (isUsd(currency)) return '$'
-  const code = (currency ?? '').toUpperCase()
-  try {
-    const part = new Intl.NumberFormat('en', { style: 'currency', currency: code })
-      .formatToParts(0)
-      .find((p) => p.type === 'currency')
-    if (part && part.value !== '') return part.value
-  } catch {
-    // unknown code: fall through to the code itself
-  }
-  return code
-}
-
-/** Formats a per-1M price with the currency symbol and no trailing zeros. */
-export function formatMoney(n: number, currency?: string): string {
-  const symbol = currencySymbol(currency)
-  return `${symbol}${Number(n.toFixed(6))}`
-}
-
-/** Formats a per-1M USD price without trailing zeros. */
-export function formatListPrice(n: number): string {
-  return formatMoney(n, 'USD')
+/** Formats a per-1M price in US dollars without trailing zeros. */
+function formatPrice(n: number): string {
+  return `$${roundPrice(n)}`
 }
 
 /** Describes the price components of a price set on one line. */
-export function describePrices(p: PriceSet | ListPrice, currency?: string): string {
-  const out = p.output_price_per_1m == null ? 'n/a' : formatMoney(p.output_price_per_1m, currency)
-  const parts = [`in ${formatMoney(p.input_price_per_1m, currency)}`, `out ${out}`]
-  if ((p.cached_input_price_per_1m ?? 0) > 0) parts.push(`cache read ${formatMoney(p.cached_input_price_per_1m ?? 0, currency)}`)
-  if ((p.cache_write_price_per_1m ?? 0) > 0) parts.push(`cache write ${formatMoney(p.cache_write_price_per_1m ?? 0, currency)}`)
+export function describePrices(p: PriceSet | ListPrice): string {
+  const out = p.output_price_per_1m == null ? 'n/a' : formatPrice(p.output_price_per_1m)
+  const parts = [`in ${formatPrice(p.input_price_per_1m)}`, `out ${out}`]
+  if ((p.cached_input_price_per_1m ?? 0) > 0) parts.push(`cache read ${formatPrice(p.cached_input_price_per_1m ?? 0)}`)
+  if ((p.cache_write_price_per_1m ?? 0) > 0) parts.push(`cache write ${formatPrice(p.cache_write_price_per_1m ?? 0)}`)
   return parts.join(' · ')
 }
 
-/** Describes the price components of a list price (USD) on one line. */
-export function describeListPrice(p: ListPrice): string {
-  return describePrices(p, 'USD')
-}
-
-/** Largest accepted exchange rate. */
-export const MAX_RATE = 1_000_000
-
-/** Message shown for an unusable exchange rate. */
-export const RATE_MESSAGE = 'Enter an exchange rate above 0 and up to 1,000,000.'
-
-/** Parses an exchange rate input; returns null unless it is finite, above 0 and at most MAX_RATE. */
-export function parseRate(s: string): number | null {
-  const n = Number(s)
-  return s.trim() !== '' && Number.isFinite(n) && n > 0 && n <= MAX_RATE ? n : null
-}
-
-/** Converts a USD price with an exchange rate, rounded to 6 decimals. */
-export function convertPrice(usd: number, rate: number): number {
-  return Number((usd * rate).toFixed(6))
-}
-
 /**
- * Returns the price fields present in a list price, converted with the rate.
+ * Returns the price fields present in a list price, rounded to 6 decimals.
  * The input price is always present; the others only when the list price has them.
  */
-export function listPriceParams(p: ListPrice, rate = 1): PriceParams {
-  const out: PriceParams = { input_price_per_1m: convertPrice(p.input_price_per_1m, rate) }
+export function listPriceParams(p: ListPrice): PriceParams {
+  const out: PriceParams = { input_price_per_1m: roundPrice(p.input_price_per_1m) }
   // An explicit 0 output price is applied; only an absent one is left alone.
-  if (p.output_price_per_1m != null) out.output_price_per_1m = convertPrice(p.output_price_per_1m, rate)
-  if ((p.cached_input_price_per_1m ?? 0) > 0) out.cached_input_price_per_1m = convertPrice(p.cached_input_price_per_1m ?? 0, rate)
-  if ((p.cache_write_price_per_1m ?? 0) > 0) out.cache_write_price_per_1m = convertPrice(p.cache_write_price_per_1m ?? 0, rate)
+  if (p.output_price_per_1m != null) out.output_price_per_1m = roundPrice(p.output_price_per_1m)
+  if ((p.cached_input_price_per_1m ?? 0) > 0) out.cached_input_price_per_1m = roundPrice(p.cached_input_price_per_1m ?? 0)
+  if ((p.cache_write_price_per_1m ?? 0) > 0) out.cache_write_price_per_1m = roundPrice(p.cache_write_price_per_1m ?? 0)
   return out
 }
 
 /** Merges a list price into form values: present fields are replaced, all others are kept. */
-export function applyListPrice(current: PriceFormValues, p: ListPrice, rate = 1): PriceFormValues {
-  const params = listPriceParams(p, rate)
+export function applyListPrice(current: PriceFormValues, p: ListPrice): PriceFormValues {
+  const params = listPriceParams(p)
   const s = (n: number | undefined, keep: string) => (n === undefined ? keep : String(n))
   return {
     input: s(params.input_price_per_1m, current.input),

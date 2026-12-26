@@ -126,9 +126,6 @@ type Handler struct {
 	// runtime. Nil disables that behavior (for example in dev mode).
 	LicenseHeartbeat *license.HeartbeatManager
 	FallbackMaxDepth int // from config; 0 = fallback disabled; exposed via GET /license
-	// Currency is the ISO 4217 code that model prices and cost limits are
-	// denominated in, from settings.currency. Exposed read-only on GET /me.
-	Currency string
 	// Pricing holds the list price catalog. Nil serves the embedded catalog
 	// with refresh reported as disabled.
 	Pricing *pricing.Manager

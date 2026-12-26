@@ -96,17 +96,13 @@ func TestPattern_CatalogPricesOnlyInUSD(t *testing.T) {
 	cat, listed, _ := listedOpenAIModel(t)
 	tests := []struct {
 		name       string
-		currency   string
 		explicit   config.PricingConfig
 		limit      bool
 		wantStatus int
 		wantCost   bool
 	}{
-		{"usd uses the catalog", "USD", config.PricingConfig{}, true, 200, true},
-		{"unset currency is usd", "", config.PricingConfig{}, true, 200, true},
-		{"eur with cost limit fails closed", "EUR", config.PricingConfig{}, true, 400, false},
-		{"eur without limit is served unpriced", "EUR", config.PricingConfig{}, false, 200, false},
-		{"eur with explicit price is served", "EUR", config.PricingConfig{InputPer1M: 1, OutputPer1M: 1}, true, 200, true},
+		{"catalog price", config.PricingConfig{}, true, 200, true},
+		{"explicit price", config.PricingConfig{InputPer1M: 1, OutputPer1M: 1}, true, 200, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,7 +121,6 @@ func TestPattern_CatalogPricesOnlyInUSD(t *testing.T) {
 			})
 			env.h.License = ceLicensed()
 			env.h.PriceCatalog = catalogStub{cat}
-			env.h.Currency = tt.currency
 			status, body := env.post(t, "/v1/chat/completions", ceChatBody(listed, false))
 			if status != tt.wantStatus {
 				t.Fatalf("status %d body %s, want %d", status, body, tt.wantStatus)

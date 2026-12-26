@@ -55,22 +55,18 @@ describe('decimal helpers', () => {
 })
 
 describe('formatMoney', () => {
-  it('formats with the given currency', () => {
-    expect(formatMoney('1234.5', 'USD')).toContain('1,234.50')
-    expect(formatMoney('10', 'EUR')).toContain('\u20ac')
+  it('formats in US dollars', () => {
+    expect(formatMoney('1234.5')).toContain('1,234.50')
+    expect(formatMoney('10')).toContain('$')
   })
 
   it('shows extra precision for small amounts', () => {
-    expect(formatMoney('0.0005', 'USD')).toContain('0.0005')
-  })
-
-  it('falls back to USD for an invalid currency code', () => {
-    expect(formatMoney('5', 'not-a-code')).toContain('$')
+    expect(formatMoney('0.0005')).toContain('0.0005')
   })
 
   it('accepts numbers and survives non-numeric input', () => {
-    expect(formatMoney(3, 'USD')).toContain('3.00')
-    expect(formatMoney('abc', 'USD')).toContain('0.00')
+    expect(formatMoney(3)).toContain('3.00')
+    expect(formatMoney('abc')).toContain('0.00')
   })
 })
 
@@ -82,7 +78,7 @@ describe('formatMoney precision', () => {
     ['0.0001', '0.0001'],
     ['1234.123456', '1,234.123456'],
   ])('formats %s', (input, expected) => {
-    expect(formatMoney(input, 'USD')).toBe(`$${expected}`)
+    expect(formatMoney(input)).toBe(`$${expected}`)
   })
 })
 
@@ -106,16 +102,14 @@ describe('effectiveMoneyInput', () => {
 })
 
 describe('locale-aware money and integers', () => {
-  it('formats money per locale', () => {
-    expect(formatMoney('1234.5', 'EUR', 'de-DE')).toBe('1.234,50\u00a0\u20ac')
-    expect(formatMoney('1234.5', 'USD', 'en-US')).toBe('$1,234.50')
-    expect(formatMoney('12345.5', 'EUR', 'es-ES')).toBe('12.345,50\u00a0\u20ac')
-    expect(formatMoney('12345678.5', 'INR', 'hi-IN')).toBe('\u20b91,23,45,678.50')
+  it('formats dollars per locale', () => {
+    expect(formatMoney('1234.5', 'en-US')).toBe('$1,234.50')
+    expect(formatMoney('1234.5', 'de-DE')).toBe('1.234,50\u00a0$')
   })
 
   it('keeps full precision for large amounts', () => {
-    expect(formatMoney('10000000000.000001', 'USD', 'en-US')).toBe('$10,000,000,000.000001')
-    expect(formatMoney('10000000000.000001', 'EUR', 'de-DE')).toBe('10.000.000.000,000001\u00a0\u20ac')
+    expect(formatMoney('10000000000.000001', 'en-US')).toBe('$10,000,000,000.000001')
+    expect(formatMoney('10000000000.000001', 'de-DE')).toBe('10.000.000.000,000001\u00a0$')
   })
 
   it('groups integer strings per locale', () => {
@@ -128,20 +122,12 @@ describe('locale-aware money and integers', () => {
 
 describe('formatCost', () => {
   it.each([
-    [1234.5, 'USD', '$1,234.50'],
-    [0.5, 'USD', '$0.50'],
-    [0.123456, 'USD', '$0.1235'],
-    [0.000123, 'EUR', '\u20ac0.000123'],
-    [12.5, 'EUR', '\u20ac12.50'],
-    [-0.25, 'EUR', '-\u20ac0.25'],
-    [1234, 'JPY', '\u00a51,234.00'],
-    [0.000123, 'JPY', '\u00a50.000123'],
-    [2, 'XYZ', 'XYZ\u00a02.00'],
-  ])('formats %s %s', (amount, currency, expected) => {
-    expect(formatCost(amount, currency)).toBe(expected)
-  })
-
-  it('writes a code Intl refuses after the bare number', () => {
-    expect(formatCost(0.000123, 'E1')).toBe('0.000123 E1')
+    [1234.5, '$1,234.50'],
+    [0.5, '$0.50'],
+    [0.123456, '$0.1235'],
+    [0.000123, '$0.000123'],
+    [-0.25, '-$0.25'],
+  ])('formats %s', (amount, expected) => {
+    expect(formatCost(amount)).toBe(expected)
   })
 })

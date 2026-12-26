@@ -169,16 +169,16 @@ A per-developer cap that covers all of a person's keys is set on the org members
 
 #### Cost budgets (Pro)
 
-Token budgets treat a cheap and an expensive model the same. To cap spend instead, set cost limits in the currency of your model prices (`settings.currency`, default USD). The models need `pricing` in their config, see [Cost budgets](../configuration.md#cost-budgets). Setting non-zero cost limits needs a Pro license.
+Token budgets treat a cheap and an expensive model the same. To cap spend instead, set cost limits in US dollars. The models need `pricing` in their config, see [Cost budgets](../configuration.md#cost-budgets). Setting non-zero cost limits needs a Pro license.
 
 ```bash
-# team: 500 per month
+# team: 500 US dollars per month
 curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/teams/$TEAM_ID \
   -H "Authorization: Bearer $ADMIN_KEY" \
   -H "Content-Type: application/json" \
   -d '{"monthly_cost_limit": "500.00"}'
 
-# one developer key: 10 per day, 150 per month
+# one developer key: 10 US dollars per day, 150 per month
 curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID \
   -H "Authorization: Bearer $ADMIN_KEY" \
   -H "Content-Type: application/json" \

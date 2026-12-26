@@ -21,22 +21,9 @@ function costDigits(n: number): Intl.NumberFormatOptions {
   return { minimumFractionDigits: 2, maximumFractionDigits: decimals }
 }
 
-/** Format a cost as a bare number, for when the currency is not to be had. */
-export function formatCostAmount(n: number): string {
-  return new Intl.NumberFormat('en-US', costDigits(n)).format(n)
-}
-
-/**
- * Format a cost in the given ISO currency, normally settings.currency as /me
- * reports it. Components use useCostFormatter, which supplies it. A code that
- * Intl refuses is written after the bare number.
- */
-export function formatCost(n: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency, ...costDigits(n) }).format(n)
-  } catch {
-    return `${formatCostAmount(n)} ${currency}`
-  }
+/** Format a cost in US dollars. */
+export function formatCost(n: number): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', ...costDigits(n) }).format(n)
 }
 
 /** Format an ISO UTC timestamp in the user's local timezone. */
@@ -80,7 +67,7 @@ export function sameModels(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((m) => b.includes(m))
 }
 
-/** Maximum accepted cost limit, in currency units. */
+/** Maximum accepted cost limit, in US dollars. */
 export const MAX_COST_LIMIT = 1_000_000_000
 
 /** Result of parsing a cost limit form field. `value` is a normalized decimal string. */
@@ -156,45 +143,38 @@ export function formatIntegerString(value: string, locale?: string): string {
 }
 
 /**
- * Format a decimal amount (string or number) in the given ISO currency. The integer
+ * Format a decimal amount (string or number) in US dollars. The integer
  * part is formatted as a BigInt and the fraction digits (2 to 6) are appended from the
  * decimal string, so no precision is lost to floating point.
  */
-export function formatMoney(value: string | number, currency = 'USD', locale?: string): string {
+export function formatMoney(value: string | number, locale?: string): string {
   const raw = typeof value === 'number' ? (Number.isFinite(value) ? value.toFixed(6) : '0') : value
   const text = /^\d+(\.\d+)?$/.test(raw.trim()) ? normalizeDecimal(raw) : '0'
   const [intPart = '0', fracPart = ''] = text.split('.')
   const frac = fracPart.slice(0, 6).padEnd(2, '0')
-  const build = (code: string): string => {
-    const nf = new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: code,
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    })
-    const parts = nf.formatToParts(BigInt(intPart))
-    const probe = new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: code,
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    }).formatToParts(1.5)
-    const decimal = probe.find((p) => p.type === 'decimal')?.value ?? '.'
-    const digits = new Intl.NumberFormat(locale, { useGrouping: false })
-    const localized = [...frac].map((d) => digits.format(BigInt(d))).join('')
-    let lastInteger = -1
-    parts.forEach((p, i) => {
-      if (p.type === 'integer') lastInteger = i
-    })
-    return parts
-      .map((p, i) => (i === lastInteger ? `${p.value}${decimal}${localized}` : p.value))
-      .join('')
-  }
-  try {
-    return build(currency)
-  } catch {
-    return build('USD')
-  }
+  const nf = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  })
+  const parts = nf.formatToParts(BigInt(intPart))
+  const probe = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).formatToParts(1.5)
+  const decimal = probe.find((p) => p.type === 'decimal')?.value ?? '.'
+  const digits = new Intl.NumberFormat(locale, { useGrouping: false })
+  const localized = [...frac].map((d) => digits.format(BigInt(d))).join('')
+  let lastInteger = -1
+  parts.forEach((p, i) => {
+    if (p.type === 'integer') lastInteger = i
+  })
+  return parts
+    .map((p, i) => (i === lastInteger ? `${p.value}${decimal}${localized}` : p.value))
+    .join('')
 }
 
 /**

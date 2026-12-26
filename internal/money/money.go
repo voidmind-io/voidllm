@@ -14,6 +14,10 @@ import (
 	"strings"
 )
 
+// Currency is the ISO 4217 code of every amount VoidLLM stores, enforces and
+// reports: model prices, costs and cost limits are US dollars.
+const Currency = "USD"
+
 // Scale is the number of micro-units in one major currency unit.
 const Scale = 1_000_000
 
@@ -33,7 +37,7 @@ const fractionDigits = 6
 // ErrInvalid is returned (wrapped) when an amount cannot be parsed.
 var ErrInvalid = errors.New("invalid amount")
 
-// Micros is an amount of money in micro-units of the configured currency.
+// Micros is an amount of money in micro-units of a US dollar.
 // Zero means unlimited when used as a limit.
 type Micros int64
 

@@ -182,7 +182,6 @@
               "examples": [0.9],
               "default": 0.9
             },
-            "currency": {"title": "Currency", "description": "Three uppercase letters (ISO 4217) for costs and budgets (empty = USD).", "examples": ["EUR"], "default": ""},
             "retention": {
               "title": "Retention",
               "description": "Deletion of old records. Empty = app default.",

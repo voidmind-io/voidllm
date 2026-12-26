@@ -3,20 +3,13 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
-	"github.com/voidmind-io/voidllm/internal/cache"
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
-	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 )
 
@@ -326,49 +319,6 @@ func TestPricingLookup_RealIDs(t *testing.T) {
 	}
 	if emb.Providers["azure"]["gpt-4.1-nano"].Input == 0 {
 		t.Error("azure gpt-4.1-nano missing")
-	}
-}
-
-func TestPricingSuggestions_NonUSDOnlyUnpriced(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, err := db.Open(ctx, config.DatabaseConfig{
-		Driver: "sqlite", DSN: "file:pricing_eur?mode=memory&cache=private",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	if err := migrateTestDB(ctx, database.SQL()); err != nil {
-		t.Fatal(err)
-	}
-	keyCache := cache.New[string, auth.KeyInfo]()
-	handler := &admin.Handler{
-		Resolver: noLookupResolver{},
-		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache, Currency: "EUR",
-		License: license.NewHolder(license.Verify("", true)),
-		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	app := fiber.New()
-	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
-	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
-
-	for _, p := range []db.CreateModelParams{
-		{Name: "gpt-5.5", Provider: "openai", BaseURL: "https://x.invalid", Source: "api", InputPricePer1M: 1, OutputPricePer1M: 2},
-		{Name: "gpt-4.1", Provider: "openai", BaseURL: "https://x.invalid", Source: "api"},
-	} {
-		if _, err := database.CreateModel(ctx, p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, body := pricingGet(t, app, key, "/api/v1/pricing/suggestions")
-	data := body["data"].([]any)
-	if len(data) != 1 || data[0].(map[string]any)["reason"] != "unpriced" {
-		t.Fatalf("suggestions = %v", data)
-	}
-	if body["currency"] != "EUR" || body["unpriced_count"] != float64(1) || body["differs_count"] != float64(0) {
-		t.Errorf("body = %v", body)
 	}
 }
 

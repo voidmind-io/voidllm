@@ -94,7 +94,6 @@ func newBudgetFixture(t *testing.T, name string, licensed bool, now time.Time, m
 		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache,
 		Registry:      registry,
 		License:       license.NewHolder(license.Verify("", licensed)),
-		Currency:      "USD",
 		BudgetCounter: counter,
 		BudgetClock:   clock,
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),

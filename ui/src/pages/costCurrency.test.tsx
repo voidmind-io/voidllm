@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -36,15 +36,11 @@ const usageRow = {
   avg_duration_ms: 100,
 }
 
-/**
- * Serves the pages. `me` holds /me back until the test releases it; while
- * `meFails` says so, /me answers with a server error.
- */
+/** Serves the pages. `me` holds /me back; while `meFails` says so it answers with a server error. */
 function stubServer(
   role: string,
-  currency: string,
-  me: Promise<void> = Promise.resolve(),
   meFails: () => boolean = () => false,
+  me: Promise<void> = Promise.resolve(),
 ) {
   vi.stubGlobal(
     'fetch',
@@ -54,13 +50,13 @@ function stubServer(
       if (/\/api\/v1\/me$/.test(url)) {
         await me
         if (meFails()) return { ok: false, status: 500, json: () => Promise.resolve({}) }
-        body = { id: 'u1', email: 'a@b.c', display_name: 'A', role, org_id: 'org-1', is_system_admin: false, currency }
+        body = { id: 'u1', email: 'a@b.c', display_name: 'A', role, org_id: 'org-1', is_system_admin: false }
       } else if (url.includes('/license')) {
         body = { edition: 'enterprise', valid: true, features: ['cost_reports'] }
       } else if (url.includes('/dashboard/stats')) {
         body = { scope: 'user', active_keys: 1, requests_24h: 5, tokens_24h: 1200, cost_estimate_24h: 12.5 }
       } else if (url.includes('/budgets/status')) {
-        body = { currency, cost_enforced: true, unpriced_models: [], budgets: [], warnings: [] }
+        body = { cost_enforced: true, unpriced_models: [], budgets: [], warnings: [] }
       } else if (url.includes('/mcp')) {
         body = { data: [] }
       } else if (url.includes('/usage')) {
@@ -107,82 +103,77 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe.each(pages)('cost currency on $name', ({ element, card, role }) => {
-  it.each([
-    ['EUR', '\u20ac12.50'],
-    ['USD', '$12.50'],
-    ['JPY', '\u00a512.50'],
-    ['XYZ', 'XYZ\u00a012.50'],
-    ['', '$12.50'],
-  ])('shows %s amounts', async (currency, expected) => {
-    stubServer(role, currency)
+describe.each(pages)('cost amounts on $name', ({ element, card, role }) => {
+  it('shows dollars', async () => {
+    stubServer(role)
     renderPage(element)
     const stat = await screen.findByRole('group', { name: card })
-    await waitFor(() => expect(stat.textContent).toContain(expected))
-    if (currency !== 'USD' && currency !== '') expect(document.body.textContent).not.toContain('$')
-  })
-
-  it('shows no amount in any currency before /me has answered', async () => {
-    let release = () => {}
-    stubServer(role, 'EUR', new Promise<void>((resolve) => (release = resolve)))
-    renderPage(element)
-    const stat = await screen.findByRole('group', { name: card })
-    // The dashboard gets its figure without /me, so wait for it to be there.
-    if (card === 'Est. Cost (24h)') {
-      const requests = screen.getByRole('group', { name: 'Requests (24h)' })
-      await waitFor(() => expect(within(requests).getByText('5')).toBeInTheDocument())
-    }
-    expect(within(stat).getByText('...')).toBeInTheDocument()
-    expect(document.body.textContent).not.toMatch(/[$\u20ac]/)
-
-    release()
-    await waitFor(() => expect(screen.getByRole('group', { name: card }).textContent).toContain('\u20ac12.50'))
+    await waitFor(() => expect(stat.textContent).toContain('$12.50'))
   })
 })
 
 describe('cost amounts beside the main card', () => {
   it('shows averages, cache savings and table amounts on Cost Reports', async () => {
-    stubServer('org_admin', 'EUR')
+    stubServer('org_admin')
     renderPage(<CostReportsPage />)
     const [model, day] = await findModelRows(2)
     await waitFor(() =>
       expect(cells(model, ['Total Cost', 'Avg Cost / Request', 'Cache Savings'])).toEqual([
-        '\u20ac12.50',
-        '\u20ac2.50',
-        '\u20ac0.25',
+        '$12.50',
+        '$2.50',
+        '$0.25',
       ]),
     )
-    expect(cells(day, ['Cost', 'Avg Cost / Request'])).toEqual(['\u20ac12.50', '\u20ac2.50'])
+    expect(cells(day, ['Cost', 'Avg Cost / Request'])).toEqual(['$12.50', '$2.50'])
     // 12.5 over the 30 days of the default range.
-    expect(screen.getByRole('group', { name: 'Avg Cost / Day' })).toHaveTextContent('\u20ac0.4167')
-    expect(screen.getByRole('group', { name: 'Est. Cache Savings' })).toHaveTextContent('\u20ac0.25')
+    expect(screen.getByRole('group', { name: 'Avg Cost / Day' })).toHaveTextContent('$0.4167')
+    expect(screen.getByRole('group', { name: 'Est. Cache Savings' })).toHaveTextContent('$0.25')
   })
 
   it('shows the table amount on LLM Usage', async () => {
-    stubServer('member', 'EUR')
+    stubServer('member')
     renderPage(<LLMUsagePage />)
     const [row] = await findModelRows(1)
-    await waitFor(() => expect(cells(row, ['Cost'])).toEqual(['\u20ac12.50']))
+    await waitFor(() => expect(cells(row, ['Cost'])).toEqual(['$12.50']))
   })
 })
 
-describe.each(pages)('failed /me on $name', ({ name, element, card, role }) => {
-  // The usage pages ask for their figures only once /me has answered. Cost
-  // Reports asks for none either, and shows the sum over nothing.
-  const shown = { Dashboard: '12.50', 'Cost Reports': '0.00' }[name] ?? '...'
-
-  it('shows no currency, and the currency once a later read succeeds', async () => {
-    let failing = true
-    stubServer(role, 'EUR', Promise.resolve(), () => failing)
-    const queryClient = renderPage(element)
+describe('failed /me', () => {
+  it('keeps the dashboard amount visible in dollars', async () => {
+    stubServer('member', () => true)
+    const queryClient = renderPage(<DashboardPage />)
     await waitFor(() => expect(queryClient.getQueryState(['me'])?.status).toBe('error'))
-    const value = () => screen.getByRole('group', { name: card })
-    await waitFor(() => expect(within(value()).getByText(shown)).toBeInTheDocument())
-    expect(document.body.textContent).not.toMatch(/[$\u20ac]/)
+    const stat = screen.getByRole('group', { name: 'Est. Cost (24h)' })
+    await waitFor(() => expect(within(stat).getByText('$12.50')).toBeInTheDocument())
+  })
+})
+
+describe('Cost Reports without /me', () => {
+  const figures = ['Total Cost', 'Avg Cost / Day', 'Est. Cache Savings']
+
+  it('shows no amount while /me is slow', async () => {
+    let release = () => {}
+    stubServer('org_admin', () => false, new Promise<void>((resolve) => (release = resolve)))
+    renderPage(<CostReportsPage />)
+    await screen.findByRole('group', { name: 'Total Cost' })
+    for (const name of figures) expect(screen.getByRole('group', { name })).not.toHaveTextContent('$')
+    expect(screen.queryByText(/No .*cost data/)).not.toBeInTheDocument()
+
+    release()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Total Cost' })).toHaveTextContent('$12.50'))
+  })
+
+  it('shows a load error with retry, and no amount, when /me failed', async () => {
+    let failing = true
+    stubServer('org_admin', () => failing)
+    renderPage(<CostReportsPage />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Failed to load your account.')
+    expect(document.body.textContent).not.toContain('$')
 
     failing = false
-    await act(() => queryClient.refetchQueries({ queryKey: ['me'] }))
-    await waitFor(() => expect(value().textContent).toContain('\u20ac12.50'))
+    await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Total Cost' })).toHaveTextContent('$12.50'))
   })
 })
 
@@ -210,7 +201,7 @@ describe.each([
       },
     )
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    stubServer(role, 'EUR')
+    stubServer(role)
     renderPage(element)
 
     const button = await screen.findByRole('button', { name: format })
@@ -218,7 +209,7 @@ describe.each([
     await userEvent.click(button)
 
     const text = await blobs[0].text()
-    expect(text).not.toMatch(/[$\u20ac]|USD|EUR/)
+    expect(text).not.toMatch(/\$|USD/)
     return text
   }
 

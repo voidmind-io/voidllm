@@ -166,7 +166,7 @@ func newUnstartedFixture(t *testing.T, orgParams db.CreateOrgParams, licensed bo
 func (f *fixture) buildService(licensed bool, sender *alerts.Sender) *alerts.Service {
 	return alerts.New(alerts.Config{
 		Store: f.db, Counter: f.counter, License: license.NewHolder(license.Verify("", licensed)),
-		EncryptionKey: testKey, Sender: sender, Currency: "EUR",
+		EncryptionKey: testKey, Sender: sender,
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock: f.clock, Backoff: []time.Duration{time.Millisecond, time.Millisecond},
 		PollInterval: 10 * time.Millisecond, ShutdownGrace: 200 * time.Millisecond,
@@ -338,7 +338,7 @@ func TestEvaluateMonthlyCostIncludesCurrency(t *testing.T) {
 	f.waitSettled(1)
 
 	p := decode(t, rcv.body(0))
-	if p["metric"] != "cost" || p["window"] != "monthly" || p["currency"] != "EUR" ||
+	if p["metric"] != "cost" || p["window"] != "monthly" || p["currency"] != "USD" ||
 		p["limit"] != "10.00" || p["used"] != "9.00" || p["resets_at"] != "2027-01-01T00:00:00Z" {
 		t.Errorf("payload = %v", p)
 	}
@@ -656,21 +656,46 @@ func TestStopReleasesInFlightAlertWithoutCountingAttempt(t *testing.T) {
 	f.svc.Stop()
 }
 
+// TestDeliveryRestatesStoredCurrency delivers an alert that was queued with
+// another currency by a version that still had settings.currency.
+func TestDeliveryRestatesStoredCurrency(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{MonthlyCostLimit: money.Micros(10_000_000)}, true)
+	rcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{80}, nil)
+	f.queueEvent(t, ch, alerts.Payload{Metric: "cost", Used: "9.00", Limit: "10.00", Currency: "EUR"}, 80)
+
+	f.svc.Start()
+	rcv.waitCount(t, 1)
+	f.waitSettled(1)
+
+	if p := decode(t, rcv.body(0)); p["currency"] != "USD" {
+		t.Errorf("currency = %v, want USD", p["currency"])
+	}
+}
+
 // manualEvent claims a pending event for ch with a valid payload without
 // running the evaluator.
 func (f *fixture) manualEvent(t *testing.T, ch db.BudgetAlertChannel, threshold int) *db.BudgetAlertEvent {
 	t.Helper()
+	return f.queueEvent(t, ch, alerts.Payload{Metric: "tokens", Used: "90", Limit: "100"}, threshold)
+}
+
+// queueEvent claims a pending event for ch whose stored payload has the metric,
+// amounts and currency of p.
+func (f *fixture) queueEvent(t *testing.T, ch db.BudgetAlertChannel, p alerts.Payload, threshold int) *db.BudgetAlertEvent {
+	t.Helper()
 	id := uuid.NewString()
-	raw, err := jsonx.Marshal(alerts.Payload{
-		ID: id, Event: alerts.EventThresholdReached, Org: alerts.OrgRef{ID: f.org.ID, Name: "Acme"},
-		Scope: "org", ScopeID: f.org.ID, ScopeName: "Acme", Metric: "tokens", Window: "daily",
-		Threshold: threshold, Percent: 90, Used: "90", Limit: "100", ResetsAt: "2026-12-04T00:00:00Z", SentAt: "2026-12-03T10:00:00Z",
-	})
+	p.ID, p.Event, p.Org = id, alerts.EventThresholdReached, alerts.OrgRef{ID: f.org.ID, Name: "Acme"}
+	p.Scope, p.ScopeID, p.ScopeName, p.Window = "org", f.org.ID, "Acme", "daily"
+	p.Threshold, p.Percent = threshold, 90
+	p.ResetsAt, p.SentAt = "2026-12-04T00:00:00Z", "2026-12-03T10:00:00Z"
+	raw, err := jsonx.Marshal(p)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
 	ev := &db.BudgetAlertEvent{
-		ID: id, OrgID: f.org.ID, ChannelID: ch.ID, Scope: "org", ScopeID: f.org.ID, ScopeName: "Acme", Metric: "tokens",
+		ID: id, OrgID: f.org.ID, ChannelID: ch.ID, Scope: "org", ScopeID: f.org.ID, ScopeName: "Acme", Metric: p.Metric,
 		Window: "daily", WindowStart: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), Threshold: threshold,
 		Payload: string(raw), NextAttemptAt: f.clock(),
 	}
@@ -1021,7 +1046,7 @@ func TestBuildBodyShapes(t *testing.T) {
 	p := alerts.Payload{
 		ID: "evt-1", Event: alerts.EventThresholdReached, Test: true, Org: alerts.OrgRef{ID: "o1", Name: "Acme <&>"},
 		Scope: "key", ScopeID: "k1", ScopeName: "ci", Metric: "cost", Window: "monthly",
-		Threshold: 80, Percent: 82.5, Used: "8.25", Limit: "10.00", Currency: "EUR",
+		Threshold: 80, Percent: 82.5, Used: "8.25", Limit: "10.00", Currency: "USD",
 		ResetsAt: "2027-01-01T00:00:00Z", SentAt: "2026-12-03T10:00:00Z",
 	}
 
@@ -1165,7 +1190,7 @@ func (h *hookStore) GetBudgetAlertChannelForDelivery(ctx context.Context, id str
 func (f *fixture) serviceWith(store alerts.Store, allowPrivate bool) *alerts.Service {
 	return alerts.New(alerts.Config{
 		Store: store, Counter: f.counter, License: license.NewHolder(license.Verify("", true)),
-		EncryptionKey: testKey, Sender: alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}), Currency: "EUR",
+		EncryptionKey: testKey, Sender: alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}),
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock: f.clock, Backoff: []time.Duration{time.Millisecond, time.Millisecond},
 		PollInterval: 10 * time.Millisecond, ShutdownGrace: 200 * time.Millisecond,

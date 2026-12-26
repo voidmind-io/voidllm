@@ -81,7 +81,7 @@ The chart then runs a Job (`voidllm migrate-schema`) before the Deployment is up
 - The Job can be retried or interrupted, and an interrupted migration may run again, so it is not guaranteed to run only once.
 - The hook is disabled by default and is most useful when `replicaCount` is greater than 1 and the database is PostgreSQL.
 
-The currency used for costs and budgets defaults to USD; set an ISO 4217 code with `--set config.settings.currency=EUR`.
+All costs, prices and budgets are in US dollars. The former `config.settings.currency` value was removed; a values file that still sets it keeps rendering, and the value is ignored. If it named another currency, check the prices and cost limits that were entered in it.
 
 ## Enterprise Features
 

@@ -22,7 +22,7 @@ var ErrCostBudgetExceeded = errors.New("cost budget exceeded")
 type Usage struct {
 	// Tokens is the number of tokens consumed.
 	Tokens int64
-	// CostNanos is the cost in nano-units (1e-9) of the instance currency.
+	// CostNanos is the cost in nano-units (1e-9) of a US dollar.
 	// Limits stay in micro-units (money.Micros); counters run in the finer
 	// unit so that sub-micro requests still count.
 	CostNanos int64

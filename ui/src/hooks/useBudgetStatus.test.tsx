@@ -16,7 +16,7 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (url: string) => {
       if (url.includes('/budgets/status')) {
-        return json({ currency: 'USD', cost_enforced: true, unpriced_models: [`model-of-${userId}`], budgets: [], warnings: [] })
+        return json({ cost_enforced: true, unpriced_models: [`model-of-${userId}`], budgets: [], warnings: [] })
       }
       return json({ id: userId, email: 'a@b.c', display_name: 'A', role: 'member', is_system_admin: false })
     }),
