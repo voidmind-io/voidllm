@@ -267,17 +267,6 @@ func TestSchemaAcceptsWorkingValues(t *testing.T) {
 	}
 }
 
-// leaves calls found for every value of a map that is not a map with entries.
-func leaves(path string, value any, found func(path string, value any)) {
-	if m, ok := value.(map[string]any); ok && len(m) > 0 {
-		for key, child := range m {
-			leaves(path+"."+key, child, found)
-		}
-		return
-	}
-	found(path, value)
-}
-
 // Every value of values.yaml has to appear in testdata/working in a form that
 // is not its default.
 func TestSchemaWorkingValuesCoverEveryValue(t *testing.T) {
