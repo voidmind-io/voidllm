@@ -13,6 +13,8 @@ maintainers:
     email: hello@voidmind.io
     url: https://voidmind.io
 annotations:
+  # The chart itself is Apache-2.0. The images it deploys carry both licenses,
+  # Apache-2.0 and the VoidLLM Enterprise License.
   artifacthub.io/license: Apache-2.0
   artifacthub.io/links: |
     - name: Documentation
