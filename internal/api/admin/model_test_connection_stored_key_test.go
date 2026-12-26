@@ -34,13 +34,22 @@ type recordingUpstream struct {
 
 func newRecordingUpstream(t *testing.T) *recordingUpstream {
 	t.Helper()
+	return newRecordingServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-4o"}]}`)
+	})
+}
+
+// newRecordingServer records the headers of every request before respond
+// answers it.
+func newRecordingServer(t *testing.T, respond http.HandlerFunc) *recordingUpstream {
+	t.Helper()
 	u := &recordingUpstream{}
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
 		u.headers = append(u.headers, r.Header.Clone())
 		u.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-4o"}]}`)
+		respond(w, r)
 	}))
 	t.Cleanup(u.Close)
 	return u
@@ -219,6 +228,25 @@ func TestTestConnection_StoredKey(t *testing.T) {
 			wantStatus: 200, wantText: "connected successfully", wantHeader: "api-key", wantValue: storedUpstreamKey,
 		},
 		{
+			name:  "gemini",
+			model: map[string]any{"provider": "gemini"},
+			request: func(saved, _ string) map[string]any {
+				return map[string]any{"provider": "gemini", "base_url": saved + "/v1", "model_name": "gemini-pro"}
+			},
+			wantStatus: 200, wantText: "connected successfully", wantHeader: "x-goog-api-key", wantValue: storedUpstreamKey,
+		},
+		{
+			name:  "vertex",
+			model: map[string]any{"provider": "vertex", "gcp_project": "proj", "gcp_location": "europe-west1"},
+			request: func(saved, _ string) map[string]any {
+				return map[string]any{
+					"provider": "vertex", "base_url": saved + "/v1", "model_name": "gemini-pro",
+					"gcp_project": "proj", "gcp_location": "europe-west1",
+				}
+			},
+			wantStatus: 200, wantText: "connected successfully", wantHeader: "Authorization", wantValue: "Bearer " + storedUpstreamKey,
+		},
+		{
 			name: "typed key wins and the stored one is not read",
 			request: func(saved, _ string) map[string]any {
 				return map[string]any{"provider": "openai", "base_url": saved + "/v1", "api_key": typed}
@@ -337,7 +365,6 @@ func TestTestConnection_StoredKeyBedrockRegion(t *testing.T) {
 	tests := []struct {
 		name   string
 		region string
-		auth   string
 		sent   bool
 	}{
 		{name: "saved region", region: "ap-test-1", sent: true},
@@ -405,10 +432,9 @@ func TestTestConnection_StoredKeyNotRedirected(t *testing.T) {
 
 			e := newStoredKeyEnv(t)
 			other := newRecordingUpstream(t)
-			redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirect := newRecordingServer(t, func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, other.URL+"/models", code)
-			}))
-			t.Cleanup(redirect.Close)
+			})
 			// api-key is a header net/http would keep across hosts.
 			id := e.createModel(t, map[string]any{
 				"provider": "azure", "azure_deployment": "dep", "base_url": redirect.URL, "api_key": storedUpstreamKey,
@@ -420,6 +446,13 @@ func TestTestConnection_StoredKeyNotRedirected(t *testing.T) {
 
 			if status != http.StatusOK || strings.Contains(raw, storedUpstreamKey) {
 				t.Errorf("status = %d, body = %s", status, raw)
+			}
+			first := redirect.requests()
+			if len(first) != 1 {
+				t.Fatalf("first server received %d requests, want 1", len(first))
+			}
+			if got := first[0].Get("api-key"); got != storedUpstreamKey {
+				t.Errorf("first server api-key = %q, want the stored key", got)
 			}
 			if n := len(other.requests()); n != 0 {
 				t.Errorf("redirect target received %d requests, want 0", n)
