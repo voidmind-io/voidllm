@@ -1412,11 +1412,20 @@ func TestOAuthUser_DiscoveryDoesNotOverwriteAServerChangedMeanwhile(t *testing.T
 	}
 	done := make(chan result, 1)
 	go func() {
+		// Closed also when a helper ends this goroutine with t.Fatalf, so
+		// nothing waits for a result that cannot come.
+		defer close(done)
 		r := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.orgAdminKey, map[string]any{"reset_client": true})
 		b, _ := io.ReadAll(r.Body)
 		_ = r.Body.Close()
 		done <- result{r.StatusCode, string(b)}
 	}()
+	// Before the test ends, let the request through and wait for its goroutine.
+	t.Cleanup(func() {
+		release()
+		for range done {
+		}
+	})
 	select {
 	case <-entered:
 	case got := <-done:
@@ -1432,7 +1441,10 @@ func TestOAuthUser_DiscoveryDoesNotOverwriteAServerChangedMeanwhile(t *testing.T
 		t.Fatalf("switch to client credentials = %d", status)
 	}
 	release()
-	got := <-done
+	got, ok := <-done
+	if !ok {
+		t.Fatal("the discovery request did not finish")
+	}
 	if got.status != fiber.StatusConflict || !strings.Contains(got.body, "server_changed") {
 		t.Fatalf("discovery = %d %s, want 409 server_changed", got.status, got.body)
 	}
@@ -1794,8 +1806,16 @@ func TestOAuthUser_PatchRediscoveryDoesNotOverwriteAServerChangedMeanwhile(t *te
 	entered, release := w.holdMetadata()
 	done := make(chan int, 1)
 	go func() {
+		// Closed also when f.status ends this goroutine with t.Fatalf.
+		defer close(done)
 		done <- f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "dcr"})
 	}()
+	// Before the test ends, let the request through and wait for its goroutine.
+	t.Cleanup(func() {
+		release()
+		for range done {
+		}
+	})
 	select {
 	case <-entered:
 	case status := <-done:
