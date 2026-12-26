@@ -341,7 +341,7 @@ helm install voidllm chart/voidllm/ \
   --set config.models[0].base_url=http://ollama:11434/v1
 ```
 
-PostgreSQL and Redis are available as optional subcharts for production deployments.
+For production deployments, connect the chart to a PostgreSQL and a Redis that you run yourself; it installs neither.
 
 ### From Source
 

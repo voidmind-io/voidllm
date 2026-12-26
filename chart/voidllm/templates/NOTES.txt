@@ -20,11 +20,20 @@ VoidLLM has been deployed!
 3. API documentation:
   http://localhost:8080/api/docs
 
-4. Database: {{ .Values.config.database.driver }}
-{{- if include "voidllm.on" .Values.postgresql.enabled }}
-   PostgreSQL subchart is enabled.
-{{- else if eq .Values.config.database.driver "sqlite" }}
+4. Database:
+{{- /* Only a known driver is printed: a database address with its password can
+      end up in this value by mistake. */}}
+{{- $driver := .Values.config.database.driver | toString }}
+{{- if include "voidllm.on" .Values.postgresql.enabled }} postgres
+   PostgreSQL is expected at {{ include "voidllm.fullname" . }}-postgresql:5432. The chart
+   does not install it.
+{{- else if eq $driver "sqlite" }} sqlite
    SQLite with persistent volume at /data.
+{{- else if eq $driver "postgres" }} postgres
+{{- else if not .Values.config.database.driver }} sqlite (default)
+{{- else }} unknown
+   config.database.driver is neither sqlite nor postgres, so VoidLLM will not
+   start. The connection address belongs in config.database.dsn.
 {{- end }}
 
 {{- if or (include "voidllm.on" .Values.redis.enabled) (gt (int .Values.replicaCount) 1) (include "voidllm.on" .Values.autoscaling.enabled) }}
