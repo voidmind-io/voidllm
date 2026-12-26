@@ -19,41 +19,44 @@ b) run VoidLLM, also in production, as published by VoidMind or with changes
    to files that are not Enterprise Files, and with the features that VoidMind
    makes available without a license key. This includes the parts of the
    Enterprise Files that run in every installation, and access to data and
-   settings that were created while a license key was valid;
+   settings that were created while a license key was valid. You may also offer
+   VoidLLM with these features to others as a hosted service;
 c) modify the Enterprise Files and run them with all features for development
    and testing, but not in production;
 d) pass on copies of VoidLLM, in source or compiled form, together with this
-   license, as long as the Enterprise Files in them are unmodified.
+   license, as long as the Enterprise Files in them are unmodified and no Paid
+   Features (see section 3) are unlocked in them.
 
 3. What needs a subscription
 
-Using the features that VoidLLM makes available only with a license key in
-production requires a valid VoidLLM Pro or Enterprise subscription, a trial, or
-another written agreement with VoidMind that covers these features. With it you
-may also run modified Enterprise Files in production, within the scope of your
-plan and for as long as it is valid. Production use of these features is also
-covered for as long as VoidLLM itself still accepts a license key that VoidMind
-issued to you, even if the subscription ended or was revoked earlier, and while
-VoidLLM keeps them running for a while after the key ends, for example until the
-next restart.
+Using the features and limits that VoidMind makes available only with a license
+key (the "Paid Features") in production requires a valid VoidLLM Pro or
+Enterprise subscription, a trial, or another written agreement with VoidMind
+that covers them. Within the scope of your plan you may then also run modified
+Enterprise Files in production. This permission lasts as long as VoidLLM itself
+accepts a license key that VoidMind issued to you, even if the subscription
+ended or was revoked earlier, and as long as VoidLLM keeps a Paid Feature
+running after that, for example until the next restart.
 
 4. What you may not do
 
 a) Except for development and testing under section 2 c), you may not remove,
    change, disable or work around the license key check in the Enterprise Files,
-   or use another way to make features available in production that your license
-   key does not cover.
-b) You may not offer features that need a license key to third parties as a
-   hosted or managed service, unless VoidMind has agreed in writing.
+   or use another way to make Paid Features available in production that your
+   license key does not cover.
+b) You may not offer Paid Features to third parties as a hosted or managed
+   service, unless VoidMind has agreed in writing.
 c) You may not sell, rent or sublicense the Enterprise Files, or pass on
    modified copies of them. Changes proposed to the VoidLLM project itself are
    allowed.
-d) You may not remove or change copyright and license notices.
+d) You may not remove or change copyright and license notices in the
+   Enterprise Files.
 
 5. Your changes
 
-You keep the rights to your own changes. They may be used only together with the
-Enterprise Files and under the terms of this license.
+You keep the rights to your own changes to the Enterprise Files. They may be
+used only together with the Enterprise Files and under the terms of this
+license.
 
 6. Names
 
