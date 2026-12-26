@@ -404,6 +404,23 @@ describe('team member picker', () => {
     expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
   })
 
+  it('leaves out someone who is on another page of the member table', async () => {
+    const path = '/orgs/org-1/teams/t1/members'
+    const before = LISTS[path]
+    LISTS[path] = [member('tm1', 'admin'), member('tm3', 'u2')]
+    try {
+      show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await userEvent.click(await button('Add Member'))
+      const select = within(screen.getByRole('dialog')).getAllByRole('combobox')[0]
+      await vi.waitFor(() => expect(select).toBeEnabled())
+      await open(select)
+      expect(await screen.findByRole('option', { name: /User u1/ })).toBeInTheDocument()
+      expect(screen.queryByRole('option', { name: /User u2/ })).not.toBeInTheDocument()
+    } finally {
+      LISTS[path] = before
+    }
+  })
+
   it('leaves out the members of the team shown, not of the one the list was first read for', async () => {
     const { router } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
     const openPicker = async () => {

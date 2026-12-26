@@ -128,7 +128,6 @@ interface AddMemberDialogProps {
   onClose: () => void
   orgId: string
   teamId: string
-  existingMemberIds: Set<string>
 }
 
 interface MemberOption {
@@ -171,12 +170,24 @@ function useOrgMemberOptions(orgId: string, open: boolean) {
   })
 }
 
+/** Everyone in the team, not only those on the page of the member table. */
+function useAllTeamMemberIds(orgId: string, teamId: string, open: boolean) {
+  return useQuery({
+    // Under the key of the member table, so adding and removing renew it.
+    queryKey: ['team-members', orgId, teamId, 'all'],
+    queryFn: async ({ signal }) => {
+      const members = await fetchAllPages<TeamMembershipResponse>(`/orgs/${orgId}/teams/${teamId}/members`, signal)
+      return members.map((m) => m.user_id)
+    },
+    enabled: open && !!orgId && !!teamId,
+  })
+}
+
 function AddMemberDialog({
   open,
   onClose,
   orgId,
   teamId,
-  existingMemberIds,
 }: AddMemberDialogProps) {
   const [userId, setUserId] = useState('')
   const [role, setRole] = useState('member')
@@ -187,12 +198,19 @@ function AddMemberDialog({
   const optionList = useOrgMemberOptions(orgId, open)
   const { data: memberOptions = [], isLoading: optionsLoading } = optionList
 
+  const teamMembers = useAllTeamMemberIds(orgId, teamId, open)
+  const existingMemberIds = new Set(teamMembers.data)
+  const listsLoading = optionsLoading || teamMembers.isLoading
+
   // Filtered here: the cached list serves every team of the organization.
-  const selectOptions = memberOptions.filter((u) => !existingMemberIds.has(u.userId)).map((u) => ({
-    value: u.userId,
-    label: u.label,
-    description: u.description,
-  }))
+  // Without the team's members nobody is offered, as anyone could be one.
+  const selectOptions = (teamMembers.data ? memberOptions : [])
+    .filter((u) => !existingMemberIds.has(u.userId))
+    .map((u) => ({
+      value: u.userId,
+      label: u.label,
+      description: u.description,
+    }))
 
   function handleClose() {
     setUserId('')
@@ -246,9 +264,9 @@ function AddMemberDialog({
               if (v) setUserIdError(undefined)
             }}
             searchable
-            placeholder={optionsLoading ? 'Loading members…' : 'Search by name or email…'}
-            error={loadFailure(optionList, 'Members') ?? userIdError}
-            disabled={addMember.isPending || optionsLoading}
+            placeholder={listsLoading ? 'Loading members…' : 'Search by name or email…'}
+            error={loadFailure(optionList, 'Members') ?? loadFailure(teamMembers, 'Team members') ?? userIdError}
+            disabled={addMember.isPending || listsLoading}
           />
         </div>
         <div>
@@ -524,7 +542,6 @@ export default function TeamMembersTab() {
         onClose={() => setShowAddDialog(false)}
         orgId={orgId}
         teamId={teamId}
-        existingMemberIds={new Set(memberList.map((m) => m.user_id))}
       />
 
       <ConfirmDialog
