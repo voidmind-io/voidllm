@@ -113,7 +113,7 @@ describe('CostLimitFields', () => {
     unpriced = ['llama3', 'mistral']
     renderFields()
     expect(
-      await screen.findByText('Requests to these models count as 0 toward cost limits: llama3, mistral'),
+      await screen.findByText('Requests to these models count as 0 toward cost limits: llama3, mistral. Through a wildcard entry, a model without a price is refused under a cost limit instead.'),
     ).toBeInTheDocument()
   })
 
@@ -121,7 +121,7 @@ describe('CostLimitFields', () => {
     unpriced = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']
     renderFields()
     expect(
-      await screen.findByText('Requests to these models count as 0 toward cost limits: m1, m2, m3, m4, m5 and 2 more'),
+      await screen.findByText('Requests to these models count as 0 toward cost limits: m1, m2, m3, m4, m5 and 2 more. Through a wildcard entry, a model without a price is refused under a cost limit instead.'),
     ).toBeInTheDocument()
   })
 

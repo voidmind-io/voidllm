@@ -110,7 +110,7 @@ export function CostLimitFields({
       )}
       {unpriced.length > 0 && (
         <p className="sm:col-span-2 text-xs text-text-tertiary">
-          Requests to these models count as 0 toward cost limits: {nameSome(unpriced)}
+          Requests to these models count as 0 toward cost limits: {nameSome(unpriced)}. Through a wildcard entry, a model without a price is refused under a cost limit instead.
         </p>
       )}
       {catalogPriced.length > 0 && (

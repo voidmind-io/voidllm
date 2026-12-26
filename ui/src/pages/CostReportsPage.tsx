@@ -11,6 +11,7 @@ import { useLicense } from '../hooks/useLicense'
 import { useUsage } from '../hooks/useUsage'
 import type { UsageDataPoint } from '../hooks/useUsage'
 import { AdminOnlyNotice } from '../components/ui/AdminOnlyNotice'
+import { LoadError } from '../components/features/privacy/LoadError'
 import { isOrgAdmin } from '../lib/roles'
 import { formatNumber, formatCost } from '../lib/utils'
 import { exportData } from '../lib/export'
@@ -239,7 +240,7 @@ function buildDayColumns(): Column<DayCostRow>[] {
 
 function CostReportsContent() {
   const [range, setRange] = useState<TimeRange>('30d')
-  const { data: me } = useMe()
+  const { data: me, isError: meFailed, refetch: refetchMe } = useMe()
   const { data: license } = useLicense()
   const orgId = me?.org_id ?? ''
 
@@ -302,8 +303,19 @@ function CostReportsContent() {
     )
   }
 
-  const isModelLoading = modelLoading && !!orgId
-  const isDayLoading = dayLoading && !!orgId
+  // Without /me the organization is unknown and nothing has been asked for yet,
+  // so there is no sum to show.
+  if (!me && meFailed) {
+    return (
+      <>
+        <PageHeader title="Cost Reports" description="Cost breakdown and trends across models" />
+        <LoadError message="Failed to load your account." onRetry={() => void refetchMe()} />
+      </>
+    )
+  }
+
+  const isModelLoading = !me || (modelLoading && !!orgId)
+  const isDayLoading = !me || (dayLoading && !!orgId)
 
   return (
     <>

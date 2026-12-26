@@ -36,10 +36,11 @@ const usageRow = {
   avg_duration_ms: 100,
 }
 
-/** Serves the pages. While `meFails` says so, /me answers with a server error. */
+/** Serves the pages. `me` holds /me back; while `meFails` says so it answers with a server error. */
 function stubServer(
   role: string,
   meFails: () => boolean = () => false,
+  me: Promise<void> = Promise.resolve(),
 ) {
   vi.stubGlobal(
     'fetch',
@@ -47,6 +48,7 @@ function stubServer(
       const url = String(input)
       let body: unknown = { data: [] }
       if (/\/api\/v1\/me$/.test(url)) {
+        await me
         if (meFails()) return { ok: false, status: 500, json: () => Promise.resolve({}) }
         body = { id: 'u1', email: 'a@b.c', display_name: 'A', role, org_id: 'org-1', is_system_admin: false }
       } else if (url.includes('/license')) {
@@ -143,6 +145,35 @@ describe('failed /me', () => {
     await waitFor(() => expect(queryClient.getQueryState(['me'])?.status).toBe('error'))
     const stat = screen.getByRole('group', { name: 'Est. Cost (24h)' })
     await waitFor(() => expect(within(stat).getByText('$12.50')).toBeInTheDocument())
+  })
+})
+
+describe('Cost Reports without /me', () => {
+  const figures = ['Total Cost', 'Avg Cost / Day', 'Est. Cache Savings']
+
+  it('shows no amount while /me is slow', async () => {
+    let release = () => {}
+    stubServer('org_admin', () => false, new Promise<void>((resolve) => (release = resolve)))
+    renderPage(<CostReportsPage />)
+    await screen.findByRole('group', { name: 'Total Cost' })
+    for (const name of figures) expect(screen.getByRole('group', { name })).not.toHaveTextContent('$')
+    expect(screen.queryByText(/No .*cost data/)).not.toBeInTheDocument()
+
+    release()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Total Cost' })).toHaveTextContent('$12.50'))
+  })
+
+  it('shows a load error with retry, and no amount, when /me failed', async () => {
+    let failing = true
+    stubServer('org_admin', () => failing)
+    renderPage(<CostReportsPage />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Failed to load your account.')
+    expect(document.body.textContent).not.toContain('$')
+
+    failing = false
+    await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Total Cost' })).toHaveTextContent('$12.50'))
   })
 })
 
