@@ -57,3 +57,34 @@ func TestGeminiThoughtTokensAreCompletionTokens(t *testing.T) {
 		})
 	}
 }
+
+// Negative counts from the upstream count as none, streamed or not.
+func TestGeminiNegativeTokenCounts(t *testing.T) {
+	t.Parallel()
+
+	const body = `{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"STOP"}],` +
+		`"usageMetadata":{"promptTokenCount":-10,"cachedContentTokenCount":-3,"candidatesTokenCount":-5,"thoughtsTokenCount":7,"totalTokenCount":-8}}`
+
+	out, err := (&GeminiAdapter{}).TransformResponse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Usage openAIUsage `json:"usage"`
+	}
+	if err := jsonx.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := openAIUsage{PromptTokens: 0, CompletionTokens: 7, TotalTokens: 7}
+	if got.Usage != want {
+		t.Errorf("response usage = %+v, want %+v", got.Usage, want)
+	}
+
+	a := &GeminiAdapter{}
+	if _, err := a.TransformStreamLine([]byte("data: " + body)); err != nil {
+		t.Fatal(err)
+	}
+	if u := a.StreamUsage(); u.PromptTokens != 0 || u.CompletionTokens != 7 || u.TotalTokens != 7 || u.CachedReadTokens != 0 {
+		t.Errorf("stream usage = %+v, want 0/7/7", u)
+	}
+}

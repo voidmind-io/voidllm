@@ -737,11 +737,13 @@ func (a *GeminiAdapter) TransformResponse(body []byte) ([]byte, error) {
 				FinishReason: finishReason,
 			},
 		},
+		// A negative count from the upstream counts as none, as on the
+		// streaming path.
 		Usage: openAIUsage{
-			PromptTokens:        gr.UsageMetadata.PromptTokenCount,
-			CompletionTokens:    gr.UsageMetadata.CandidatesTokenCount + gr.UsageMetadata.ThoughtsTokenCount,
-			TotalTokens:         gr.UsageMetadata.TotalTokenCount,
-			PromptTokensDetails: cacheUsageDetails(gr.UsageMetadata.CachedContentTokenCount, 0),
+			PromptTokens:        max(gr.UsageMetadata.PromptTokenCount, 0),
+			CompletionTokens:    max(gr.UsageMetadata.CandidatesTokenCount, 0) + max(gr.UsageMetadata.ThoughtsTokenCount, 0),
+			TotalTokens:         max(gr.UsageMetadata.TotalTokenCount, 0),
+			PromptTokensDetails: cacheUsageDetails(max(gr.UsageMetadata.CachedContentTokenCount, 0), 0),
 		},
 	}
 
