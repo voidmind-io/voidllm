@@ -863,6 +863,16 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// cannot block this fallback hop indefinitely.
 		if resp != nil {
 			finalErr = mergeRoutingErr(finalErr, errUpstreamFailed)
+			// tryModel leaves the breaker verdict of a streamed response to
+			// handleStreamingResponse, which never sees a discarded one.
+			if p.CircuitBreakers != nil && !isRateLimited(resp.StatusCode) && isStreamingResponse(resp, adapter) {
+				breaker := p.CircuitBreakers.Get(deploymentKey(currentModel.Name, usedDep.Name))
+				if upstreamPath == messagesCountTokensPath {
+					breaker.RecordNeutral()
+				} else {
+					breaker.RecordFailure()
+				}
+			}
 			boundedDrainAndClose(resp.Body, cancelUpstream, maxRespBody)
 			resp = nil
 			cancelUpstream = nil
