@@ -63,8 +63,8 @@ type AnthropicAdapter struct {
 	meta      completionMeta // id and created minted once per request in TransformRequest
 	modelName string         // stored from TransformRequest for use in TransformResponse
 	// usage accumulates the stream's token counts: input and cache figures from
-	// message_start, raised by message_delta (see messagesUsage.raiseInput),
-	// and output tokens from message_delta. Anthropic reports the cache figures
+	// message_start and message_delta, output tokens from message_delta (see
+	// messagesUsage.merge). Anthropic reports the cache figures
 	// IN ADDITION TO input_tokens, not as a subset — see UsageInfo's doc.
 	usage messagesUsage
 
@@ -1294,9 +1294,13 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 			return nil, errStreamTransformAborted
 		}
 		a.startSeen = true
-		a.usage.InputTokens = ms.Message.Usage.InputTokens
-		a.usage.CacheReadInputTokens = ms.Message.Usage.CacheReadInputTokens
-		a.usage.CacheCreationInputTokens = ms.Message.Usage.CacheCreationInputTokens
+		// The output count of message_start is left out: message_delta
+		// reports the output of a translated stream.
+		a.usage.merge(messagesUsage{
+			InputTokens:              ms.Message.Usage.InputTokens,
+			CacheReadInputTokens:     ms.Message.Usage.CacheReadInputTokens,
+			CacheCreationInputTokens: ms.Message.Usage.CacheCreationInputTokens,
+		})
 		chunk := a.buildChunk(openAIChunkDelta{Role: "assistant"}, nil)
 		return [][]byte{appendDataPrefix(chunk)}, nil
 
@@ -1420,19 +1424,13 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		if !a.startSeen {
 			return nil, errStreamTransformAborted
 		}
-		var md struct {
-			Delta struct {
-				StopReason *string `json:"stop_reason"`
-			} `json:"delta"`
-			Usage messagesUsage `json:"usage"`
-		}
-		if err := jsonx.Unmarshal(payload, &md); err != nil {
-			// Unparseable message_delta — abort; finish_reason would be lost.
+		stopReason, usage, err := decodeMessageDelta(payload)
+		if err != nil {
+			// Unreadable message_delta — abort; finish_reason would be lost.
 			return nil, errStreamTransformAborted
 		}
-		a.usage.raiseInput(md.Usage)
-		a.usage.OutputTokens = md.Usage.OutputTokens
-		reason := mapStopReason(md.Delta.StopReason)
+		a.usage.merge(usage)
+		reason := mapStopReason(stopReason)
 		chunk := a.buildChunk(openAIChunkDelta{}, &reason)
 		return [][]byte{appendDataPrefix(chunk)}, nil
 
@@ -1461,9 +1459,35 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 	}
 }
 
+// decodeMessageDelta reads stop_reason and usage of a message_delta event.
+// Usage never ends a stream: when it cannot be decoded as a whole, the event is
+// read again and each count on its own. It returns an error only when the rest
+// of the event is unreadable.
+func decodeMessageDelta(payload []byte) (*string, messagesUsage, error) {
+	type stopDelta struct {
+		StopReason *string `json:"stop_reason"`
+	}
+	var event struct {
+		Delta stopDelta     `json:"delta"`
+		Usage messagesUsage `json:"usage"`
+	}
+	if jsonx.Unmarshal(payload, &event) == nil {
+		return event.Delta.StopReason, event.Usage, nil
+	}
+	var lenient struct {
+		Delta stopDelta        `json:"delta"`
+		Usage jsonx.RawMessage `json:"usage"`
+	}
+	if err := jsonx.Unmarshal(payload, &lenient); err != nil {
+		return nil, messagesUsage{}, fmt.Errorf("decode message_delta: %w", err)
+	}
+	return lenient.Delta.StopReason, readableMessagesUsage(lenient.Usage), nil
+}
+
 // StreamUsage returns the token counts accumulated during the Anthropic stream.
 // Input and cache tokens come from message_start, raised by any higher value in
-// message_delta; output tokens come from message_delta. All are zero until
+// message_delta; output tokens are the newest positive count of message_delta.
+// All are zero until
 // those events have been processed. Cache read and cache write tokens are added
 // into PromptTokens (see UsageInfo's doc) so the stream path reports the same
 // all-inclusive prompt-token count as the buffered path.

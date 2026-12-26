@@ -16,13 +16,45 @@ type messagesUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 }
 
-// raiseInput applies the input and cache figures of a message_delta to u. They
-// are cumulative, so the larger value wins; a value that is missing or null
-// decodes as zero and lowers nothing. Output tokens are left to the caller.
-func (u *messagesUsage) raiseInput(delta messagesUsage) {
-	u.InputTokens = max(u.InputTokens, delta.InputTokens)
-	u.CacheReadInputTokens = max(u.CacheReadInputTokens, delta.CacheReadInputTokens)
-	u.CacheCreationInputTokens = max(u.CacheCreationInputTokens, delta.CacheCreationInputTokens)
+// merge applies a later usage report of the same stream to u. The figures are
+// cumulative: input and cache counts keep the larger value, output tokens take
+// the newest positive one. A missing, null, zero or negative value lowers
+// nothing.
+func (u *messagesUsage) merge(next messagesUsage) {
+	u.InputTokens = max(u.InputTokens, next.InputTokens)
+	u.CacheReadInputTokens = max(u.CacheReadInputTokens, next.CacheReadInputTokens)
+	u.CacheCreationInputTokens = max(u.CacheCreationInputTokens, next.CacheCreationInputTokens)
+	if next.OutputTokens > 0 {
+		u.OutputTokens = next.OutputTokens
+	}
+}
+
+// readableMessagesUsage reads each count of a usage object on its own, for an
+// object that does not decode as a whole. A count of the wrong type is left
+// zero, which merge treats as missing.
+func readableMessagesUsage(raw jsonx.RawMessage) messagesUsage {
+	var fields struct {
+		InputTokens              jsonx.RawMessage `json:"input_tokens"`
+		OutputTokens             jsonx.RawMessage `json:"output_tokens"`
+		CacheReadInputTokens     jsonx.RawMessage `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens jsonx.RawMessage `json:"cache_creation_input_tokens"`
+	}
+	if jsonx.Unmarshal(raw, &fields) != nil {
+		return messagesUsage{}
+	}
+	count := func(value jsonx.RawMessage) int {
+		var n int
+		if jsonx.Unmarshal(value, &n) != nil {
+			return 0
+		}
+		return n
+	}
+	return messagesUsage{
+		InputTokens:              count(fields.InputTokens),
+		OutputTokens:             count(fields.OutputTokens),
+		CacheReadInputTokens:     count(fields.CacheReadInputTokens),
+		CacheCreationInputTokens: count(fields.CacheCreationInputTokens),
+	}
 }
 
 // info converts the Anthropic usage into the normalized UsageInfo, using the
@@ -127,8 +159,8 @@ const (
 type nativeStream struct {
 	format apiFormat
 
-	// Messages: cumulative usage. message_start carries input and cache
-	// tokens, message_delta the cumulative output tokens.
+	// Messages: cumulative usage of message_start and message_delta, combined
+	// by messagesUsage.merge.
 	msg messagesUsage
 	// Responses: usage of the terminal response object.
 	resp UsageInfo
@@ -161,24 +193,16 @@ func (n *nativeStream) observe(line []byte) {
 				} `json:"message"`
 			}
 			if jsonx.Unmarshal(data, &ev) == nil {
-				n.msg.InputTokens = ev.Message.Usage.InputTokens
-				n.msg.CacheReadInputTokens = ev.Message.Usage.CacheReadInputTokens
-				n.msg.CacheCreationInputTokens = ev.Message.Usage.CacheCreationInputTokens
-				if ev.Message.Usage.OutputTokens > n.msg.OutputTokens {
-					n.msg.OutputTokens = ev.Message.Usage.OutputTokens
-				}
+				n.msg.merge(ev.Message.Usage)
 			}
 		case "message_delta":
 			// Newer API versions report cumulative input and cache figures here
-			// as well (see raiseInput); output comes from the delta.
+			// as well (see merge).
 			var ev struct {
 				Usage messagesUsage `json:"usage"`
 			}
 			if jsonx.Unmarshal(data, &ev) == nil {
-				n.msg.raiseInput(ev.Usage)
-				if ev.Usage.OutputTokens > 0 {
-					n.msg.OutputTokens = ev.Usage.OutputTokens
-				}
+				n.msg.merge(ev.Usage)
 			}
 		case "message_stop":
 			n.pending = termOK
