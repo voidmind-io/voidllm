@@ -53,6 +53,8 @@ export interface SelectProps {
   onChange: (value: string) => void
   placeholder?: string
   label?: string
+  /** Id of a heading outside the component that names it, when `label` is not used. */
+  labelledBy?: string
   error?: string
   searchable?: boolean
   disabled?: boolean
@@ -68,6 +70,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       onChange,
       placeholder = 'Select...',
       label,
+      labelledBy,
       error,
       searchable = false,
       disabled = false,
@@ -430,7 +433,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
           aria-haspopup="listbox"
           aria-expanded={isOpen}
           aria-controls={listboxId}
-          aria-labelledby={label != null ? labelId : undefined}
+          aria-labelledby={label != null ? labelId : labelledBy}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
           // Fix 6: aria-activedescendant on trigger (when not searchable)
@@ -494,6 +497,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
               id={listboxId}
               role="listbox"
               aria-label={label}
+              aria-labelledby={label != null ? undefined : labelledBy}
               // Fix 5: aria-activedescendant on search input when searchable
               aria-activedescendant={
                 searchable && filteredOptions.length > 0

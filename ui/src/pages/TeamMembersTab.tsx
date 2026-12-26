@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useId, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Table } from '../components/ui/Table'
@@ -189,6 +189,7 @@ function AddMemberDialog({
   orgId,
   teamId,
 }: AddMemberDialogProps) {
+  const userLabelId = useId()
   const [userId, setUserId] = useState('')
   const [role, setRole] = useState('member')
   const [userIdError, setUserIdError] = useState<string | undefined>()
@@ -253,10 +254,11 @@ function AddMemberDialog({
     <Dialog open={open} onClose={handleClose} title="Add Team Member">
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <div>
-          <p className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
+          <p id={userLabelId} className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
             User
           </p>
           <Select
+            labelledBy={userLabelId}
             options={selectOptions}
             value={userId}
             onChange={(v) => {

@@ -196,6 +196,25 @@ describe('team pickers', () => {
   })
 })
 
+describe('picker names', () => {
+  it('names the team picker of a new service account', async () => {
+    show(<ServiceAccountsPage />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Create Service Account' }))[0])
+    const picker = within(screen.getByRole('dialog')).getByRole('combobox', { name: 'Team' })
+    await open(picker)
+    expect(await screen.findByRole('listbox', { name: 'Team' })).toBeInTheDocument()
+  })
+
+  it('names the user picker of a new team member', async () => {
+    show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+    await userEvent.click(await button('Add Member'))
+    const picker = within(screen.getByRole('dialog')).getByRole('combobox', { name: 'User' })
+    await vi.waitFor(() => expect(picker).toBeEnabled())
+    await open(picker)
+    expect(await screen.findByRole('listbox', { name: 'User' })).toBeInTheDocument()
+  })
+})
+
 describe('model lists', () => {
   it('offers a model from the second page for the organization', async () => {
     show(<ModelsAccessTab />)
