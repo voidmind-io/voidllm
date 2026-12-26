@@ -67,6 +67,7 @@ export function useConnectionTest(savedModelId?: string, savedSignature = '') {
   // Invalidates any in-flight probe so a late response cannot restore a stale result.
   function reset() {
     seqRef.current += 1
+    setErrors({})
     setResult(null)
     setTesting(false)
   }
@@ -78,12 +79,11 @@ export function useConnectionTest(savedModelId?: string, savedSignature = '') {
       const regionError = validateBedrockRegion(v.region)
       const endpointError = validateBedrockEndpoint(v.bedrockAuth, v.region, v.baseUrl)
       if (regionError || endpointError) {
-        setErrors({ region: regionError, base_url: endpointError })
         reset()
+        setErrors({ region: regionError, base_url: endpointError })
         return
       }
     }
-    setErrors({})
     reset()
     const seq = seqRef.current
     setTesting(true)
