@@ -23,7 +23,13 @@ function costDigits(n: number): Intl.NumberFormatOptions {
 
 /** Format a cost in US dollars. */
 export function formatCost(n: number): string {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', ...costDigits(n) }).format(n)
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    // An amount that rounds to zero carries no minus sign.
+    signDisplay: 'negative',
+    ...costDigits(n),
+  }).format(n)
 }
 
 /** Format an ISO UTC timestamp in the user's local timezone. */

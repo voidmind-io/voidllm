@@ -29,19 +29,19 @@ Back up first, see [Backup](database.md#backup). If you come from a 0.0.x versio
 
 ## With PostgreSQL
 
-The Helm chart includes a Bitnami PostgreSQL subchart. When enabled, VoidLLM automatically switches from SQLite to PostgreSQL - no manual config needed.
+The chart does not install PostgreSQL. Run it yourself, then either set `config.database.dsn` (see below), or set `postgresql.enabled=true` when your PostgreSQL is reachable inside the cluster as `<fullname>-postgresql` on port 5432 (`voidllm-postgresql` for a release named `voidllm`). With `postgresql.enabled` VoidLLM switches from SQLite to PostgreSQL and builds the connection address from `postgresql.auth`.
 
 ```bash
 helm install voidllm voidllm/voidllm \
   --set postgresql.enabled=true \
-  --set postgresql.auth.password=$(openssl rand -base64 16) \
+  --set-string postgresql.auth.password="$POSTGRES_PASSWORD" \
   --set secrets.adminKey=$(openssl rand -base64 32) \
   --set secrets.encryptionKey=$(openssl rand -base64 32)
 ```
 
-The password must be set explicitly - VoidLLM and the PostgreSQL subchart share this value to authenticate. Default username is `voidllm`, default database is `voidllm`.
+`POSTGRES_PASSWORD` is the password your PostgreSQL already has for this user. The chart places it into the connection address as it is, so it must not contain characters that would need percent-encoding there, such as `@ : / ? #`. Default username is `voidllm`, default database is `voidllm`.
 
-Pod-to-pod traffic within the cluster is unencrypted (`sslmode=disable`). If you need encrypted database connections, use an external PostgreSQL with a custom DSN:
+By default this connection is unencrypted (`postgresql.sslmode` is `disable`). If you need encrypted database connections, use an external PostgreSQL with a custom DSN:
 
 ```bash
 helm install voidllm voidllm/voidllm \
@@ -58,7 +58,7 @@ If Redis is configured but the license does not include multi-instance support, 
 ```bash
 helm install voidllm voidllm/voidllm \
   --set postgresql.enabled=true \
-  --set postgresql.auth.password=$(openssl rand -base64 16) \
+  --set-string postgresql.auth.password="$POSTGRES_PASSWORD" \
   --set redis.enabled=true \
   --set replicaCount=3 \
   --set secrets.license="eyJ..." \
@@ -66,7 +66,7 @@ helm install voidllm voidllm/voidllm \
   --set secrets.encryptionKey=$(openssl rand -base64 32)
 ```
 
-Multi-instance requires both PostgreSQL (shared state) and Redis (distributed rate limiting, shared budgets, cache invalidation). Use a single Redis endpoint (the subchart's default `standalone` architecture); Redis Cluster is not supported. If Redis becomes unreachable, each pod keeps enforcing budgets with its local counters and a database view refreshed every 60 seconds, and switches back to Redis on its own. See [Redis](../configuration.md#redis-enterprise).
+Multi-instance requires both PostgreSQL (shared state) and Redis (distributed rate limiting, shared budgets, cache invalidation). The chart does not install Redis either: with `redis.enabled=true` it must be reachable as `<fullname>-redis-master` on port 6379, or set its address in `config.redis.url`. Use a single Redis endpoint (no Redis Cluster). If Redis becomes unreachable, each pod keeps enforcing budgets with its local counters and a database view refreshed every 60 seconds, and switches back to Redis on its own. See [Redis](../configuration.md#redis-enterprise).
 
 **Schema migrations:** every pod runs pending migrations at startup. On PostgreSQL they are serialized by an advisory lock, so replicas starting together take turns and do not conflict. To run the schema change once, before any new pod starts, enable the Helm pre-upgrade hook:
 

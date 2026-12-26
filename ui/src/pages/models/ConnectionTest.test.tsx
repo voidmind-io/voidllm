@@ -225,3 +225,38 @@ describe('testing a new model', () => {
     expect(server.writes[0].body).toEqual({ provider: 'openai', base_url: URL_A, api_key: '' })
   })
 })
+
+describe('a refused Bedrock region', () => {
+  const REGION_ERROR = 'AWS region is not valid (e.g. eu-central-1)'
+
+  it('leaves once the region is corrected', async () => {
+    const server = serve({ models: [] })
+    renderModels('/models')
+    await screen.findByRole('button', { name: /add model/i })
+    await openCreatePage()
+    await userEvent.click(screen.getByRole('combobox', { name: /provider/i }))
+    await userEvent.click(screen.getByRole('option', { name: /bedrock/i }))
+    const region = screen.getByRole('textbox', { name: /aws region/i })
+
+    // The button needs a model id to be enabled.
+    fireEvent.change(screen.getByRole('textbox', { name: /bedrock model id/i }), { target: { value: 'eu.model' } })
+    fireEvent.change(region, { target: { value: 'nowhere' } })
+    await userEvent.click(testButton())
+    expect(screen.getByText(REGION_ERROR)).toBeInTheDocument()
+    expect(server.writes).toHaveLength(0)
+
+    fireEvent.change(region, { target: { value: 'eu-central-1' } })
+    expect(screen.queryByText(REGION_ERROR)).not.toBeInTheDocument()
+  })
+})
+
+describe('testing a saved pattern entry', () => {
+  it('sends the probe model and drops the result once it changes', async () => {
+    const server = await open({ name: 'gemini-*', provider: 'gemini', probe_model: 'gemini-2.5-flash', is_pattern: true })
+    await runTest()
+    expect(server.writes[0].body).toMatchObject({ model_id: 'm1', probe_model: 'gemini-2.5-flash' })
+
+    fireEvent.change(screen.getByRole('textbox', { name: /probe model/i }), { target: { value: 'gemini-2.5-pro' } })
+    expect(screen.queryByText(/Connected/)).not.toBeInTheDocument()
+  })
+})

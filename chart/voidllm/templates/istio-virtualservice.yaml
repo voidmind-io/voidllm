@@ -1,4 +1,4 @@
-{{- if .Values.istio.enabled }}
+{{- if include "voidllm.on" .Values.istio.enabled }}
 apiVersion: networking.istio.io/v1
 kind: VirtualService
 metadata:

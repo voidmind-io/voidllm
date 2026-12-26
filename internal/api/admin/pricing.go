@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -15,9 +16,9 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
-	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/pricing"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 )
 
 // priceEpsilon is the tolerance below which two prices are the same.
@@ -417,7 +418,12 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 			return apierror.InternalError(c, "failed to list models")
 		}
 		for i := range models {
-			if s, ok := suggestionFor(cat, &models[i]); ok {
+			serving, err := h.servingEntry(c.Context(), &models[i])
+			if err != nil {
+				h.Log.ErrorContext(c.Context(), "pricing suggestions: list deployments", slog.String("error", err.Error()))
+				return apierror.InternalError(c, "failed to list deployments")
+			}
+			if s, ok := suggestionFor(cat, &models[i], serving); ok {
 				resp.Data = append(resp.Data, s)
 				if s.Reason == "unpriced" {
 					resp.UnpricedCount++
@@ -441,10 +447,40 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(resp)
 }
 
-// suggestionFor builds the suggestion for a stored model, if any.
-func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
-	if m.MatchPrefix && modelpattern.IsValidPattern(m.Name) {
-		if pricing.ValidProvider(m.Provider) {
+// servingEntry returns the providers that serve m, in the shape the routing
+// registry holds them: the providers of its active deployments, or its own when
+// it has none. Deployments are read only for pattern entries without a price of
+// their own, because the suggestion of any other entry does not depend on them.
+func (h *Handler) servingEntry(ctx context.Context, m *db.Model) (proxy.Model, error) {
+	entry := proxy.Model{Name: m.Name, Provider: m.Provider, MatchPrefix: m.MatchPrefix}
+	if !entry.IsPattern() || currentPrices(m) != (suggestionCurrent{}) {
+		return entry, nil
+	}
+	deps, err := h.DB.ListActiveDeployments(ctx, m.ID)
+	if err != nil {
+		return proxy.Model{}, fmt.Errorf("list active deployments of model %s: %w", m.ID, err)
+	}
+	for i := range deps {
+		entry.Deployments = append(entry.Deployments, proxy.Deployment{Provider: deps[i].Provider})
+	}
+	return entry, nil
+}
+
+// currentPrices returns the prices stored on a model.
+func currentPrices(m *db.Model) suggestionCurrent {
+	return suggestionCurrent{
+		InputPricePer1M:       m.InputPricePer1M,
+		OutputPricePer1M:      m.OutputPricePer1M,
+		CachedInputPricePer1M: db.Float64Value(m.CachedInputPricePer1M),
+		CacheWritePricePer1M:  db.Float64Value(m.CacheWritePricePer1M),
+	}
+}
+
+// suggestionFor builds the suggestion for a stored model, if any. serving is
+// the result of servingEntry for m.
+func suggestionFor(cat *pricing.Catalog, m *db.Model, serving proxy.Model) (priceSuggestion, bool) {
+	if serving.IsPattern() {
+		if catalogServes(serving) {
 			// Priced per request from the catalog, nothing to suggest.
 			return priceSuggestion{}, false
 		}
@@ -454,17 +490,11 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
 	if !ok {
 		return priceSuggestion{}, false
 	}
-	cur := suggestionCurrent{
-		InputPricePer1M:       m.InputPricePer1M,
-		OutputPricePer1M:      m.OutputPricePer1M,
-		CachedInputPricePer1M: db.Float64Value(m.CachedInputPricePer1M),
-		CacheWritePricePer1M:  db.Float64Value(m.CacheWritePricePer1M),
-	}
+	cur := currentPrices(m)
 	e := match.Entry
 	var reason string
 	switch {
-	case cur.InputPricePer1M == 0 && cur.OutputPricePer1M == 0 &&
-		cur.CachedInputPricePer1M == 0 && cur.CacheWritePricePer1M == 0:
+	case cur == (suggestionCurrent{}):
 		reason = "unpriced"
 	case priceDiffers(cur.InputPricePer1M, e.Input),
 		presentAndDiffers(cur.OutputPricePer1M, e.Output),
@@ -496,14 +526,8 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
 // patternSuggestion reports a pattern entry without any stored price as
 // "unpriced". Pattern entries have no single list price to suggest.
 func patternSuggestion(m *db.Model) (priceSuggestion, bool) {
-	cur := suggestionCurrent{
-		InputPricePer1M:       m.InputPricePer1M,
-		OutputPricePer1M:      m.OutputPricePer1M,
-		CachedInputPricePer1M: db.Float64Value(m.CachedInputPricePer1M),
-		CacheWritePricePer1M:  db.Float64Value(m.CacheWritePricePer1M),
-	}
-	if cur.InputPricePer1M != 0 || cur.OutputPricePer1M != 0 ||
-		cur.CachedInputPricePer1M != 0 || cur.CacheWritePricePer1M != 0 {
+	cur := currentPrices(m)
+	if cur != (suggestionCurrent{}) {
 		return priceSuggestion{}, false
 	}
 	return priceSuggestion{

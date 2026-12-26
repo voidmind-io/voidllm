@@ -47,6 +47,8 @@ export interface PriceSuggestion {
   read_only: boolean
   current: PriceSet
   list: ListPrice
+  /** Wildcard entry without a price. It has no list price; `list` holds none. */
+  pattern: boolean
 }
 
 export interface PriceSuggestionsResponse {

@@ -27,8 +27,9 @@ type GeminiAdapter struct {
 	streaming        bool           // set during TransformRequest when stream:true is detected
 	modelName        string         // stored from TransformRequest for use in TransformResponse
 	promptTokens     int            // accumulated from usageMetadata during streaming
-	completionTokens int            // accumulated from usageMetadata during streaming
-	totalTokens      int            // usageMetadata.totalTokenCount during streaming; includes tokens (such as thinking) that candidatesTokenCount omits
+	candidatesTokens int            // usageMetadata.candidatesTokenCount during streaming
+	thoughtsTokens   int            // usageMetadata.thoughtsTokenCount during streaming; not part of candidatesTokenCount
+	totalTokens      int            // usageMetadata.totalTokenCount during streaming
 	// cachedReadTokens is accumulated from usageMetadata.cachedContentTokenCount
 	// during streaming. Gemini reports this as a SUBSET of promptTokens (unlike
 	// Anthropic) — see UsageInfo's doc for the cross-provider reconciliation.
@@ -153,7 +154,12 @@ type geminiResponse struct {
 		// UsageInfo's doc for the cross-provider reconciliation.
 		CachedContentTokenCount int `json:"cachedContentTokenCount"`
 		CandidatesTokenCount    int `json:"candidatesTokenCount"`
-		TotalTokenCount         int `json:"totalTokenCount"`
+		// ThoughtsTokenCount are the thinking tokens. They are billed as
+		// output and counted beside CandidatesTokenCount, not inside it:
+		// totalTokenCount is the sum of the prompt, tool use prompt,
+		// candidates and thoughts counts.
+		ThoughtsTokenCount int `json:"thoughtsTokenCount"`
+		TotalTokenCount    int `json:"totalTokenCount"`
 	} `json:"usageMetadata"`
 }
 
@@ -731,11 +737,13 @@ func (a *GeminiAdapter) TransformResponse(body []byte) ([]byte, error) {
 				FinishReason: finishReason,
 			},
 		},
+		// A negative count from the upstream counts as none, as on the
+		// streaming path.
 		Usage: openAIUsage{
-			PromptTokens:        gr.UsageMetadata.PromptTokenCount,
-			CompletionTokens:    gr.UsageMetadata.CandidatesTokenCount,
-			TotalTokens:         gr.UsageMetadata.TotalTokenCount,
-			PromptTokensDetails: cacheUsageDetails(gr.UsageMetadata.CachedContentTokenCount, 0),
+			PromptTokens:        max(gr.UsageMetadata.PromptTokenCount, 0),
+			CompletionTokens:    max(gr.UsageMetadata.CandidatesTokenCount, 0) + max(gr.UsageMetadata.ThoughtsTokenCount, 0),
+			TotalTokens:         max(gr.UsageMetadata.TotalTokenCount, 0),
+			PromptTokensDetails: cacheUsageDetails(max(gr.UsageMetadata.CachedContentTokenCount, 0), 0),
 		},
 	}
 
@@ -853,7 +861,10 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		a.promptTokens = um.PromptTokenCount
 	}
 	if um.CandidatesTokenCount > 0 {
-		a.completionTokens = um.CandidatesTokenCount
+		a.candidatesTokens = um.CandidatesTokenCount
+	}
+	if um.ThoughtsTokenCount > 0 {
+		a.thoughtsTokens = um.ThoughtsTokenCount
 	}
 	if um.CachedContentTokenCount > 0 {
 		a.cachedReadTokens = um.CachedContentTokenCount
@@ -1026,10 +1037,11 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 // has been processed by TransformStreamLine. CachedReadTokens is a subset of
 // PromptTokens, not additive — see UsageInfo's doc.
 func (a *GeminiAdapter) StreamUsage() UsageInfo {
-	total := max(a.totalTokens, a.promptTokens+a.completionTokens)
+	completion := a.candidatesTokens + a.thoughtsTokens
+	total := max(a.totalTokens, a.promptTokens+completion)
 	return UsageInfo{
 		PromptTokens:     a.promptTokens,
-		CompletionTokens: a.completionTokens,
+		CompletionTokens: completion,
 		TotalTokens:      total,
 		CachedReadTokens: a.cachedReadTokens,
 	}

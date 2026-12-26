@@ -1,5 +1,5 @@
 {{- $pdb := .Values.podDisruptionBudget | default dict }}
-{{- if and (dig "enabled" true $pdb) (include "voidllm.multiReplica" .) }}
+{{- if and (include "voidllm.on" (dig "enabled" true $pdb)) (include "voidllm.multiReplica" .) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

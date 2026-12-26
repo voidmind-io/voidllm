@@ -31,7 +31,7 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
   const updateModel = useUpdateModel()
   const { toast } = useToast()
 
-  const selectable = useMemo(() => suggestions.filter((s) => !s.read_only), [suggestions])
+  const selectable = useMemo(() => suggestions.filter((s) => !s.read_only && !s.pattern), [suggestions])
   const [selected, setSelected] = useState<Set<string>>(() => new Set(selectable.map((s) => s.model_id)))
   const [statuses, setStatuses] = useState<Record<string, RowStatus>>({})
   const [applying, setApplying] = useState(false)
@@ -92,8 +92,8 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
         <input
           type="checkbox"
           aria-label={`Select ${row.model_name}`}
-          checked={!row.read_only && selected.has(row.model_id)}
-          disabled={row.read_only || applying || statuses[row.model_id]?.state === 'done'}
+          checked={!row.read_only && !row.pattern && selected.has(row.model_id)}
+          disabled={row.read_only || row.pattern || applying || statuses[row.model_id]?.state === 'done'}
           onChange={(e) => toggle(row.model_id, e.target.checked)}
           className="h-4 w-4 accent-accent"
         />
@@ -120,13 +120,16 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
     {
       key: 'list',
       header: 'List price',
-      render: (row) => (
-        <div className="space-y-1">
-          <span className="text-xs text-text-secondary">{describePrices(row.list)}</span>
-          {row.list.canonical_id && <span className="block text-xs text-text-tertiary">{row.list.canonical_id}</span>}
-          {row.list.approximate && <Badge variant="warning">approximate</Badge>}
-        </div>
-      ),
+      render: (row) =>
+        row.pattern ? (
+          <span className="text-xs text-text-tertiary">No list price. Set a price on the entry.</span>
+        ) : (
+          <div className="space-y-1">
+            <span className="text-xs text-text-secondary">{describePrices(row.list)}</span>
+            {row.list.canonical_id && <span className="block text-xs text-text-tertiary">{row.list.canonical_id}</span>}
+            {row.list.approximate && <Badge variant="warning">approximate</Badge>}
+          </div>
+        ),
     },
     {
       key: 'status',

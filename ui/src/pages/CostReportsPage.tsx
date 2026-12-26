@@ -245,8 +245,13 @@ function CostReportsContent() {
   const orgId = me?.org_id ?? ''
 
   const featureEnabled = !license || license.features.includes('cost_reports')
-  const { data: modelUsage, isLoading: modelLoading } = useUsage(orgId, range, 'model')
-  const { data: dayUsage, isLoading: dayLoading } = useUsage(orgId, range, 'day')
+  const modelQuery = useUsage(orgId, range, 'model')
+  const dayQuery = useUsage(orgId, range, 'day')
+  const modelUsage = modelQuery.data
+  const dayUsage = dayQuery.data
+  // Only a failed first request counts: data from an earlier one stays visible.
+  const modelFailed = modelQuery.isError && modelUsage === undefined
+  const dayFailed = dayQuery.isError && dayUsage === undefined
 
   // Compute totals and model rows
   const { totalCost, modelRows, avgCostPerDay, topModel, cacheSavings } = useMemo(() => {
@@ -314,8 +319,8 @@ function CostReportsContent() {
     )
   }
 
-  const isModelLoading = !me || (modelLoading && !!orgId)
-  const isDayLoading = !me || (dayLoading && !!orgId)
+  const isModelLoading = !me || (modelUsage === undefined && !!orgId)
+  const isDayLoading = !me || (dayUsage === undefined && !!orgId)
 
   return (
     <>
@@ -367,59 +372,71 @@ function CostReportsContent() {
         </div>
       </div>
 
-      {/* Stat cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <StatCard
-          label="Total Cost"
-          value={isModelLoading ? '—' : formatCost(totalCost)}
-          icon={<CostIcon strokeWidth="1.75" />}
-          iconColor="purple"
-        />
-        <StatCard
-          label="Avg Cost / Day"
-          value={isModelLoading ? '—' : formatCost(avgCostPerDay)}
-          icon={<IconTrendingDown />}
-          iconColor="blue"
-        />
-        <StatCard
-          label="Top Model by Cost"
-          value={isModelLoading ? '—' : topModel}
-          icon={<IconCpu />}
-          iconColor="yellow"
-        />
-        <StatCard
-          label="Est. Cache Savings"
-          value={isModelLoading || cacheSavings === null ? '-' : formatCost(cacheSavings)}
-          icon={<IconTrendingDown />}
-          iconColor="green"
-        />
-      </div>
+      {modelFailed ? (
+        <div className="mb-8">
+          <LoadError message="Failed to load the cost by model." onRetry={() => void modelQuery.refetch()} />
+        </div>
+      ) : (
+        <>
+        {/* Stat cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+          <StatCard
+            label="Total Cost"
+            value={isModelLoading ? '—' : formatCost(totalCost)}
+            icon={<CostIcon strokeWidth="1.75" />}
+            iconColor="purple"
+          />
+          <StatCard
+            label="Avg Cost / Day"
+            value={isModelLoading ? '—' : formatCost(avgCostPerDay)}
+            icon={<IconTrendingDown />}
+            iconColor="blue"
+          />
+          <StatCard
+            label="Top Model by Cost"
+            value={isModelLoading ? '—' : topModel}
+            icon={<IconCpu />}
+            iconColor="yellow"
+          />
+          <StatCard
+            label="Est. Cache Savings"
+            value={isModelLoading || cacheSavings === null ? '-' : formatCost(cacheSavings)}
+            icon={<IconTrendingDown />}
+            iconColor="green"
+          />
+        </div>
 
-      {/* Cost by Model */}
-      <div className="mb-8">
-        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wider mb-4">Cost by Model</h2>
-        <p className="text-xs text-text-tertiary mb-4">
-          Cache savings use current model prices. Models without an input price, or no longer configured, show -.
-        </p>
-        <Table<ModelCostRow>
-          columns={modelColumns}
-          data={modelRows}
-          keyExtractor={(row) => row.group_key}
-          loading={isModelLoading}
-          emptyMessage="No cost data for the selected time range"
-        />
-      </div>
+        {/* Cost by Model */}
+        <div className="mb-8">
+          <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wider mb-4">Cost by Model</h2>
+          <p className="text-xs text-text-tertiary mb-4">
+            Cache savings use current model prices. Models without an input price, or no longer configured, show -.
+          </p>
+          <Table<ModelCostRow>
+            columns={modelColumns}
+            data={modelRows}
+            keyExtractor={(row) => row.group_key}
+            loading={isModelLoading}
+            emptyMessage="No cost data for the selected time range"
+          />
+        </div>
+        </>
+      )}
 
       {/* Daily Cost Trend */}
       <div>
         <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wider mb-4">Daily Cost Trend</h2>
-        <Table<DayCostRow>
-          columns={dayColumns}
-          data={dayRowsDesc}
-          keyExtractor={(row) => row.group_key}
-          loading={isDayLoading}
-          emptyMessage="No daily cost data for the selected time range"
-        />
+        {dayFailed ? (
+          <LoadError message="Failed to load the daily costs." onRetry={() => void dayQuery.refetch()} />
+        ) : (
+          <Table<DayCostRow>
+            columns={dayColumns}
+            data={dayRowsDesc}
+            keyExtractor={(row) => row.group_key}
+            loading={isDayLoading}
+            emptyMessage="No daily cost data for the selected time range"
+          />
+        )}
       </div>
     </>
   )

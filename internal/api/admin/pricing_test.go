@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -381,5 +382,55 @@ func TestPricingSuggestions_NullableAndUnpriced(t *testing.T) {
 	match := lk["match"].(map[string]any)
 	if v, present := match["cache_write_price_per_1m"]; !present || v != nil {
 		t.Errorf("lookup cache write = %v (present=%v)", v, present)
+	}
+}
+
+// A pattern entry is priced per request by the providers of the deployments
+// that serve it, so the suggestion must look at them and not at the provider of
+// the entry itself.
+func TestPricingSuggestions_PatternUsesServingDeployments(t *testing.T) {
+	t.Parallel()
+	app, database, keyCache := setupTestApp(t, "file:pricing_pattern_deployments?mode=memory&cache=private")
+	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
+	ctx := context.Background()
+
+	mk := func(name, providerName string, deploymentProviders ...string) string {
+		t.Helper()
+		params := db.CreateModelParams{Name: name, Provider: providerName, MatchPrefix: true, Source: "api"}
+		if len(deploymentProviders) > 0 {
+			strategy := "round-robin"
+			params.Strategy = &strategy
+		}
+		m, err := database.CreateModel(ctx, params)
+		if err != nil {
+			t.Fatalf("CreateModel %s: %v", name, err)
+		}
+		for i, p := range deploymentProviders {
+			if _, err := database.CreateDeployment(ctx, db.CreateDeploymentParams{
+				ModelID: m.ID, Name: fmt.Sprintf("%s-%d", name, i), Provider: p,
+				BaseURL: "https://example.invalid/v1", Weight: 1,
+			}); err != nil {
+				t.Fatalf("CreateDeployment %s: %v", name, err)
+			}
+		}
+		return m.ID
+	}
+	// Priced from the catalog through its deployments: nothing to suggest.
+	mk("claude-*", "", "anthropic", "anthropic")
+	// Names openai itself but self-hosted deployments serve it: unpriced.
+	selfHosted := mk("gpt-*", "openai", "vllm")
+	// No deployments and a self-hosted provider: unpriced as before.
+	plain := mk("llama-*", "vllm")
+
+	status, body := pricingGet(t, app, key, "/api/v1/pricing/suggestions")
+	if status != 200 {
+		t.Fatalf("status = %d", status)
+	}
+	got := map[string]bool{}
+	for _, d := range body["data"].([]any) {
+		got[d.(map[string]any)["model_id"].(string)] = true
+	}
+	if len(got) != 2 || !got[selfHosted] || !got[plain] {
+		t.Errorf("suggested = %v, want %s and %s", got, selfHosted, plain)
 	}
 }

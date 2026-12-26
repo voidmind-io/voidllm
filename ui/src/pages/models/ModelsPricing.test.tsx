@@ -351,6 +351,51 @@ describe('bulk list price suggestions', () => {
 })
 
 
+describe('wildcard entries without a price', () => {
+  beforeEach(() => vi.restoreAllMocks())
+
+  const PATTERN = {
+    model_id: 'p1',
+    model_name: 'local-*',
+    provider: 'vllm',
+    reason: 'unpriced',
+    read_only: false,
+    pattern: true,
+    current: { input_price_per_1m: 0, output_price_per_1m: 0 },
+    list: { input_price_per_1m: 0, output_price_per_1m: null },
+  }
+
+  it('announces no list price for them', async () => {
+    install({ models: BULK_MODELS, suggestions: [PATTERN] })
+    renderModels()
+    const banner = await screen.findByRole('status')
+    expect(banner).toHaveTextContent('1 wildcard entry has no price and no list price')
+    expect(banner).not.toHaveTextContent('a list price is available')
+  })
+
+  it('lists them beside other suggestions without offering a list price', async () => {
+    const calls = install({ models: BULK_MODELS, suggestions: [...SUGGESTIONS, PATTERN] })
+    renderModels()
+    await screen.findByText('gpt-4o')
+    const banner = await screen.findByRole('status')
+    expect(banner).toHaveTextContent('2 models have no price and a list price is available')
+    expect(banner).toHaveTextContent('1 wildcard entry has no price and no list price')
+
+    await userEvent.click(screen.getByRole('button', { name: /^review$/i }))
+    const dialog = screen.getByRole('dialog')
+    const checkbox = within(dialog).getByLabelText('Select local-*')
+    expect(checkbox).not.toBeChecked()
+    expect(checkbox).toBeDisabled()
+    const row = checkbox.closest('tr') as HTMLElement
+    expect(row).toHaveTextContent('No list price. Set a price on the entry.')
+    expect(row).not.toHaveTextContent('$')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /apply selected \(2\)/i }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(2))
+    expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/p1'))).toBe(false)
+  })
+})
+
 describe('model id search and test connection', () => {
   beforeEach(() => {
     vi.restoreAllMocks()

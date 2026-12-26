@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx" driver for database/sql
@@ -65,7 +66,9 @@ func Open(ctx context.Context, cfg config.DatabaseConfig) (*DB, error) {
 		dialect = PostgresDialect{}
 
 	default:
-		return nil, fmt.Errorf("unsupported database driver: %q", cfg.Driver)
+		// The value is not repeated: it can be a connection address with its
+		// password.
+		return nil, errors.New("unsupported database driver")
 	}
 
 	if err := sqlDB.PingContext(ctx); err != nil {

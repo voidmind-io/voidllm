@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useId, useState } from 'react'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Table } from '../components/ui/Table'
 import type { Column } from '../components/ui/Table'
@@ -170,6 +170,7 @@ interface CreateServiceAccountDialogProps {
 function CreateServiceAccountDialog({ open, onClose, orgId }: CreateServiceAccountDialogProps) {
   const [name, setName] = useState('')
   const [nameError, setNameError] = useState<string | undefined>()
+  const teamLabelId = useId()
   const [teamId, setTeamId] = useState('')
   const [teamError, setTeamError] = useState<string | undefined>()
 
@@ -246,10 +247,11 @@ function CreateServiceAccountDialog({ open, onClose, orgId }: CreateServiceAccou
     <Dialog open={open} onClose={handleClose} title="Create Service Account">
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
         <div className="space-y-1.5">
-          <p className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary">
+          <p id={teamLabelId} className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary">
             Team
           </p>
           <Select
+            labelledBy={teamLabelId}
             options={teamOptions}
             value={effectiveTeamId}
             onChange={(val) => {

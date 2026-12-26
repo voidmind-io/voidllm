@@ -212,7 +212,7 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
-	if req.Name == "" {
+	if strings.TrimSpace(req.Name) == "" {
 		return apierror.BadRequest(c, "name is required")
 	}
 	if db.ContainsTombstoneMarker(req.Name) {
@@ -406,6 +406,9 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	piiPresent, piiIsNull := parsePIIFilterField(rawBody)
 	fpPresent, fpIsNull := parseTriStateField(rawBody, "functional_probe")
 
+	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
+		return apierror.BadRequest(c, "name is required")
+	}
 	if req.Name != nil && db.ContainsTombstoneMarker(*req.Name) {
 		return apierror.BadRequest(c, `name must not contain ":deleted:"`)
 	}

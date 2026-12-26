@@ -2316,7 +2316,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Probes the provider to verify URL and API key without persisting any data: with its models list, or for azure, vertex, gemini and bedrock with a minimal chat request. model_name is required for gemini and vertex, azure_deployment for azure, bedrock_model_id for bedrock. With model_id and without api_key (absent or empty) the stored key of that model is used, only when provider and address (for Bedrock without base_url also region) are the saved ones, compared as on saving; if a key is stored and they differ, no request is sent and success is false. A model without a stored key is tested without one. In this case an unknown or deleted model_id answers 404; with an api_key model_id is ignored. A typed api_key always wins. Testing changes nothing. Redirects are not followed. azure_deployment, gcp_project and gcp_location must not contain / \\ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.",
+                "description": "Probes the provider to verify URL and API key without persisting any data: with its models list, or for azure, vertex, gemini and bedrock with a minimal chat request. model_name is required for gemini and vertex (for a pattern entry the probe calls probe_model, which must match it), azure_deployment for azure, bedrock_model_id for bedrock. With model_id and without api_key (absent or empty) the stored key of that model is used, only when provider and address (for Bedrock without base_url also region) are the saved ones, compared as on saving; if a key is stored and they differ, no request is sent and success is false. A model without a stored key is tested without one. In this case an unknown or deleted model_id answers 404; with an api_key an unknown model_id is ignored. A typed api_key always wins. With model_id, absent gcp_project, gcp_location and probe_model are taken from the saved model when provider is its own. Testing changes nothing. Redirects are not followed: a 3xx answer is reported with success false. azure_deployment, gcp_project and gcp_location must not contain / \\ ? # % .. or control characters, and must not be a single dot (400). The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.",
                 "consumes": [
                     "application/json"
                 ],
@@ -13440,11 +13440,15 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "model_id": {
-                    "description": "ModelID names the saved model that is being tested. When api_key is\nabsent or empty, the stored key of that model is used, but only for the\nprovider and address it is stored with.",
+                    "description": "ModelID names the saved model that is being tested. When api_key is\nabsent or empty, the stored key of that model is used, but only for the\nprovider and address it is stored with. Absent gcp_project, gcp_location\nand probe_model are taken from the model when the provider is its own.",
                     "type": "string"
                 },
                 "model_name": {
                     "description": "ModelName is the model identifier a chat probe names in its URL or body.\nIt is required when Provider is \"gemini\" or \"vertex\". Azure probes name\nAzureDeployment and bedrock probes BedrockModelID instead, and providers\ntested via the models list (openai, anthropic, vllm, custom) ignore it.",
+                    "type": "string"
+                },
+                "probe_model": {
+                    "description": "ProbeModel is the model a chat probe calls when ModelName is the name of\na pattern entry (ends with \"*\"). It must match that pattern.",
                     "type": "string"
                 },
                 "provider": {
