@@ -78,13 +78,91 @@ Then start the new version.
 
 ## What Behaves Differently
 
-- **Organization role `team_admin` is gone.** These users become `member` of the organization and `team_admin` in every team they already belong to. A user in no team loses the admin rights. Check these users and add them to their teams before the upgrade, or give them the role afterwards.
-- **`settings.sso.default_role: team_admin`** logs a warning and new users become `member`. Change it to `member`.
-- **Leftovers of deletions are removed for good:** MCP servers of deleted organizations, teams and users, and SSO settings and alert channels of deleted organizations, among others. See [the full list](database.md#upgrading).
-- **Keys of a deleted team** are refused with `401`. Create new keys in an existing team.
-- **For 1.0 alpha testers:** stored PII policies of organizations and teams apply, also without a license. See [Without the license](../security/pii.md#without-the-license).
+Check the parts that apply to you:
 
-Changes from versions you may skip:
+- [Everyone](#everyone)
+- [Models and voidllm.yaml](#models-and-voidllmyaml)
+- [Users, teams and roles](#users-teams-and-roles)
+- [MCP servers](#mcp-servers)
+- [Scripts and integrations on the admin API](#scripts-and-integrations-on-the-admin-api)
+- [Paid license](#paid-license)
+- [PII filter](#pii-filter)
+- [1.0 alpha testers](#10-alpha-testers)
+- [Versions you skip](#changes-from-versions-you-may-skip)
+
+### Everyone
+
+- **The license of the software changes.** Up to 0.0.39 VoidLLM was published under the Business Source License 1.1. From 1.0 the core is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE) and the license check and code of the paid features are under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE). Versions already published keep their license, and license keys keep working. If you build from source, fork or redistribute VoidLLM, read both texts.
+- **Deletion cleanup.** The upgrade removes for good what earlier versions left behind: among others, MCP servers of deleted organizations, teams and users with their stored credentials, and SSO settings and alert channels of deleted organizations. Back up first. See [the full list](database.md#upgrading).
+- **Keys of a deleted team** are refused with `401`. Create new keys in an existing team.
+
+### Models and voidllm.yaml
+
+- **A stored upstream API key belongs to the whole address**, path included, and to the provider.
+  - *You notice it:* a script that changes `base_url` or `provider` of a model or deployment with a stored key gets `400 api_key_required`, and nothing is changed.
+  - *Do:* send `api_key` with the change, or `"api_key": ""` to remove the stored key. See [Stored upstream API keys](../api/overview.md#stored-upstream-api-keys).
+- **The same rule applies to `voidllm.yaml`.**
+  - *You notice it:* at start, an entry without `api_key` whose provider or address differs from the stored one loses the stored key, and the log says `removed the stored upstream API key because voidllm.yaml points to another provider or address`. This also happens when the address was changed in the UI and the file puts its own back.
+  - *Do:* before the upgrade, compare your entries without `api_key` with what the UI shows. Where provider or address differ, also only in the path, set `api_key` in the file. See [API keys of YAML models](../configuration.md#api-keys-of-yaml-models).
+- **Deactivated models stay off.** A model from `voidllm.yaml` that was deactivated in the UI or through the API is no longer served again after a restart.
+  - *You notice it:* requests for it get `404 model_not_found`.
+  - *Do:* activate it if you want it served.
+- **Health probes send no API key.** This concerns you only with `settings.health_check.health.enabled: true`.
+  - *You notice it:* a server or gateway that drops requests without a key, instead of answering them, is shown as unhealthy. Any HTTP answer, also `401` or `403`, counts as reachable.
+  - *Do:* switch the `health` probe off (one setting for the whole instance) and use the `models` or `functional` probe.
+
+### Users, teams and roles
+
+- **The organization role `team_admin` is gone.** These users become `member` of the organization and `team_admin` in every team they already belong to. A user in no team loses the admin rights.
+  - *Do:* before the upgrade, add these users to their teams, or give them the role afterwards.
+- **Existing `team_admin` entries on team memberships count now**, also ones that had no effect because the person was a `member` of the organization.
+  - *Do:* review the team admins of every team before the upgrade. See [RBAC](../security/rbac.md#upgrading).
+- **`settings.sso.default_role: team_admin`** logs a warning and new users become `member`. Change it to `member`.
+- **Invites of people who left stop working.** An invite is only good while the person who created it still exists and could still create it.
+  - *You notice it:* the link answers like an expired one, although the invite list shows it as `pending`.
+  - *Do:* send the invite again.
+- **The last system admin is protected.** Demoting or deleting the last system admin who can sign in, or removing the only organization membership of a system admin, is refused with `409`.
+- **Setting a password ends sessions.** When an admin sets a user's password, all sessions of that user end. API keys keep working.
+- **Removing someone or something removes what belongs to it.** Removing an organization membership also removes the person's team memberships and revokes their keys bound to those teams. Deleting an organization, team or user, or removing a membership, also deletes the MCP servers that belong to it.
+
+### MCP servers
+
+- **Team keys and team service accounts have limited rights.** They can no longer delete, activate or deactivate the MCP servers of their team, change their address, alias or sign-in, run OAuth discovery or unblock tools.
+  - *You notice it:* a script that uses such a key gets `403`.
+  - *Do:* use the user key of a team admin or an org-level service account. See [Team keys and team service accounts](../mcp/servers.md#team-keys-and-team-service-accounts).
+- **Server URLs are shortened for callers who may not change them.** They receive only scheme, host and port of `url`, `oauth_token_url`, `oauth_issuer` and `oauth_resource`. Logs carry only those too.
+
+### Scripts and integrations on the admin API
+
+The changes above for [models](#models-and-voidllmyaml), [users](#users-teams-and-roles) and [MCP servers](#mcp-servers) apply. In addition:
+
+- **Audit log entries** carry the `org_id` of the organization that was changed, not of the person who made the change. Older entries are not rewritten. If you export or filter the audit log, see [Which organization an entry belongs to](../enterprise/audit.md#which-organization-an-entry-belongs-to).
+- **`GET /api/v1/license`** no longer lists `custom_roles`, which was never a feature. Keys that carry it stay valid.
+
+### Paid license
+
+This concerns installations with a Pro, Enterprise or trial license.
+
+- **Fallbacks from `voidllm.yaml` start to work** (license with fallback chains). Earlier versions did not use a `fallback` set in the file.
+  - *You notice it:* with `settings.fallback_max_depth` above `0`, requests of a model that is unavailable now go to its fallback model, possibly at another provider and price.
+  - *Do:* before the upgrade, check every `fallback` line in the file and remove those you do not want. A stored fallback is changed in the UI or the API, see [Load Balancing](../models/load-balancing.md).
+- **A paid key in the configuration replaces a stored trial**, if it was issued after the trial. Otherwise a key stored in the database still wins over the configured one, and a warning at startup says so when a stored paid key hides a different one.
+
+### PII filter
+
+This concerns installations with `settings.pii.enabled: true`. More is replaced and more requests are refused than before. Read [What changes when you upgrade](../security/pii.md#what-changes-when-you-upgrade) first. In short:
+
+- Token ids and prompt embeddings are refused with `400 token_input_not_anonymizable`. LangChain's `OpenAIEmbeddings` needs `check_embedding_ctx_length=False`.
+- Rerank and score requests with images, and requests with PII in the name of an unknown field, are refused.
+- The log line `pii anonymization enabled` is now `pii filter enabled`. Adjust alerts that match the old text.
+
+### 1.0 alpha testers
+
+- **Stored PII policies of organizations and teams apply**, also without a license. See [Without the license](../security/pii.md#without-the-license).
+- **A central detection service (`mode: remote`) no longer takes the instance out of the load balancer.** `/readyz` answers `200` while the service is down, and only requests that need detection are refused with `503`.
+  - *Do:* monitor `pii_detector` in `/readyz` or the metric `voidllm_pii_ner_up`.
+
+### Changes from versions you may skip
 
 - MCP access to global servers is closed by default, grant it per organization ([0.0.8](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#008--2026-03-30)).
 - Browser clients of the MCP endpoints need their origin in `settings.mcp.allowed_origins` ([0.0.30](https://github.com/voidmind-io/voidllm/blob/main/CHANGELOG.md#0030---2026-09-30)).
