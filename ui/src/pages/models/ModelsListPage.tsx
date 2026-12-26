@@ -433,7 +433,6 @@ export default function ModelsListPage() {
           suggestions={suggestions}
           snapshotDate={suggestionData?.snapshot_date ?? ''}
           info={catalogInfo}
-          currency={me?.currency}
         />
       )}
 

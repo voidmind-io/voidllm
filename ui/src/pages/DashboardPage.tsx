@@ -11,7 +11,6 @@ import { MiniTable } from '../components/ui/charts/MiniTable'
 import type { MiniTableColumn } from '../components/ui/charts/MiniTable'
 import { CostIcon } from '../components/ui/CostIcon'
 import { useMe } from '../hooks/useMe'
-import { useCostFormatter } from '../hooks/useCostFormatter'
 import { useDashboardStats } from '../hooks/useDashboardStats'
 import { useBudgetStatus } from '../hooks/useBudgetStatus'
 import type { BudgetEntry, BudgetScope, BudgetStatus } from '../hooks/useBudgetStatus'
@@ -24,7 +23,7 @@ import { buildTrendChartData, trendGroupBy } from '../lib/timeSeries'
 import { useModelHealth } from '../hooks/useModelHealth'
 import type { ModelHealthInfo } from '../hooks/useModelHealth'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
-import { formatTokens, formatNumber, formatMoney, formatIntegerString } from '../lib/utils'
+import { formatTokens, formatNumber, formatMoney, formatIntegerString, formatCost } from '../lib/utils'
 
 const Markdown = lazy(() =>
   import('../components/ui/Markdown').then((m) => ({ default: m.Markdown })),
@@ -56,8 +55,8 @@ function metricLabel(entry: BudgetEntry): string {
   return `${entry.window === 'daily' ? 'Daily' : 'Monthly'} ${entry.metric === 'cost' ? 'cost' : 'token'}`
 }
 
-function formatBudgetValue(entry: BudgetEntry, value: string, currency: string): string {
-  return entry.metric === 'cost' ? formatMoney(value, currency) : formatIntegerString(value)
+function formatBudgetValue(entry: BudgetEntry, value: string): string {
+  return entry.metric === 'cost' ? formatMoney(value) : formatIntegerString(value)
 }
 
 function formatResetsAt(iso: string): string {
@@ -101,11 +100,9 @@ export function BudgetWarningBanners({
 
 function BudgetBar({
   entry,
-  currency,
   notEnforced,
 }: {
   entry: BudgetEntry
-  currency: string
   notEnforced: boolean
 }) {
   const pct = Math.max(0, Math.min(entry.percent, 100))
@@ -119,7 +116,7 @@ function BudgetBar({
           {notEnforced && <span className="ml-2 text-xs text-text-tertiary">not enforced</span>}
         </span>
         <span className="text-text-tertiary tabular-nums">
-          {formatBudgetValue(entry, entry.used, currency)} / {formatBudgetValue(entry, entry.limit, currency)}
+          {formatBudgetValue(entry, entry.used)} / {formatBudgetValue(entry, entry.limit)}
         </span>
       </div>
       <div
@@ -173,7 +170,6 @@ export function BudgetSection({ status }: { status: BudgetStatus }) {
                 <BudgetBar
                   key={`${entry.metric}-${entry.window}`}
                   entry={entry}
-                  currency={status.currency}
                   notEnforced={entry.metric === 'cost' && !status.cost_enforced}
                 />
               ))}
@@ -383,7 +379,6 @@ const scopeDescriptions: Record<string, string> = {
 
 export default function DashboardPage() {
   const { data: me } = useMe()
-  const formatCost = useCostFormatter()
   const { data: stats, isLoading: statsLoading } = useDashboardStats()
   const { data: updateInfo } = useUpdateCheck()
   const [timeRange, setTimeRange] = useState<TimeRange>('7d')

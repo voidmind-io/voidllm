@@ -12,8 +12,7 @@ import { useUsage } from '../hooks/useUsage'
 import type { UsageDataPoint } from '../hooks/useUsage'
 import { AdminOnlyNotice } from '../components/ui/AdminOnlyNotice'
 import { isOrgAdmin } from '../lib/roles'
-import { formatNumber } from '../lib/utils'
-import { useCostFormatter } from '../hooks/useCostFormatter'
+import { formatNumber, formatCost } from '../lib/utils'
 import { exportData } from '../lib/export'
 import { cacheHitRate, formatHitRate, sumSavings } from '../lib/cache'
 
@@ -92,10 +91,7 @@ interface ModelCostRow extends UsageDataPoint {
   avg_cost_per_request: number
 }
 
-function buildModelColumns(
-  totalCost: number,
-  formatCost: (amount: number) => string,
-): Column<ModelCostRow>[] {
+function buildModelColumns(totalCost: number): Column<ModelCostRow>[] {
   void totalCost // referenced through row.pct pre-computed
   return [
     {
@@ -174,7 +170,7 @@ interface DayCostRow extends UsageDataPoint {
   change_pct: number | null
 }
 
-function buildDayColumns(formatCost: (amount: number) => string): Column<DayCostRow>[] {
+function buildDayColumns(): Column<DayCostRow>[] {
   return [
     {
       key: 'group_key',
@@ -244,7 +240,6 @@ function buildDayColumns(formatCost: (amount: number) => string): Column<DayCost
 function CostReportsContent() {
   const [range, setRange] = useState<TimeRange>('30d')
   const { data: me } = useMe()
-  const formatCost = useCostFormatter()
   const { data: license } = useLicense()
   const orgId = me?.org_id ?? ''
 
@@ -295,8 +290,8 @@ function CostReportsContent() {
   }, [dayUsage])
 
   const dayRowsDesc = useMemo(() => [...dayRows].reverse(), [dayRows])
-  const modelColumns = useMemo(() => buildModelColumns(totalCost, formatCost), [totalCost, formatCost])
-  const dayColumns = useMemo(() => buildDayColumns(formatCost), [formatCost])
+  const modelColumns = useMemo(() => buildModelColumns(totalCost), [totalCost])
+  const dayColumns = useMemo(() => buildDayColumns(), [])
 
   if (!featureEnabled) {
     return (

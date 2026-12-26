@@ -1,7 +1,6 @@
 import { Input } from '../ui/Input'
 import { useCostLimitsAvailable } from '../../hooks/useCostLimitsAvailable'
 import { useLicense } from '../../hooks/useLicense'
-import { useMe } from '../../hooks/useMe'
 import { useUnpricedModels } from '../../hooks/useBudgetStatus'
 import { normalizeDecimal, parseMoneyInput } from '../../lib/utils'
 
@@ -64,8 +63,6 @@ export function CostLimitFields({
 }: CostLimitFieldsProps) {
   const available = useCostLimitsAvailable()
   const { isLoading: licenseLoading } = useLicense()
-  const { data: me } = useMe()
-  const currency = me?.currency ?? 'USD'
   const { unpriced, catalogPriced } = useUnpricedModels()
 
   const dailyError = parseMoneyInput(dailyValue).error
@@ -76,7 +73,7 @@ export function CostLimitFields({
   return (
     <>
       <Input
-        label={`Daily Cost Limit (${currency})`}
+        label="Daily Cost Limit (USD)"
         type="text"
         inputMode="decimal"
         value={dailyValue}
@@ -87,7 +84,7 @@ export function CostLimitFields({
         disabled={disabled || locked}
       />
       <Input
-        label={`Monthly Cost Limit (${currency})`}
+        label="Monthly Cost Limit (USD)"
         type="text"
         inputMode="decimal"
         value={monthlyValue}

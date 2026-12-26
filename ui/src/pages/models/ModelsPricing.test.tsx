@@ -52,7 +52,6 @@ const LIST = {
 interface Setup {
   models: Model[]
   admin?: boolean
-  currency?: string
   lookup?: { status: number; body: unknown }
   suggestions?: unknown[]
   patchStatus?: Record<string, number>
@@ -106,7 +105,7 @@ function install(s: Setup) {
         return reply(200, { source: 'models.dev', license: 'MIT', snapshot_date: '2026-11-30', refresh_enabled: true, entries: 10 })
       }
       if (url.includes('/api/v1/me')) {
-        return reply(200, { id: 'u', email: 'a@b.c', display_name: 'A', role: 'system_admin', is_system_admin: s.admin ?? true, currency: s.currency ?? 'USD' })
+        return reply(200, { id: 'u', email: 'a@b.c', display_name: 'A', role: 'system_admin', is_system_admin: s.admin ?? true })
       }
       if (url.includes('/models/health')) return reply(200, { models: [] })
       if (url.includes('/api/v1/license')) {
@@ -250,82 +249,6 @@ const BULK_MODELS = [
   makeModel({ id: 'm3', name: 'gpt-mini', input_price_per_1m: 1, output_price_per_1m: 1 }),
   makeModel({ id: 'm4', name: 'no-list', provider: 'vllm' }),
 ]
-
-describe('currency conversion', () => {
-  beforeEach(() => vi.restoreAllMocks())
-
-  it('hint asks for an exchange rate and converts on apply', async () => {
-    install({ models: [makeModel()], lookup: LOOKUP_OK, currency: 'EUR' })
-    renderModels()
-    const dialog = await openCreate()
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
-    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
-    expect(hint).toHaveTextContent('in $2.5')
-    const apply = within(hint).getByRole('button', { name: /apply/i })
-    expect(apply).toBeDisabled()
-    const rate = within(hint).getByLabelText('Exchange rate (1 USD = x EUR)')
-    await userEvent.type(rate, '0')
-    expect(apply).toBeDisabled()
-    await userEvent.clear(rate)
-    await userEvent.type(rate, '0.9')
-    expect(apply).toBeEnabled()
-    await userEvent.click(apply)
-    expect(within(dialog).getByLabelText(/^input price/i)).toHaveValue(2.25)
-    expect(within(dialog).getByLabelText(/^output price/i)).toHaveValue(9)
-    expect(within(dialog).getByLabelText(/cached input price/i)).toHaveValue(1.125)
-  })
-
-  it('hint shows current prices with the instance currency symbol', async () => {
-    install({ models: [makeModel({ input_price_per_1m: 1, output_price_per_1m: 2 })], lookup: LOOKUP_OK, currency: 'EUR' })
-    renderModels()
-    const dialog = await openCreate()
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
-    await userEvent.type(within(dialog).getByLabelText(/^input price/i), '1')
-    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
-    expect(hint).toHaveTextContent('Current: in €1')
-  })
-
-  it('hint rejects rates above 1,000,000 and shows a message', async () => {
-    install({ models: [makeModel()], lookup: LOOKUP_OK, currency: 'EUR' })
-    renderModels()
-    const dialog = await openCreate()
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
-    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
-    await userEvent.type(within(hint).getByLabelText('Exchange rate (1 USD = x EUR)'), '1000001')
-    expect(within(hint).getByRole('button', { name: /apply/i })).toBeDisabled()
-    expect(hint).toHaveTextContent('up to 1,000,000')
-  })
-
-  it('hint has no exchange rate input for USD', async () => {
-    install({ models: [makeModel()], lookup: LOOKUP_OK })
-    renderModels()
-    const dialog = await openCreate()
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
-    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
-    expect(within(hint).queryByLabelText(/Exchange rate/)).toBeNull()
-  })
-
-  it('review dialog disables Apply until a positive rate is entered and sends converted values', async () => {
-    const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS.slice(0, 1), currency: 'EUR' })
-    renderModels()
-    await userEvent.click(await screen.findByRole('button', { name: /^review$/i }))
-    const dialog = screen.getByRole('dialog')
-    const apply = () => within(dialog).getByRole('button', { name: /apply selected/i })
-    expect(apply()).toBeDisabled()
-    // The dialog moves focus to its first control on the next frame; wait for it so typing is not interrupted.
-    await waitFor(() => expect(dialog.contains(document.activeElement) && document.activeElement !== document.body).toBe(true))
-    const rateInput = within(dialog).getByLabelText('Exchange rate (1 USD = x EUR)')
-    await userEvent.type(rateInput, '0.923456789')
-    await waitFor(() => expect(apply()).toBeEnabled())
-    await userEvent.click(apply())
-    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1))
-    expect(JSON.parse(calls.filter((c) => c.method === 'PATCH')[0].body)).toEqual({
-      input_price_per_1m: 2.308642,
-      output_price_per_1m: 9.234568,
-      cached_input_price_per_1m: 1.154321,
-    })
-  })
-})
 
 describe('stale and self-hosted lookups', () => {
   beforeEach(() => vi.restoreAllMocks())
