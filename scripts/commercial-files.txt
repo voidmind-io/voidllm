@@ -1,7 +1,9 @@
 # Files under the VoidLLM Enterprise License (LICENSE-ENTERPRISE), one git
 # pathspec per line; ":!path" takes a file out again. Every file matched here
 # carries the SPDX header in line 1, and no other file does.
-# scripts/check-license-headers.sh checks both.
+# scripts/check-license-headers.sh checks both, and that no file silently loses
+# its header. To take the header off a file on purpose, add a line
+# "unmarked: <path the file had>" below, and say why in a comment above it.
 
 # Budget alerts
 internal/alerts/*
@@ -19,6 +21,9 @@ ui/src/pages/CostReportsPage*
 internal/api/admin/pii_*.go
 internal/api/admin/export_pii_report_test.go
 internal/db/pii_report*.go
+internal/piipolicy/validate.go
+internal/piipolicy/compare*.go
+internal/proxy/pii_coverage*.go
 ui/src/components/features/privacy/*
 :!ui/src/components/features/privacy/LoadError.tsx
 ui/src/hooks/usePIIPolicy.ts
