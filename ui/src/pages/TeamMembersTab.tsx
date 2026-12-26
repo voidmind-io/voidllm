@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useId, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Table } from '../components/ui/Table'
@@ -128,7 +128,6 @@ interface AddMemberDialogProps {
   onClose: () => void
   orgId: string
   teamId: string
-  existingMemberIds: Set<string>
 }
 
 interface MemberOption {
@@ -171,13 +170,28 @@ function useOrgMemberOptions(orgId: string, open: boolean) {
   })
 }
 
+/** Everyone in the team, not only those on the page of the member table. */
+function useAllTeamMemberIds(orgId: string, teamId: string, open: boolean) {
+  return useQuery({
+    // Under the key of the member table, so adding and removing renew it. A
+    // closed dialog leaves the key and nothing is kept, so each opening reads anew.
+    queryKey: ['team-members', orgId, teamId, open ? 'all' : 'closed'],
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const members = await fetchAllPages<TeamMembershipResponse>(`/orgs/${orgId}/teams/${teamId}/members`, signal)
+      return members.map((m) => m.user_id)
+    },
+    enabled: open && !!orgId && !!teamId,
+  })
+}
+
 function AddMemberDialog({
   open,
   onClose,
   orgId,
   teamId,
-  existingMemberIds,
 }: AddMemberDialogProps) {
+  const userLabelId = useId()
   const [userId, setUserId] = useState('')
   const [role, setRole] = useState('member')
   const [userIdError, setUserIdError] = useState<string | undefined>()
@@ -187,12 +201,26 @@ function AddMemberDialog({
   const optionList = useOrgMemberOptions(orgId, open)
   const { data: memberOptions = [], isLoading: optionsLoading } = optionList
 
+  const teamMembers = useAllTeamMemberIds(orgId, teamId, open)
+  // A list being renewed or one whose renewal failed may lack somebody just added.
+  const existingMemberIds =
+    teamMembers.data && !teamMembers.isFetching && !teamMembers.isError ? new Set(teamMembers.data) : undefined
+  const listsLoading = optionsLoading || teamMembers.isFetching
+  const teamMembersError =
+    teamMembers.isError && !teamMembers.isFetching
+      ? `Team members could not be loaded: ${teamMembers.error.message}`
+      : undefined
+  if (userId && existingMemberIds?.has(userId)) setUserId('')
+
   // Filtered here: the cached list serves every team of the organization.
-  const selectOptions = memberOptions.filter((u) => !existingMemberIds.has(u.userId)).map((u) => ({
-    value: u.userId,
-    label: u.label,
-    description: u.description,
-  }))
+  // Without the team's members nobody is offered, as anyone could be one.
+  const selectOptions = (existingMemberIds ? memberOptions : [])
+    .filter((u) => !existingMemberIds?.has(u.userId))
+    .map((u) => ({
+      value: u.userId,
+      label: u.label,
+      description: u.description,
+    }))
 
   function handleClose() {
     setUserId('')
@@ -202,7 +230,7 @@ function AddMemberDialog({
   }
 
   function validate(): boolean {
-    if (!userId) {
+    if (!selectOptions.some((o) => o.value === userId)) {
       setUserIdError('Please select a user')
       return false
     }
@@ -235,10 +263,11 @@ function AddMemberDialog({
     <Dialog open={open} onClose={handleClose} title="Add Team Member">
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <div>
-          <p className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
+          <p id={userLabelId} className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
             User
           </p>
           <Select
+            labelledBy={userLabelId}
             options={selectOptions}
             value={userId}
             onChange={(v) => {
@@ -246,9 +275,9 @@ function AddMemberDialog({
               if (v) setUserIdError(undefined)
             }}
             searchable
-            placeholder={optionsLoading ? 'Loading members…' : 'Search by name or email…'}
-            error={loadFailure(optionList, 'Members') ?? userIdError}
-            disabled={addMember.isPending || optionsLoading}
+            placeholder={listsLoading ? 'Loading members…' : 'Search by name or email…'}
+            error={loadFailure(optionList, 'Members') ?? teamMembersError ?? userIdError}
+            disabled={addMember.isPending || listsLoading}
           />
         </div>
         <div>
@@ -524,7 +553,6 @@ export default function TeamMembersTab() {
         onClose={() => setShowAddDialog(false)}
         orgId={orgId}
         teamId={teamId}
-        existingMemberIds={new Set(memberList.map((m) => m.user_id))}
       />
 
       <ConfirmDialog

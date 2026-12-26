@@ -171,7 +171,9 @@ func (c *Config) validate() error {
 
 	// --- database.driver ---
 	if c.Database.Driver != "sqlite" && c.Database.Driver != "postgres" {
-		errs = append(errs, fmt.Errorf("database.driver: must be \"sqlite\" or \"postgres\", got %q", c.Database.Driver))
+		// The value is not repeated: it can be a connection address with its
+		// password, entered in the wrong setting.
+		errs = append(errs, errors.New(`database.driver: must be "sqlite" or "postgres"; a connection address belongs in database.dsn`))
 	}
 
 	// --- database.dsn ---

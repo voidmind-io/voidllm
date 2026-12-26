@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path/filepath"
 	"testing"
 
@@ -41,11 +42,18 @@ func Write(tb testing.TB, path string) {
 // Open returns a migrated database of its own, opened through db.Open in
 // tb.TempDir and closed when the test ends. db.Open fixes the pool settings of
 // SQLite (one connection), so there is nothing to configure.
+//
+// The database is opened with mode=rw, so that no connection ever creates the
+// file. The driver drops a connection whose query was canceled, and database/sql
+// opens the replacement in the background, even after Close. Without the mode
+// that late connection could recreate the file while the temporary directory of
+// the test was being removed, which failed the test.
 func Open(tb testing.TB) *db.DB {
 	tb.Helper()
 	path := filepath.Join(tb.TempDir(), "voidllm.db")
 	Write(tb, path)
-	d, err := db.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: path})
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=rw"}
+	d, err := db.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: dsn.String()})
 	if err != nil {
 		tb.Fatalf("dbtest: open: %v", err)
 	}

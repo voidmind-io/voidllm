@@ -1,5 +1,5 @@
 {{- $np := .Values.networkPolicy | default dict }}
-{{- if dig "enabled" false $np }}
+{{- if include "voidllm.on" (dig "enabled" false $np) }}
 {{- $adminPort := int .Values.config.server.admin.port }}
 {{- $proxyFrom := dig "ingress" "proxy" "from" (list) $np }}
 {{- $adminFrom := dig "ingress" "admin" "from" (list) $np }}
@@ -8,7 +8,7 @@
 {{- $dnsLabels := dig "egress" "dns" "podLabels" (dict "k8s-app" "kube-dns") $np }}
 {{- $dnsPorts := dig "egress" "dns" "ports" (list 53) $np }}
 {{- $dnsExtra := dig "egress" "dns" "extraTo" (list) $np }}
-{{- $httpsEnabled := dig "egress" "https" "enabled" true $np }}
+{{- $httpsEnabled := include "voidllm.on" (dig "egress" "https" "enabled" true $np) }}
 {{- $httpsExcept := dig "egress" "https" "except" (include "voidllm.httpsExceptDefault" . | fromJsonArray) $np }}
 {{- $pgCIDRs := dig "egress" "postgresCIDRs" (list) $np }}
 {{- $pgPort := dig "egress" "postgresPort" 5432 $np }}
@@ -73,7 +73,7 @@ spec:
         - port: {{ . }}
           protocol: TCP
         {{- end }}
-    {{- if .Values.postgresql.enabled }}
+    {{- if include "voidllm.on" .Values.postgresql.enabled }}
     - to:
         - podSelector:
             matchLabels:
@@ -83,7 +83,7 @@ spec:
         - port: 5432
           protocol: TCP
     {{- end }}
-    {{- if .Values.redis.enabled }}
+    {{- if include "voidllm.on" .Values.redis.enabled }}
     - to:
         - podSelector:
             matchLabels:

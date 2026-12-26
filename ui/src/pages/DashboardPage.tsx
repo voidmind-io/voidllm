@@ -10,6 +10,7 @@ import { HorizontalBar } from '../components/ui/charts/HorizontalBar'
 import { MiniTable } from '../components/ui/charts/MiniTable'
 import type { MiniTableColumn } from '../components/ui/charts/MiniTable'
 import { CostIcon } from '../components/ui/CostIcon'
+import { LoadError } from '../components/features/privacy/LoadError'
 import { useMe } from '../hooks/useMe'
 import { useDashboardStats } from '../hooks/useDashboardStats'
 import { useBudgetStatus } from '../hooks/useBudgetStatus'
@@ -378,8 +379,12 @@ const scopeDescriptions: Record<string, string> = {
 }
 
 export default function DashboardPage() {
-  const { data: me } = useMe()
-  const { data: stats, isLoading: statsLoading } = useDashboardStats()
+  const { data: me, isError: meFailed, refetch: refetchMe } = useMe()
+  const statsQuery = useDashboardStats()
+  const stats = statsQuery.data
+  // Only a failed first request counts: data from an earlier one stays visible.
+  const statsFailed = statsQuery.isError && stats === undefined
+  const statsLoading = stats === undefined
   const { data: updateInfo } = useUpdateCheck()
   const [timeRange, setTimeRange] = useState<TimeRange>('7d')
   const [showUpdateDialog, setShowUpdateDialog] = useState(false)
@@ -402,10 +407,9 @@ export default function DashboardPage() {
   const canViewOrgUsage = isOrgAdmin(me)
   const orgId = me?.org_id ?? ''
 
-  const { data: topModels, isLoading: modelsLoading } = useTopModels(
-    orgId,
-    canViewOrgUsage,
-  )
+  const topModelsQuery = useTopModels(orgId, canViewOrgUsage)
+  const { data: topModels, isLoading: modelsLoading } = topModelsQuery
+  const topModelsFailed = topModelsQuery.isError && topModels === undefined
   const { data: modelHealth } = useModelHealth()
 
   // Performance rows combining usage data with health check latency
@@ -422,15 +426,14 @@ export default function DashboardPage() {
   const mySeries = useMyUsage(usageRange, seriesGroupBy, {
     enabled: me !== undefined && !canViewOrgUsage,
   })
-  const { data: usageSeries, isLoading: seriesLoading } = canViewOrgUsage ? orgSeries : mySeries
+  const seriesQuery = canViewOrgUsage ? orgSeries : mySeries
+  const { data: usageSeries, isLoading: seriesLoading } = seriesQuery
+  const seriesFailed = seriesQuery.isError && usageSeries === undefined
 
   // Team usage (admin only), always a true last-24h window
-  const { data: teamUsage, isLoading: teamUsageLoading } = useUsage(
-    orgId,
-    '24h-cal',
-    'team',
-    { enabled: canViewOrgUsage },
-  )
+  const teamUsageQuery = useUsage(orgId, '24h-cal', 'team', { enabled: canViewOrgUsage })
+  const { data: teamUsage, isLoading: teamUsageLoading } = teamUsageQuery
+  const teamUsageFailed = teamUsageQuery.isError && teamUsage === undefined
 
   const scope = stats?.scope ?? 'user'
   const description = scopeDescriptions[scope] ?? 'Your VoidLLM usage overview'
@@ -514,33 +517,41 @@ export default function DashboardPage() {
           </div>
         )}
 
+        {!me && meFailed && (
+          <LoadError message="Failed to load your account." onRetry={() => void refetchMe()} />
+        )}
+
         {/* Stat cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-          <StatCard
-            label="Requests (24h)"
-            value={statsLoading ? skeletonValue : formatNumber(stats?.requests_24h ?? 0)}
-            icon={<IconActivity />}
-            iconColor="purple"
-          />
-          <StatCard
-            label="Tokens (24h)"
-            value={statsLoading ? skeletonValue : formatTokens(stats?.tokens_24h ?? 0)}
-            icon={<IconZap />}
-            iconColor="blue"
-          />
-          <StatCard
-            label="Est. Cost (24h)"
-            value={statsLoading ? skeletonValue : formatCost(stats?.cost_estimate_24h ?? 0)}
-            icon={<CostIcon width="16" height="16" />}
-            iconColor="green"
-          />
-          <StatCard
-            label="Active Keys"
-            value={statsLoading ? skeletonValue : formatNumber(stats?.active_keys ?? 0)}
-            icon={<IconKey />}
-            iconColor="pink"
-          />
-        </div>
+        {statsFailed ? (
+          <LoadError message="Failed to load the dashboard statistics." onRetry={() => void statsQuery.refetch()} />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+            <StatCard
+              label="Requests (24h)"
+              value={statsLoading ? skeletonValue : formatNumber(stats?.requests_24h ?? 0)}
+              icon={<IconActivity />}
+              iconColor="purple"
+            />
+            <StatCard
+              label="Tokens (24h)"
+              value={statsLoading ? skeletonValue : formatTokens(stats?.tokens_24h ?? 0)}
+              icon={<IconZap />}
+              iconColor="blue"
+            />
+            <StatCard
+              label="Est. Cost (24h)"
+              value={statsLoading ? skeletonValue : formatCost(stats?.cost_estimate_24h ?? 0)}
+              icon={<CostIcon width="16" height="16" />}
+              iconColor="green"
+            />
+            <StatCard
+              label="Active Keys"
+              value={statsLoading ? skeletonValue : formatNumber(stats?.active_keys ?? 0)}
+              icon={<IconKey />}
+              iconColor="pink"
+            />
+          </div>
+        )}
 
         {/* Model Health summary — only shown when at least one model has health data */}
         {!statsLoading &&
@@ -589,7 +600,9 @@ export default function DashboardPage() {
               <h2 className="text-lg font-semibold text-text-primary">Requests over Time</h2>
               <TimeRangePills value={timeRange} onChange={setTimeRange} />
             </div>
-            {seriesLoading ? (
+            {seriesFailed ? (
+              <LoadError message="Failed to load the requests." onRetry={() => void seriesQuery.refetch()} />
+            ) : seriesLoading ? (
               <div
                 className="rounded-lg bg-bg-tertiary animate-pulse"
                 style={{ height: 220 }}
@@ -619,7 +632,9 @@ export default function DashboardPage() {
             {/* Top Models */}
             <div className="bg-bg-secondary rounded-xl border border-border p-6">
               <h2 className="text-lg font-semibold text-text-primary mb-6">Top Models</h2>
-              {modelsLoading ? (
+              {topModelsFailed ? (
+                <LoadError message="Failed to load the top models." onRetry={() => void topModelsQuery.refetch()} />
+              ) : modelsLoading ? (
                 <div className="space-y-5">
                   {[1, 2, 3].map((i) => (
                     <div key={i} className="space-y-1.5">
@@ -638,7 +653,9 @@ export default function DashboardPage() {
             {/* Token Distribution */}
             <div className="bg-bg-secondary rounded-xl border border-border p-6">
               <h2 className="text-lg font-semibold text-text-primary mb-6">Token Distribution</h2>
-              {modelsLoading ? (
+              {topModelsFailed ? (
+                <LoadError message="Failed to load the token distribution." onRetry={() => void topModelsQuery.refetch()} />
+              ) : modelsLoading ? (
                 <div className="flex justify-center">
                   <div className="w-48 h-48 rounded-full bg-bg-tertiary animate-pulse" />
                 </div>
@@ -667,7 +684,9 @@ export default function DashboardPage() {
             {/* Usage by Team */}
             <div className="bg-bg-secondary rounded-xl border border-border p-6">
               <h2 className="text-lg font-semibold text-text-primary mb-6">Usage by Team</h2>
-              {teamUsageLoading ? (
+              {teamUsageFailed ? (
+                <LoadError message="Failed to load the usage by team." onRetry={() => void teamUsageQuery.refetch()} />
+              ) : teamUsageLoading ? (
                 <div className="space-y-5">
                   {[1, 2, 3].map((i) => (
                     <div key={i} className="space-y-1.5">
@@ -686,7 +705,9 @@ export default function DashboardPage() {
             {/* Model Performance */}
             <div className="bg-bg-secondary rounded-xl border border-border p-6">
               <h2 className="text-lg font-semibold text-text-primary mb-6">Model Performance</h2>
-              {modelsLoading ? (
+              {topModelsFailed ? (
+                <LoadError message="Failed to load the model performance." onRetry={() => void topModelsQuery.refetch()} />
+              ) : modelsLoading ? (
                 <div className="space-y-3">
                   {[1, 2, 3].map((i) => (
                     <div key={i} className="h-8 bg-bg-tertiary rounded animate-pulse" />

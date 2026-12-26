@@ -52,12 +52,30 @@ export default function ModelsListPage() {
     () => (Array.isArray(suggestionData?.data) ? suggestionData.data : []),
     [suggestionData],
   )
+  // Wildcard entries without a price have no list price, so they are counted apart.
+  const patternCount = suggestions.filter((s) => s.pattern).length
   const unpricedSuggestionIds = useMemo(
-    () => new Set(suggestions.filter((s) => s.reason === 'unpriced').map((s) => s.model_id)),
+    () => new Set(suggestions.filter((s) => s.reason === 'unpriced' && !s.pattern).map((s) => s.model_id)),
     [suggestions],
   )
-  const unpricedCount = suggestionData?.unpriced_count ?? unpricedSuggestionIds.size
-  const differsCount = suggestionData?.differs_count ?? suggestions.length - unpricedSuggestionIds.size
+  const unpricedCount = unpricedSuggestionIds.size
+  const differsCount = suggestions.length - patternCount - unpricedCount
+
+  const unpricedText =
+    unpricedCount > 0
+      ? `${unpricedCount} ${unpricedCount === 1 ? 'model has' : 'models have'} no price and a list price is available`
+      : undefined
+  const differsText =
+    differsCount > 0
+      ? `${differsCount} ${differsCount === 1 ? 'model differs' : 'models differ'} from the current list price`
+      : undefined
+  const patternText =
+    patternCount > 0
+      ? `${patternCount} wildcard ${patternCount === 1 ? 'entry has' : 'entries have'} no price and no list price`
+      : undefined
+  const [bannerTitle, ...bannerDetails] = [unpricedText, differsText, patternText].filter(
+    (text): text is string => text !== undefined,
+  )
 
   const columns: Column<ModelResponse>[] = [
     {
@@ -280,16 +298,8 @@ export default function ModelsListPage() {
           <Banner
             className="flex-1"
             variant="info"
-            title={
-              unpricedCount > 0
-                ? `${unpricedCount} ${unpricedCount === 1 ? 'model has' : 'models have'} no price and a list price is available`
-                : `${differsCount} ${differsCount === 1 ? 'model differs' : 'models differ'} from the current list price`
-            }
-            description={
-              unpricedCount > 0 && differsCount > 0
-                ? `${differsCount} ${differsCount === 1 ? 'model differs' : 'models differ'} from the current list price`
-                : undefined
-            }
+            title={bannerTitle}
+            description={bannerDetails.length > 0 ? bannerDetails.join('. ') : undefined}
           />
           <Button variant="secondary" onClick={() => setShowPriceReview(true)}>
             Review

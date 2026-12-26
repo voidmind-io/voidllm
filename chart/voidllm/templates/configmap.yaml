@@ -33,7 +33,7 @@ data:
       {{- if gt (int .Values.config.server.admin.port) 0 }}
       admin:
         port: {{ .Values.config.server.admin.port }}
-        {{- if .Values.config.server.admin.tls.enabled }}
+        {{- if include "voidllm.on" .Values.config.server.admin.tls.enabled }}
         tls:
           enabled: true
           {{- with include "voidllm.kvq" (dict "key" "cert" "val" .Values.config.server.admin.tls.cert) }}
@@ -46,21 +46,21 @@ data:
       {{- end }}
 
     database:
-      {{- if .Values.postgresql.enabled }}
+      {{- if include "voidllm.on" .Values.postgresql.enabled }}
       driver: "postgres"
       {{- else }}
       {{- with include "voidllm.kvq" (dict "key" "driver" "val" .Values.config.database.driver) }}
       {{ . }}
       {{- end }}
       {{- end }}
-      {{- if .Values.postgresql.enabled }}
+      {{- if include "voidllm.on" .Values.postgresql.enabled }}
       dsn: {{ printf "postgres://%s:${POSTGRES_PASSWORD}@%s-postgresql:5432/%s?sslmode=%s" .Values.postgresql.auth.username (include "voidllm.fullname" .) .Values.postgresql.auth.database (.Values.postgresql.sslmode | default "disable") | quote }}
       {{- else }}
       {{- with include "voidllm.kvq" (dict "key" "dsn" "val" .Values.config.database.dsn) }}
       {{ . }}
       {{- end }}
       {{- end }}
-      {{- if or .Values.postgresql.enabled (eq .Values.config.database.driver "postgres") }}
+      {{- if or (include "voidllm.on" .Values.postgresql.enabled) (eq .Values.config.database.driver "postgres") }}
       max_open_conns: {{ .Values.config.database.maxOpenConns }}
       max_idle_conns: {{ .Values.config.database.maxIdleConns }}
       {{- with include "voidllm.kvq" (dict "key" "conn_max_lifetime" "val" .Values.config.database.connMaxLifetime) }}
@@ -84,7 +84,7 @@ data:
       enabled: true
       {{- if include "voidllm.redisURLFromSecret" . }}
       url: "${REDIS_URL}"
-      {{- else if (get (.Values.redis.auth | default dict) "enabled") }}
+      {{- else if (include "voidllm.on" (get (.Values.redis.auth | default dict) "enabled")) }}
       url: {{ printf "redis://:${REDIS_PASSWORD}@%s-redis-master:6379" (include "voidllm.fullname" .) | quote }}
       {{- else }}
       url: {{ printf "redis://%s-redis-master:6379" (include "voidllm.fullname" .) | quote }}
@@ -165,7 +165,7 @@ data:
           {{ . }}
           {{- end }}
       {{- end }}
-      {{- if .Values.config.settings.audit.enabled }}
+      {{- if include "voidllm.on" .Values.config.settings.audit.enabled }}
       audit:
         enabled: true
         buffer_size: {{ .Values.config.settings.audit.bufferSize }}
@@ -173,7 +173,7 @@ data:
         {{ . }}
         {{- end }}
       {{- end }}
-      {{- if .Values.config.settings.circuitBreaker.enabled }}
+      {{- if include "voidllm.on" .Values.config.settings.circuitBreaker.enabled }}
       circuit_breaker:
         enabled: true
         threshold: {{ .Values.config.settings.circuitBreaker.threshold }}
@@ -182,14 +182,14 @@ data:
         {{- end }}
         half_open_max: {{ .Values.config.settings.circuitBreaker.halfOpenMax }}
       {{- end }}
-      {{- if .Values.config.settings.otel.enabled }}
+      {{- if include "voidllm.on" .Values.config.settings.otel.enabled }}
       otel:
         enabled: true
         endpoint: {{ .Values.config.settings.otel.endpoint | quote }}
         insecure: {{ .Values.config.settings.otel.insecure }}
         sample_rate: {{ .Values.config.settings.otel.sampleRate }}
       {{- end }}
-      {{- if .Values.config.settings.sso.enabled }}
+      {{- if include "voidllm.on" .Values.config.settings.sso.enabled }}
       sso:
         enabled: true
         issuer: {{ .Values.config.settings.sso.issuer | quote }}

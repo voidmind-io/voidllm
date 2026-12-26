@@ -5,6 +5,7 @@ import { Table } from '../../components/ui/Table'
 import type { Column } from '../../components/ui/Table'
 import { Button } from '../../components/ui/Button'
 import { Select } from '../../components/ui/Select'
+import { LoadError } from '../../components/features/privacy/LoadError'
 import { AreaChart, DonutChart, HorizontalBar } from '../../components/ui/charts'
 import { useMe } from '../../hooks/useMe'
 import { useUsage, useMyUsage, useCrossOrgUsage } from '../../hooks/useUsage'
@@ -178,7 +179,7 @@ export default function LLMUsagePage() {
   const [groupBy, setGroupBy] = useState('model')
   const [crossOrg, setCrossOrg] = useState(false)
 
-  const { data: me } = useMe()
+  const { data: me, isError: meFailed, refetch: refetchMe } = useMe()
   const orgId = me?.org_id ?? ''
   const isSystemAdmin = me?.is_system_admin === true
   const canViewOrgUsage = isOrgAdmin(me)
@@ -192,7 +193,9 @@ export default function LLMUsagePage() {
 
   const activeResult = crossOrgActive ? crossOrgUsage : canViewOrgUsage ? orgUsage : myUsage
 
-  const { data: usage, isLoading } = activeResult
+  const usage = activeResult.data
+  // Only a failed first request counts: data from an earlier one stays visible.
+  const usageFailed = activeResult.isError && usage === undefined
 
   // Trend data - a separate query unless the table's answer already serves the chart
   // (same grouping, or hours that the chart can sum to days)
@@ -200,7 +203,9 @@ export default function LLMUsagePage() {
   const needsTrend = !crossOrgActive && groupBy !== chartGroupBy && groupBy !== 'hour'
   const trendOrgUsage = useUsage(orgId, range, chartGroupBy, { enabled: canViewOrgUsage && needsTrend })
   const trendMyUsage = useMyUsage(range, chartGroupBy, { enabled: meLoaded && !canViewOrgUsage && needsTrend })
-  const trendResponse = !needsTrend ? usage : canViewOrgUsage ? trendOrgUsage.data : trendMyUsage.data
+  const trendQuery = canViewOrgUsage ? trendOrgUsage : trendMyUsage
+  const trendResponse = needsTrend ? trendQuery.data : usage
+  const trendFailed = needsTrend && trendQuery.isError && trendQuery.data === undefined
   const trendData = useMemo(
     () =>
       buildTrendChartData(
@@ -257,13 +262,17 @@ export default function LLMUsagePage() {
 
   const columns = useMemo(() => buildColumns(groupBy), [groupBy])
 
-  const isDataLoading = !meLoaded || (isLoading && (crossOrgActive ? isSystemAdmin : canViewOrgUsage ? !!orgId : true))
+  const isDataLoading = !meLoaded || (usage === undefined && (crossOrgActive ? isSystemAdmin : canViewOrgUsage ? !!orgId : true))
 
   const totalPrompt = totals.prompt
   const totalCompletion = totals.completion
   const hitRate = cacheHitRate(totals.cachedRead, totals.prompt)
 
   const top5 = sortedData.slice(0, 5)
+
+  if (!me && meFailed) {
+    return <LoadError message="Failed to load your account." onRetry={() => void refetchMe()} />
+  }
 
   return (
     <>
@@ -322,43 +331,53 @@ export default function LLMUsagePage() {
       </div>
 
       {/* Stat cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard
-          label="Total Requests"
-          value={isDataLoading ? '...' : formatTokens(totals.requests)}
-          icon={<ActivityIcon />}
-          iconColor="purple"
-        />
-        <StatCard
-          label="Total Tokens"
-          value={isDataLoading ? '...' : formatTokens(totals.tokens)}
-          icon={<SparklesIcon />}
-          iconColor="blue"
-        />
-        <StatCard
-          label="Est. Cost"
-          value={isDataLoading ? '...' : formatCost(totals.cost)}
-          icon={<CostIcon />}
-          iconColor="green"
-        />
-        <StatCard
-          label="Cache Hit Rate"
-          value={isDataLoading ? '...' : formatHitRate(hitRate)}
-          title={`cached reads / prompt tokens: ${formatNumber(totals.cachedRead)} / ${formatNumber(totals.prompt)}`}
-          icon={<ActivityIcon />}
-          iconColor="yellow"
-        />
-      </div>
+      {usageFailed ? (
+        <div className="mb-6">
+          <LoadError message="Failed to load the usage." onRetry={() => void activeResult.refetch()} />
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <StatCard
+            label="Total Requests"
+            value={isDataLoading ? '...' : formatTokens(totals.requests)}
+            icon={<ActivityIcon />}
+            iconColor="purple"
+          />
+          <StatCard
+            label="Total Tokens"
+            value={isDataLoading ? '...' : formatTokens(totals.tokens)}
+            icon={<SparklesIcon />}
+            iconColor="blue"
+          />
+          <StatCard
+            label="Est. Cost"
+            value={isDataLoading ? '...' : formatCost(totals.cost)}
+            icon={<CostIcon />}
+            iconColor="green"
+          />
+          <StatCard
+            label="Cache Hit Rate"
+            value={isDataLoading ? '...' : formatHitRate(hitRate)}
+            title={`cached reads / prompt tokens: ${formatNumber(totals.cachedRead)} / ${formatNumber(totals.prompt)}`}
+            icon={<ActivityIcon />}
+            iconColor="yellow"
+          />
+        </div>
+      )}
 
       {/* Usage over Time chart - not shown in cross-org mode */}
-      {!crossOrg && (
+      {!crossOrg && (needsTrend || !usageFailed) && (
         <div className="bg-bg-secondary rounded-xl border border-border p-6 mb-6">
           <h3 className="text-sm font-semibold text-text-primary mb-4">Usage over Time</h3>
-          <AreaChart
-            data={trendData}
-            height={220}
-            formatValue={formatNumber}
-          />
+          {trendFailed ? (
+            <LoadError message="Failed to load the usage over time." onRetry={() => void trendQuery.refetch()} />
+          ) : (
+            <AreaChart
+              data={trendData}
+              height={220}
+              formatValue={formatNumber}
+            />
+          )}
         </div>
       )}
 
@@ -418,41 +437,45 @@ export default function LLMUsagePage() {
         </div>
       </div>
 
-      {/* Main table */}
-      <Table<UsageDataPoint>
-        columns={columns}
-        data={sortedData}
-        keyExtractor={(row) => row.group_key}
-        loading={isDataLoading}
-        emptyMessage="No usage data for the selected time range"
-      />
+      {!usageFailed && (
+        <>
+        {/* Main table */}
+        <Table<UsageDataPoint>
+          columns={columns}
+          data={sortedData}
+          keyExtractor={(row) => row.group_key}
+          loading={isDataLoading}
+          emptyMessage="No usage data for the selected time range"
+        />
 
-      {/* Bottom row - Top by Tokens + Token Distribution */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
-        <div className="bg-bg-secondary rounded-xl border border-border p-6">
-          <h3 className="text-sm font-semibold text-text-primary mb-4">Top by Tokens</h3>
-          <HorizontalBar
-            items={top5.map((d) => ({
-              id: d.group_key,
-              label: d.group_label || d.group_key,
-              value: d.total_tokens,
-              detail: formatTokens(d.total_tokens),
-            }))}
-          />
-        </div>
+        {/* Bottom row - Top by Tokens + Token Distribution */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
+          <div className="bg-bg-secondary rounded-xl border border-border p-6">
+            <h3 className="text-sm font-semibold text-text-primary mb-4">Top by Tokens</h3>
+            <HorizontalBar
+              items={top5.map((d) => ({
+                id: d.group_key,
+                label: d.group_label || d.group_key,
+                value: d.total_tokens,
+                detail: formatTokens(d.total_tokens),
+              }))}
+            />
+          </div>
 
-        <div className="bg-bg-secondary rounded-xl border border-border p-6">
-          <h3 className="text-sm font-semibold text-text-primary mb-4">Token Distribution</h3>
-          <DonutChart
-            segments={[
-              { label: 'Prompt', value: totalPrompt, color: '#8b5cf6' },
-              { label: 'Completion', value: totalCompletion, color: '#25252d' },
-            ]}
-            centerLabel="Total"
-            centerValue={formatTokens(totalPrompt + totalCompletion)}
-          />
+          <div className="bg-bg-secondary rounded-xl border border-border p-6">
+            <h3 className="text-sm font-semibold text-text-primary mb-4">Token Distribution</h3>
+            <DonutChart
+              segments={[
+                { label: 'Prompt', value: totalPrompt, color: '#8b5cf6' },
+                { label: 'Completion', value: totalCompletion, color: '#25252d' },
+              ]}
+              centerLabel="Total"
+              centerValue={formatTokens(totalPrompt + totalCompletion)}
+            />
+          </div>
         </div>
-      </div>
+        </>
+      )}
     </>
   )
 }

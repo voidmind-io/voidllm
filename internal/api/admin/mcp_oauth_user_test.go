@@ -59,10 +59,11 @@ type oauthWorld struct {
 	// endpoint path ("/token" or "/token2").
 	dcr     bool
 	dcrFail bool
-	// metaDelay slows the authorization server metadata down, so a test can
-	// act while discovery is running; scopes are what the provider offers
-	// (default read).
-	metaDelay     time.Duration
+	// metaEntered and metaRelease hold the authorization server metadata
+	// back (see holdMetadata); scopes are what the provider offers (default
+	// read).
+	metaEntered   chan struct{}
+	metaRelease   chan struct{}
 	scopes        []string
 	registrations int
 	tokenPath     string
@@ -90,6 +91,20 @@ func newOAuthWorld(t *testing.T) *oauthWorld {
 	return w
 }
 
+// holdMetadata keeps every request for the authorization server metadata
+// waiting until release is called, so a test can act while a discovery is
+// running. entered receives once the first such request waits.
+func (w *oauthWorld) holdMetadata() (entered <-chan struct{}, release func()) {
+	in, out := make(chan struct{}, 1), make(chan struct{})
+	w.mu.Lock()
+	w.metaEntered, w.metaRelease = in, out
+	w.mu.Unlock()
+	release = sync.OnceFunc(func() { close(out) })
+	// Runs before the server is closed, which waits for its requests.
+	w.t.Cleanup(release)
+	return in, release
+}
+
 func (w *oauthWorld) next(prefix string) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -113,9 +128,16 @@ func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
 		jsonOut(rw, map[string]any{"resource": w.as.URL + "/mcp", "authorization_servers": []string{w.as.URL}, "scopes_supported": scopes})
 	case "/.well-known/oauth-authorization-server":
 		w.mu.Lock()
-		cimd, dcr, tokenPath, delay, scopes := w.cimd, w.dcr, w.tokenPath, w.metaDelay, w.scopes
+		cimd, dcr, tokenPath, scopes := w.cimd, w.dcr, w.tokenPath, w.scopes
+		entered, release := w.metaEntered, w.metaRelease
 		w.mu.Unlock()
-		time.Sleep(delay)
+		if release != nil {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+		}
 		meta := map[string]any{
 			"issuer": w.as.URL, "authorization_endpoint": w.as.URL + "/authorize", "token_endpoint": w.as.URL + tokenPath,
 			"revocation_endpoint": w.as.URL + "/revoke", "scopes_supported": append(append([]string(nil), scopes...), "offline_access"),
@@ -1383,21 +1405,32 @@ func TestOAuthUser_DiscoveryDoesNotOverwriteAServerChangedMeanwhile(t *testing.T
 	}
 	id := created["id"].(string)
 
-	w.mu.Lock()
-	w.metaDelay = 600 * time.Millisecond // discovery is slow
-	w.mu.Unlock()
+	entered, release := w.holdMetadata()
 	type result struct {
 		status int
 		body   string
 	}
 	done := make(chan result, 1)
 	go func() {
+		// Closed also when a helper ends this goroutine with t.Fatalf, so
+		// nothing waits for a result that cannot come.
+		defer close(done)
 		r := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.orgAdminKey, map[string]any{"reset_client": true})
 		b, _ := io.ReadAll(r.Body)
 		_ = r.Body.Close()
 		done <- result{r.StatusCode, string(b)}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	// Before the test ends, let the request through and wait for its goroutine.
+	t.Cleanup(func() {
+		release()
+		for range done {
+		}
+	})
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("discovery ended before it read the metadata: %d %s", got.status, got.body)
+	}
 
 	// While discovery runs, the server is switched to client credentials with a secret of its own.
 	patch := map[string]any{
@@ -1407,7 +1440,11 @@ func TestOAuthUser_DiscoveryDoesNotOverwriteAServerChangedMeanwhile(t *testing.T
 	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.orgAdminKey, patch); status != fiber.StatusOK {
 		t.Fatalf("switch to client credentials = %d", status)
 	}
-	got := <-done
+	release()
+	got, ok := <-done
+	if !ok {
+		t.Fatal("the discovery request did not finish")
+	}
 	if got.status != fiber.StatusConflict || !strings.Contains(got.body, "server_changed") {
 		t.Fatalf("discovery = %d %s, want 409 server_changed", got.status, got.body)
 	}
@@ -1764,18 +1801,31 @@ func TestOAuthUser_PatchRediscoveryDoesNotOverwriteAServerChangedMeanwhile(t *te
 	id := created["id"].(string)
 
 	w.mu.Lock()
-	w.metaDelay = 600 * time.Millisecond
 	before := w.registrations
 	w.mu.Unlock()
+	entered, release := w.holdMetadata()
 	done := make(chan int, 1)
 	go func() {
+		// Closed also when f.status ends this goroutine with t.Fatalf.
+		defer close(done)
 		done <- f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "dcr"})
 	}()
-	time.Sleep(200 * time.Millisecond)
+	// Before the test ends, let the request through and wait for its goroutine.
+	t.Cleanup(func() {
+		release()
+		for range done {
+		}
+	})
+	select {
+	case <-entered:
+	case status := <-done:
+		t.Fatalf("patch ended before it read the metadata: %d", status)
+	}
 	// A concurrent change advances the generation while the rediscovery runs.
 	if _, err := f.database.SQL().ExecContext(ctx, "UPDATE mcp_servers SET oauth_generation = oauth_generation + 1 WHERE id = ?", id); err != nil {
 		t.Fatal(err)
 	}
+	release()
 	if status := <-done; status != fiber.StatusConflict {
 		t.Fatalf("patch = %d, want 409", status)
 	}
@@ -1790,7 +1840,6 @@ func TestOAuthUser_PatchRediscoveryDoesNotOverwriteAServerChangedMeanwhile(t *te
 		t.Errorf("the registration this request made was not rolled back: %v", err)
 	}
 	w.mu.Lock()
-	w.metaDelay = 0
 	registrations := w.registrations
 	w.mu.Unlock()
 	if registrations != before+1 {
