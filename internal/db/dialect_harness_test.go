@@ -65,15 +65,25 @@ func forEachDialect(t *testing.T, fn func(t *testing.T, d *DB)) {
 	})
 }
 
-// openMigratedPostgresDB creates a fresh PostgreSQL schema on the server
+// openMigratedPostgresDB is openEmptyPostgresDB followed by every migration.
+func openMigratedPostgresDB(t *testing.T, dsn string) *DB {
+	t.Helper()
+	d := openEmptyPostgresDB(t, dsn)
+	if err := RunMigrations(context.Background(), d.SQL(), d.Dialect(), slog.Default()); err != nil {
+		t.Fatalf("openMigratedPostgresDB: RunMigrations: %v", err)
+	}
+	return d
+}
+
+// openEmptyPostgresDB creates a fresh PostgreSQL schema on the server
 // addressed by dsn, opens a second connection pool pointed at that schema via
-// a "search_path" parameter appended to dsn, runs every migration against it,
+// a "search_path" parameter appended to dsn,
 // and registers cleanup that drops the schema (CASCADE) and closes both
 // connections. The schema name is a random suffix rather than anything
 // derived from the test name, so concurrent callers — including other test
 // binaries pointed at the same VOIDLLM_TEST_POSTGRES_DSN server — can never
 // collide.
-func openMigratedPostgresDB(t *testing.T, dsn string) *DB {
+func openEmptyPostgresDB(t *testing.T, dsn string) *DB {
 	t.Helper()
 	ctx := context.Background()
 
@@ -85,13 +95,13 @@ func openMigratedPostgresDB(t *testing.T, dsn string) *DB {
 		ConnMaxLifetime: time.Minute,
 	})
 	if err != nil {
-		t.Fatalf("openMigratedPostgresDB: open admin connection: %v", err)
+		t.Fatalf("openEmptyPostgresDB: open admin connection: %v", err)
 	}
 	t.Cleanup(func() { _ = admin.Close() })
 
 	schema := "vltest_" + randomHex(t, 8)
 	if _, err := admin.SQL().ExecContext(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil {
-		t.Fatalf("openMigratedPostgresDB: create schema %q: %v", schema, err)
+		t.Fatalf("openEmptyPostgresDB: create schema %q: %v", schema, err)
 	}
 	t.Cleanup(func() {
 		_, _ = admin.SQL().ExecContext(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`)
@@ -99,7 +109,7 @@ func openMigratedPostgresDB(t *testing.T, dsn string) *DB {
 
 	scopedDSN, err := withSearchPath(dsn, schema)
 	if err != nil {
-		t.Fatalf("openMigratedPostgresDB: build scoped dsn: %v", err)
+		t.Fatalf("openEmptyPostgresDB: build scoped dsn: %v", err)
 	}
 
 	d, err := Open(ctx, config.DatabaseConfig{
@@ -110,13 +120,9 @@ func openMigratedPostgresDB(t *testing.T, dsn string) *DB {
 		ConnMaxLifetime: time.Minute,
 	})
 	if err != nil {
-		t.Fatalf("openMigratedPostgresDB: open scoped connection: %v", err)
+		t.Fatalf("openEmptyPostgresDB: open scoped connection: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-
-	if err := RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
-		t.Fatalf("openMigratedPostgresDB: RunMigrations: %v", err)
-	}
 
 	return d
 }
