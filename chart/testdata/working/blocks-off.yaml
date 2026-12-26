@@ -1,0 +1,92 @@
+# Every block switched off or skipped, holding what nothing reads.
+serviceAccount: {create: 0, annotations: "", name: false}
+nameOverride: false
+fullnameOverride: 0
+imagePullSecrets: ""
+image: {tag: false, digest: false, pullPolicy: ""}
+nodeSelector: false
+tolerations: {}
+affinity: ""
+podAnnotations: []
+topologySpreadConstraints: false
+priorityClassName: false
+tmpSizeLimit: false
+config:
+  server:
+    trusted_proxies: false
+    proxy_header: 5
+    proxy:
+      port: "8080"
+      readTimeout: false
+      writeTimeout: 0
+      idleTimeout: ""
+      maxRequestBody: 20MB
+      maxResponseBody: 1048576.0
+      maxStreamDuration: {}
+    admin: {port: -1, tls: {enabled: junk, cert: 5, key: []}}
+  database: {driver: sqlite, dsn: /data/other.db, maxOpenConns: many, maxIdleConns: [], connMaxLifetime: forever}
+  cache: {keyTTL: 0, modelTTL: false, aliasTTL: ""}
+  redis: {url: false, urlFromSecret: 0, keyPrefix: 5}
+  logging: {level: "", format: false}
+  settings:
+    bootstrap: {orgName: 42, orgSlug: false, adminEmail: ""}
+    usage: {bufferSize: "10", flushInterval: false, dropOnFull: "off"}
+    tokenCounting: {enabled: "no"}
+    softLimitThreshold: 9e-1
+    currency: false
+    retention: {usageEvents: false, auditLogs: 0, budgetAlertEvents: false, interval: []}
+    audit: {enabled: false, bufferSize: many, flushInterval: often}
+    circuitBreaker: {enabled: 0, threshold: x, timeout: 5, halfOpenMax: []}
+    otel: {enabled: "", endpoint: 5, insecure: maybe, sampleRate: lots}
+    sso: {enabled: false, issuer: 5, clientId: [], redirectUrl: {}, scopes: x, allowedDomains: 1, defaultRole: org_admin,
+          defaultOrg: 5, autoProvision: maybe, groupSync: maybe, groupClaim: 1}
+    mcp:
+      callTimeout: 0
+      allowPrivateUrls: "y"
+      codeMode: {enabled: "n", memoryLimitMb: 4096, timeout: false, poolSize: "99", maxToolCalls: 5000}
+    healthCheck:
+      health: {enabled: "On", interval: false}
+      functional: {enabled: "OFF", interval: ""}
+  mcpServers: ""
+  models: false
+pii:
+  ner:
+    mode: false
+    model: false
+    modelSha256: abc
+    timeout: 5
+    sidecar:
+      image: {repository: false, tag: false, digest: false, pullPolicy: ""}
+      device: gpu
+      runtimeClassName: false
+      resources: ""
+      dataSizeLimit: false
+      persistence: {enabled: false, existingClaim: false, storageClass: false, accessModes: false, size: false, annotations: ""}
+      extraEnv: false
+      extraVolumes: false
+      extraVolumeMounts: ""
+    remote: {url: false, ca: {secretName: false, configMapName: 0, key: false}}
+# Nothing of these is read with an existing Secret.
+secrets: {existingSecret: mine, adminKey: 5, encryptionKey: [], license: 7, ssoClientSecret: {}, nerToken: short, extraEnv: whatever}
+service: {type: "", port: "8080", annotations: false}
+ingress: {enabled: false, className: 5, annotations: x, hosts: abc, tls: 3}
+persistence: {enabled: false, storageClass: 1, accessModes: x, size: [], annotations: 1}
+autoscaling: {enabled: false, minReplicas: a, maxReplicas: b, targetCPUUtilizationPercentage: c}
+podDisruptionBudget: {enabled: [], minAvailable: x, maxUnavailable: y}
+startupProbe: {enabled: false, periodSeconds: a, failureThreshold: b}
+istio: {enabled: false, gateway: {name: 5, namespace: [], servers: x}, virtualService: {hosts: x}}
+postgresql: {enabled: false, auth: {database: 1, username: [], password: 2}, sslmode: maybe, primary: x}
+redis: {enabled: false, auth: {enabled: x, password: 5, existingSecret: 1, existingSecretPasswordKey: []}, architecture: 5}
+migrations: {hook: {enabled: 0}}
+networkPolicy:
+  enabled: false
+  ingress: {proxy: {from: x}, admin: {from: 1}, metrics: {from: false}}
+  egress:
+    dns: {namespace: 5, podLabels: {a: b}, ports: x, extraTo: 1}
+    postgresCIDRs: x
+    postgresPort: a
+    redisCIDRs: 1
+    redisPort: b
+    ner: {to: "", port: false}
+    https: {enabled: x, except: 1}
+  extraEgress: x

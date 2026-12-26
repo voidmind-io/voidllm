@@ -1,0 +1,18 @@
+pii:
+  ner:
+    mode: sidecar
+    model: false
+    modelSha256: 0
+    timeout: false
+    sidecar:
+      image: {tag: 20261224, digest: false, pullPolicy: null}
+      device: ""
+      runtimeClassName: false
+      resources: {limits: {cpu: 2}}
+      dataSizeLimit: 4294967296
+      persistence: {enabled: "yes", existingClaim: false, storageClass: false, accessModes: false, size: false, annotations: false}
+      extraEnv: []
+      extraVolumes: false
+      extraVolumeMounts: {}
+    remote: false
+secrets: {adminKey: 0123456789abcdef0123456789abcdef, encryptionKey: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=, nerToken: 0123456789abcdef0123456789abcdef}

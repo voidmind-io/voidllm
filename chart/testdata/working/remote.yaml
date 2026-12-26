@@ -1,0 +1,10 @@
+pii:
+  ner:
+    mode: remote
+    timeout: 1m
+    sidecar: false
+    remote: {url: "https://ner.example.internal:8443", ca: {secretName: false, configMapName: ca, key: false}}
+networkPolicy:
+  enabled: true
+  egress: {ner: {to: [{podSelector: {}}], port: "9443"}}
+secrets: {adminKey: 0123456789abcdef0123456789abcdef, encryptionKey: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=, nerToken: 0123456789abcdef0123456789abcdef}

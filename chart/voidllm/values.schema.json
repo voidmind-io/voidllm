@@ -1,0 +1,771 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VoidLLM Helm chart values",
+  "description": "Values of the VoidLLM chart. The schema catches obvious mistakes; the templates and VoidLLM remain the real check.",
+  "type": "object",
+  "properties": {
+    "replicaCount": {"title": "Replicas", "description": "More than one needs a shared database (PostgreSQL) and Redis (Enterprise), or allowPerInstanceLimits.", "default": 1},
+    "allowPerInstanceLimits": {"title": "Per-pod limits", "description": "Accept per-pod rate limits and budgets with several replicas and no Redis.", "default": false},
+    "image": {
+      "title": "Image",
+      "description": "Image of VoidLLM.",
+      "properties": {
+        "repository": {"title": "Repository", "description": "Image repository.", "default": "ghcr.io/voidmind-io/voidllm"},
+        "tag": {"title": "Tag", "description": "Image tag (default: chart appVersion).", "default": ""},
+        "digest": {"title": "Digest", "description": "Image digest (sha256:...), takes precedence over the tag.", "default": ""},
+        "pullPolicy": {
+          "title": "Pull policy",
+          "description": "Image pull policy.",
+          "anyOf": [{"enum": ["Always", "IfNotPresent", "Never", "", null]}, {"type": "string", "pattern": "^(null|Null|NULL|~)$|[^A-Za-z]"}],
+          "default": "IfNotPresent"
+        }
+      }
+    },
+    "imagePullSecrets": {"title": "Pull secrets", "description": "Image pull secrets.", "examples": [[{"name": "regcred"}]], "default": []},
+    "nameOverride": {"title": "Name", "description": "Overrides the chart name.", "default": ""},
+    "fullnameOverride": {"title": "Full name", "description": "Overrides the name of the resources.", "default": ""},
+    "serviceAccount": {
+      "title": "ServiceAccount",
+      "description": "ServiceAccount.",
+      "properties": {
+        "create": {"title": "Create", "description": "Create a ServiceAccount.", "default": true},
+        "annotations": {"title": "Annotations", "description": "Annotations, for example for IRSA on EKS.", "default": {}},
+        "name": {"title": "Name", "description": "Name override (default: release fullname).", "default": ""}
+      }
+    },
+    "config": {
+      "title": "Application configuration",
+      "description": "VoidLLM configuration, rendered as the voidllm.yaml ConfigMap. Strings may use ${VAR}.",
+      "properties": {
+        "server": {
+          "title": "Server",
+          "description": "HTTP servers.",
+          "properties": {
+            "trusted_proxies": {
+              "title": "Trusted proxies",
+              "description": "Reverse proxies whose forwarded client address is believed: IPs, CIDR ranges or private, loopback, linklocal.",
+              "examples": [["10.42.7.0/28"]],
+              "default": []
+            },
+            "proxy_header": {"title": "Proxy header", "description": "Header carrying the client address when trusted_proxies is set.", "default": "X-Forwarded-For"},
+            "proxy": {
+              "title": "Proxy port",
+              "description": "Proxy server.",
+              "properties": {
+                "port": {
+                  "title": "Port",
+                  "description": "Port of the proxy (and of the admin API and UI in combined mode).",
+                  "type": ["number", "string", "null"],
+                  "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{",
+                  "default": 8080
+                },
+                "readTimeout": {"title": "Read timeout", "description": "Go duration.", "examples": ["30s"], "default": "30s"},
+                "writeTimeout": {"title": "Write timeout", "description": "Go duration.", "examples": ["120s"], "default": "120s"},
+                "idleTimeout": {"title": "Idle timeout", "description": "Go duration.", "examples": ["60s"], "default": "60s"},
+                "maxRequestBody": {"title": "Request body limit", "description": "Largest request body in bytes. VoidLLM refuses more than 100 MB.", "default": 20971520},
+                "maxResponseBody": {"title": "Response body limit", "description": "Largest response body in bytes. VoidLLM refuses more than 500 MB.", "default": 52428800},
+                "maxStreamDuration": {"title": "Stream limit", "description": "Longest duration of a stream, a Go duration.", "examples": ["5m"], "default": "5m"}
+              }
+            },
+            "admin": {
+              "title": "Admin server",
+              "description": "Separate admin server.",
+              "properties": {
+                "port": {"title": "Port", "description": "Separate admin port. 0 = combined mode (everything on the proxy port).", "examples": [8443], "default": 0},
+                "tls": {
+                  "title": "TLS",
+                  "description": "TLS on the admin port.",
+                  "properties": {
+                    "enabled": {"title": "Enabled", "description": "Enable TLS on the admin port.", "default": false},
+                    "cert": {"title": "Certificate", "description": "Path of the certificate.", "default": "/certs/tls.crt"},
+                    "key": {"title": "Key", "description": "Path of the private key.", "default": "/certs/tls.key"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "database": {
+          "title": "Database",
+          "description": "Database of VoidLLM.",
+          "properties": {
+            "driver": {"title": "Driver", "description": "sqlite or postgres. Ignored with postgresql.enabled.", "examples": ["sqlite", "postgres"], "default": "sqlite"},
+            "dsn": {"title": "DSN", "description": "SQLite path or PostgreSQL URL. Ignored with postgresql.enabled.", "examples": ["/data/voidllm.db"], "default": "/data/voidllm.db"},
+            "maxOpenConns": {"title": "Open connections", "description": "PostgreSQL: largest number of open connections.", "default": 25},
+            "maxIdleConns": {"title": "Idle connections", "description": "PostgreSQL: largest number of idle connections.", "default": 5},
+            "connMaxLifetime": {"title": "Connection lifetime", "description": "PostgreSQL: a Go duration.", "examples": ["5m"], "default": "5m"}
+          }
+        },
+        "cache": {
+          "title": "Cache",
+          "description": "In-memory cache.",
+          "properties": {
+            "keyTTL": {"title": "Key TTL", "description": "Go duration.", "examples": ["30s"], "default": "30s"},
+            "modelTTL": {"title": "Model TTL", "description": "Go duration.", "examples": ["60s"], "default": "60s"},
+            "aliasTTL": {"title": "Alias TTL", "description": "Go duration.", "examples": ["60s"], "default": "60s"}
+          }
+        },
+        "redis": {
+          "title": "External Redis",
+          "description": "Redis you run yourself (Enterprise license).",
+          "properties": {
+            "url": {"title": "URL", "description": "Complete Redis URL, password percent-encoded. Stored in the chart Secret as REDIS_URL.", "default": ""},
+            "urlFromSecret": {"title": "URL from Secret", "description": "Take the URL from the REDIS_URL key of secrets.existingSecret.", "default": false},
+            "keyPrefix": {"title": "Key prefix", "description": "Prefix of all Redis keys.", "default": "voidllm:"}
+          }
+        },
+        "logging": {
+          "title": "Logging",
+          "description": "Logging.",
+          "properties": {
+            "level": {
+              "title": "Level",
+              "description": "Log level.",
+              "anyOf": [{"enum": ["debug", "info", "warn", "error", false, 0, "", null, [], {}]}, {"type": "string", "pattern": "\\$\\{"}],
+              "default": "info"
+            },
+            "format": {"title": "Format", "description": "Log format.", "anyOf": [{"enum": ["json", "text", false, 0, "", null, [], {}]}, {"type": "string", "pattern": "\\$\\{"}], "default": "json"}
+          }
+        },
+        "settings": {
+          "title": "Settings",
+          "description": "Settings of VoidLLM.",
+          "properties": {
+            "bootstrap": {
+              "title": "Bootstrap",
+              "description": "Organization and admin created on the first start.",
+              "properties": {
+                "orgName": {"title": "Organization", "description": "Name of the first organization.", "default": "Default"},
+                "orgSlug": {"title": "Slug", "description": "Slug of the first organization (empty = derived from the name).", "default": ""},
+                "adminEmail": {"title": "Admin email", "description": "Email address of the first admin.", "default": "admin@voidllm.local"}
+              }
+            },
+            "usage": {
+              "title": "Usage logging",
+              "description": "Asynchronous usage logging.",
+              "properties": {
+                "bufferSize": {
+                  "title": "Buffer size",
+                  "description": "Capacity of the usage event buffer.",
+                  "type": ["number", "string", "null"],
+                  "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{",
+                  "default": 1000
+                },
+                "flushInterval": {"title": "Flush interval", "description": "Go duration.", "examples": ["5s"], "default": "5s"},
+                "dropOnFull": {
+                  "title": "Drop when full",
+                  "description": "Drop usage events when the buffer is full.",
+                  "type": ["boolean", "string", "null"],
+                  "pattern": "^(true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|y|Y|n|N|null|Null|NULL|~|)$|[^A-Za-z]",
+                  "default": true
+                }
+              }
+            },
+            "tokenCounting": {
+              "title": "Token counting",
+              "description": "Token estimation.",
+              "properties": {
+                "enabled": {
+                  "title": "Enabled",
+                  "description": "Estimate tokens.",
+                  "type": ["boolean", "string", "null"],
+                  "pattern": "^(true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|y|Y|n|N|null|Null|NULL|~|)$|[^A-Za-z]",
+                  "default": true
+                }
+              }
+            },
+            "softLimitThreshold": {
+              "title": "Soft limit",
+              "description": "Share of a limit at which the soft limit applies, 0 to 1.",
+              "type": ["number", "string", "null"],
+              "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{",
+              "examples": [0.9],
+              "default": 0.9
+            },
+            "currency": {"title": "Currency", "description": "Three uppercase letters (ISO 4217) for costs and budgets (empty = USD).", "examples": ["EUR"], "default": ""},
+            "retention": {
+              "title": "Retention",
+              "description": "Deletion of old records. Empty = app default.",
+              "properties": {
+                "usageEvents": {"title": "Usage events", "description": "Go duration.", "examples": ["2160h"], "default": ""},
+                "auditLogs": {"title": "Audit logs", "description": "Go duration.", "examples": ["8760h"], "default": ""},
+                "budgetAlertEvents": {"title": "Budget alert events", "description": "Go duration.", "examples": ["2160h"], "default": ""},
+                "interval": {"title": "Interval", "description": "How often old records are deleted.", "examples": ["24h"], "default": ""}
+              }
+            },
+            "audit": {
+              "title": "Audit log",
+              "description": "Audit logging (Enterprise license).",
+              "properties": {
+                "enabled": {"title": "Enabled", "description": "Enable audit logging.", "default": false},
+                "bufferSize": {"title": "Buffer size", "description": "Capacity of the audit event buffer.", "default": 500},
+                "flushInterval": {"title": "Flush interval", "description": "Go duration.", "examples": ["5s"], "default": "5s"}
+              }
+            },
+            "circuitBreaker": {
+              "title": "Circuit breaker",
+              "description": "Per-model circuit breaker for upstream errors.",
+              "properties": {
+                "enabled": {"title": "Enabled", "description": "Enable the circuit breaker.", "default": false},
+                "threshold": {"title": "Threshold", "description": "Failures before the circuit opens.", "default": 5},
+                "timeout": {"title": "Timeout", "description": "How long the circuit stays open, a Go duration.", "examples": ["30s"], "default": "30s"},
+                "halfOpenMax": {"title": "Half-open requests", "description": "Probe requests allowed while half open.", "default": 1}
+              }
+            },
+            "otel": {
+              "title": "OpenTelemetry",
+              "description": "Tracing (Enterprise license).",
+              "properties": {
+                "enabled": {"title": "Enabled", "description": "Enable tracing.", "default": false},
+                "endpoint": {"title": "Endpoint", "description": "OTLP/gRPC collector, host:port.", "examples": ["localhost:4317"], "default": "localhost:4317"},
+                "insecure": {"title": "Insecure", "description": "Connect to the collector without TLS.", "default": false},
+                "sampleRate": {"title": "Sample rate", "description": "Share of traces to export: 1.0 all, 0.0 none.", "examples": [1.0, 0.1], "default": 1.0}
+              }
+            },
+            "sso": {
+              "title": "Single sign-on",
+              "description": "SSO / OIDC (Enterprise license).",
+              "properties": {
+                "enabled": {"title": "Enabled", "description": "Enable SSO.", "default": false},
+                "issuer": {"title": "Issuer", "description": "OIDC issuer URL.", "default": ""},
+                "clientId": {"title": "Client ID", "description": "OIDC client ID.", "default": ""},
+                "redirectUrl": {"title": "Redirect URL", "description": "Redirect URL registered at the provider.", "default": ""},
+                "scopes": {"title": "Scopes", "description": "Requested scopes.", "default": ["openid", "email", "profile"]},
+                "allowedDomains": {"title": "Allowed domains", "description": "Email domains allowed to sign in.", "default": []},
+                "defaultRole": {"title": "Default role", "description": "Role of new users: member.", "default": "member"},
+                "defaultOrg": {"title": "Default organization", "description": "Organization of new users.", "default": ""},
+                "autoProvision": {"title": "Auto provisioning", "description": "Create users on their first sign-in.", "default": true},
+                "groupSync": {"title": "Group sync", "description": "Map OIDC groups to teams.", "default": false},
+                "groupClaim": {"title": "Group claim", "description": "Claim that holds the groups.", "default": "groups"}
+              }
+            },
+            "mcp": {
+              "title": "MCP gateway",
+              "description": "MCP gateway.",
+              "properties": {
+                "callTimeout": {"title": "Call timeout", "description": "Timeout of a tool call, a Go duration.", "examples": ["30s"], "default": "30s"},
+                "allowPrivateUrls": {
+                  "title": "Private addresses",
+                  "description": "Allow MCP servers on private and loopback addresses.",
+                  "type": ["boolean", "string", "null"],
+                  "pattern": "^(true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|y|Y|n|N|null|Null|NULL|~|)$|[^A-Za-z]",
+                  "default": false
+                },
+                "codeMode": {
+                  "title": "Code Mode",
+                  "description": "Sandboxed JavaScript for tool orchestration. VoidLLM checks the limits when it is enabled.",
+                  "properties": {
+                    "enabled": {
+                      "title": "Enabled",
+                      "description": "Enable Code Mode.",
+                      "type": ["boolean", "string", "null"],
+                      "pattern": "^(true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|y|Y|n|N|null|Null|NULL|~|)$|[^A-Za-z]",
+                      "default": false
+                    },
+                    "memoryLimitMb": {"title": "Memory limit", "description": "MB, 1 to 128.", "type": ["number", "string", "null"], "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{", "default": 16},
+                    "timeout": {"title": "Timeout", "description": "Go duration, 1s to 120s.", "examples": ["30s"], "default": "30s"},
+                    "poolSize": {"title": "Pool size", "description": "Runtimes in the pool, 1 to 32.", "type": ["number", "string", "null"], "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{", "default": 8},
+                    "maxToolCalls": {
+                      "title": "Tool calls",
+                      "description": "Tool calls per execution, 1 to 1000.",
+                      "type": ["number", "string", "null"],
+                      "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{",
+                      "default": 50
+                    }
+                  }
+                }
+              }
+            },
+            "healthCheck": {
+              "title": "Health checks",
+              "description": "Health checks of the upstreams.",
+              "properties": {
+                "health": {
+                  "title": "Connectivity",
+                  "description": "Connectivity check.",
+                  "properties": {
+                    "enabled": {
+                      "title": "Enabled",
+                      "description": "Enable the check.",
+                      "type": ["boolean", "string", "null"],
+                      "pattern": "^(true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|y|Y|n|N|null|Null|NULL|~|)$|[^A-Za-z]",
+                      "default": true
+                    },
+                    "interval": {"title": "Interval", "description": "Go duration.", "examples": ["30s"], "default": "30s"}
+                  }
+                },
+                "functional": {
+                  "title": "Functional",
+                  "description": "Check with real requests.",
+                  "properties": {
+                    "enabled": {
+                      "title": "Enabled",
+                      "description": "Enable the check.",
+                      "type": ["boolean", "string", "null"],
+                      "pattern": "^(true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|y|Y|n|N|null|Null|NULL|~|)$|[^A-Za-z]",
+                      "default": true
+                    },
+                    "interval": {"title": "Interval", "description": "Go duration.", "examples": ["5m"], "default": "5m"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "mcpServers": {
+          "title": "MCP servers",
+          "description": "Static MCP server definitions, copied into voidllm.yaml.",
+          "examples": [[{"name": "GitHub", "alias": "github", "url": "https://mcp.example.com/mcp"}]],
+          "default": []
+        },
+        "models": {
+          "title": "Models",
+          "description": "Static model definitions, copied into voidllm.yaml.",
+          "examples": [[{"name": "gpt-4o", "provider": "openai", "base_url": "https://api.openai.com/v1", "api_key": "${OPENAI_KEY}"}]],
+          "default": []
+        }
+      }
+    },
+    "pii": {
+      "title": "PII",
+      "description": "Name detection by the voidllm-ner helper (beta).",
+      "type": ["object", "null", "boolean", "number", "string", "array"],
+      "maxLength": 0,
+      "minimum": 0,
+      "maximum": 0,
+      "maxItems": 0,
+      "additionalProperties": false,
+      "properties": {
+        "ner": {
+          "title": "Name detection",
+          "description": "sidecar and remote need an Enterprise license.",
+          "type": ["object", "null", "boolean", "number", "string", "array"],
+          "maxLength": 0,
+          "minimum": 0,
+          "maximum": 0,
+          "maxItems": 0,
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "title": "Mode",
+              "description": "disabled, sidecar (second container in the pod) or remote (a helper you run).",
+              "enum": ["disabled", "sidecar", "remote", false, 0, "", null, [], {}],
+              "default": "disabled"
+            },
+            "model": {"title": "Model", "description": "Catalog model id the helper serves (empty = default model).", "type": ["string", "number", "boolean", "null"], "default": ""},
+            "modelSha256": {"title": "Model hash", "description": "Hash of a model outside the catalog. Exclusive with model.", "type": ["string", "number", "boolean", "null"], "default": ""},
+            "timeout": {"title": "Timeout", "description": "Deadline of the detection call, a Go duration (empty = 2s).", "type": ["string", "number", "boolean", "null"], "default": ""},
+            "sidecar": {
+              "title": "Sidecar",
+              "description": "Helper as a container in the pod.",
+              "type": ["object", "null", "boolean", "number", "string", "array"],
+              "maxLength": 0,
+              "minimum": 0,
+              "maximum": 0,
+              "maxItems": 0,
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "title": "Image",
+                  "description": "Image of the helper.",
+                  "type": ["object", "null", "boolean", "number", "string", "array"],
+                  "maxLength": 0,
+                  "minimum": 0,
+                  "maximum": 0,
+                  "maxItems": 0,
+                  "additionalProperties": false,
+                  "properties": {
+                    "repository": {"title": "Repository", "description": "Image repository.", "type": ["string", "boolean", "null"], "default": "ghcr.io/voidmind-io/voidllm-ner"},
+                    "tag": {"title": "Tag", "description": "Image tag (default: chart appVersion).", "type": ["string", "number", "boolean", "null"], "default": ""},
+                    "digest": {"title": "Digest", "description": "Image digest (sha256:...), takes precedence over the tag.", "type": ["string", "number", "boolean", "null"], "default": ""},
+                    "pullPolicy": {
+                      "title": "Pull policy",
+                      "description": "Image pull policy.",
+                      "anyOf": [{"enum": ["Always", "IfNotPresent", "Never", "", null]}, {"type": "string", "pattern": "^(null|Null|NULL|~)$|[^A-Za-z]"}],
+                      "default": "IfNotPresent"
+                    }
+                  }
+                },
+                "device": {
+                  "title": "Device",
+                  "description": "cpu or cuda (NVIDIA GPU, needs your own image and a model that is not quantized).",
+                  "type": ["string", "number", "boolean", "null"],
+                  "default": "cpu"
+                },
+                "runtimeClassName": {"title": "Runtime class", "description": "RuntimeClass of the pod, to hand out GPUs.", "type": ["string", "number", "boolean", "null"], "default": ""},
+                "resources": {"title": "Resources", "description": "Resources of the helper.", "default": {"requests": {"cpu": "500m", "memory": "1Gi"}, "limits": {"cpu": "2", "memory": "2Gi"}}},
+                "dataSizeLimit": {"title": "Data size limit", "description": "Size limit of the emptyDir for /data.", "examples": ["4Gi"], "default": "4Gi"},
+                "persistence": {
+                  "title": "Persistence",
+                  "description": "Volume for /data of the helper. Limits VoidLLM to one replica.",
+                  "type": ["object", "null", "boolean", "number", "string", "array"],
+                  "maxLength": 0,
+                  "minimum": 0,
+                  "maximum": 0,
+                  "maxItems": 0,
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {"title": "Enabled", "description": "Keep the data on a PersistentVolumeClaim.", "default": false},
+                    "storageClass": {"title": "Storage class", "description": "StorageClass of the claim (empty = cluster default).", "default": ""},
+                    "accessModes": {"title": "Access modes", "description": "Access modes of the claim.", "default": ["ReadWriteOnce"]},
+                    "size": {"title": "Size", "description": "Size of the claim.", "examples": ["1Gi", "10Gi"], "default": "2Gi"},
+                    "annotations": {"title": "Annotations", "description": "Annotations of the claim.", "default": {}},
+                    "existingClaim": {"title": "Existing claim", "description": "Use this claim instead of creating one.", "type": ["string", "number", "boolean", "null"], "default": ""}
+                  }
+                },
+                "extraEnv": {"title": "Environment", "description": "Extra environment variables of the helper (EnvVar list).", "items": {"type": ["object", "null"]}, "default": []},
+                "extraVolumes": {"title": "Volumes", "description": "Extra volumes of the pod for the helper.", "default": []},
+                "extraVolumeMounts": {"title": "Volume mounts", "description": "Extra volume mounts of the helper.", "default": []}
+              }
+            },
+            "remote": {
+              "title": "Remote helper",
+              "description": "Helper you run yourself.",
+              "type": ["object", "null", "boolean", "number", "string", "array"],
+              "maxLength": 0,
+              "minimum": 0,
+              "maximum": 0,
+              "maxItems": 0,
+              "additionalProperties": false,
+              "properties": {
+                "url": {"title": "URL", "description": "https URL of the helper.", "type": ["string", "number", "boolean", "null"], "default": ""},
+                "ca": {
+                  "title": "CA",
+                  "description": "CA of the helper certificate. Neither = system certificates.",
+                  "type": ["object", "null", "boolean", "number", "string", "array"],
+                  "maxLength": 0,
+                  "minimum": 0,
+                  "maximum": 0,
+                  "maxItems": 0,
+                  "additionalProperties": false,
+                  "properties": {
+                    "secretName": {"title": "Secret", "description": "Secret holding the CA.", "type": ["string", "number", "boolean", "null"], "default": ""},
+                    "configMapName": {"title": "ConfigMap", "description": "ConfigMap holding the CA.", "type": ["string", "number", "boolean", "null"], "default": ""},
+                    "key": {"title": "Key", "description": "Key of the CA.", "type": ["string", "number", "boolean", "null"], "default": "ca.crt"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "secrets": {
+      "title": "Secrets",
+      "description": "Secrets of the chart-managed Secret.",
+      "properties": {
+        "existingSecret": {"title": "Existing Secret", "description": "Use this Secret instead. The other values under secrets are then ignored.", "default": ""},
+        "adminKey": {"title": "Admin key", "description": "Admin bootstrap key, at least 32 characters. Generated if empty.", "default": ""},
+        "encryptionKey": {
+          "title": "Encryption key",
+          "description": "Base64 of 32 bytes, or any other string of at least 16 bytes. Generated if empty. Changing it makes stored upstream keys unreadable.",
+          "default": ""
+        },
+        "license": {"title": "License", "description": "License key (Pro and Enterprise features).", "default": ""},
+        "ssoClientSecret": {"title": "SSO client secret", "description": "Required when SSO is enabled.", "default": ""},
+        "nerToken": {"title": "NER token", "description": "Token shared with the name detection helper, at least 32 characters (openssl rand -hex 32).", "default": ""},
+        "extraEnv": {"title": "Environment", "description": "Extra environment variables stored in the Secret, strings only.", "examples": [{"OPENAI_KEY": "sk-..."}], "default": {}}
+      }
+    },
+    "service": {
+      "title": "Service",
+      "description": "Service.",
+      "properties": {
+        "type": {
+          "title": "Type",
+          "description": "Service type.",
+          "anyOf": [{"enum": ["ClusterIP", "NodePort", "LoadBalancer", "ExternalName", "", null]}, {"type": "string", "pattern": "^(null|Null|NULL|~)$|[^A-Za-z]"}],
+          "default": "ClusterIP"
+        },
+        "port": {"title": "Port", "description": "Port of the Service.", "type": ["number", "string", "null"], "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{", "default": 8080},
+        "annotations": {"title": "Annotations", "description": "Annotations of the Service.", "default": {}}
+      }
+    },
+    "ingress": {
+      "title": "Ingress",
+      "description": "Ingress.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Create an Ingress.", "default": false},
+        "className": {"title": "Class", "description": "IngressClass.", "examples": ["nginx"], "default": ""},
+        "annotations": {"title": "Annotations", "description": "Annotations of the Ingress.", "default": {}},
+        "hosts": {
+          "title": "Hosts",
+          "description": "Hosts with their paths (pathType: Exact, Prefix or ImplementationSpecific).",
+          "examples": [[{"host": "llm.example.com", "paths": [{"path": "/", "pathType": "Prefix"}]}]],
+          "default": [{"host": "voidllm.example.com", "paths": [{"path": "/", "pathType": "Prefix"}]}]
+        },
+        "tls": {"title": "TLS", "description": "TLS entries.", "examples": [[{"secretName": "voidllm-tls", "hosts": ["llm.example.com"]}]], "default": []}
+      }
+    },
+    "persistence": {
+      "title": "Persistence",
+      "description": "PersistentVolumeClaim for SQLite data, created when enabled and config.database.driver is sqlite.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Keep the data on a PersistentVolumeClaim.", "default": true},
+        "storageClass": {"title": "Storage class", "description": "StorageClass of the claim (empty = cluster default).", "default": ""},
+        "accessModes": {"title": "Access modes", "description": "Access modes of the claim.", "default": ["ReadWriteOnce"]},
+        "size": {"title": "Size", "description": "Size of the claim.", "examples": ["1Gi", "10Gi"], "default": "1Gi"},
+        "annotations": {"title": "Annotations", "description": "Annotations of the claim.", "default": {}}
+      }
+    },
+    "resources": {"title": "Resources", "description": "Resources of VoidLLM.", "default": {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}}},
+    "autoscaling": {
+      "title": "Autoscaling",
+      "description": "HorizontalPodAutoscaler. Several replicas need Redis (Enterprise) or allowPerInstanceLimits.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Create the autoscaler.", "default": false},
+        "minReplicas": {"title": "Minimum", "description": "Smallest number of replicas.", "default": 1},
+        "maxReplicas": {"title": "Maximum", "description": "Largest number of replicas.", "default": 5},
+        "targetCPUUtilizationPercentage": {"title": "CPU target", "description": "Target CPU utilization in percent.", "default": 80}
+      }
+    },
+    "podDisruptionBudget": {
+      "title": "Disruption budget",
+      "description": "Rendered with several replicas or autoscaling.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Create the budget.", "default": true},
+        "minAvailable": {"title": "Min available", "description": "Number or percentage, used instead of maxUnavailable.", "examples": ["50%"], "default": ""},
+        "maxUnavailable": {"title": "Max unavailable", "description": "Number or percentage.", "default": 1}
+      }
+    },
+    "tmpSizeLimit": {"title": "/tmp size", "description": "Size limit of the /tmp emptyDir.", "default": "256Mi"},
+    "startupProbe": {
+      "title": "Startup probe",
+      "description": "Startup probe.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Hold back liveness checks until the first successful /healthz.", "default": true},
+        "periodSeconds": {"title": "Period", "description": "Seconds between probes.", "default": 5},
+        "failureThreshold": {"title": "Failure threshold", "description": "Failures before the container is restarted.", "default": 30}
+      }
+    },
+    "nodeSelector": {"title": "Node selector", "description": "Node selector of the pods.", "default": {}},
+    "tolerations": {"title": "Tolerations", "description": "Tolerations of the pods.", "default": []},
+    "affinity": {"title": "Affinity", "description": "Affinity of the pods.", "default": {}},
+    "podAnnotations": {"title": "Pod annotations", "description": "Annotations of the pods.", "default": {}},
+    "topologySpreadConstraints": {"title": "Topology spread", "description": "Topology spread constraints of the pods.", "default": []},
+    "priorityClassName": {"title": "Priority class", "description": "priorityClassName of the pods.", "default": ""},
+    "podSecurityContext": {
+      "title": "Pod security context",
+      "description": "Security context of the pods.",
+      "default": {"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "seccompProfile": {"type": "RuntimeDefault"}}
+    },
+    "securityContext": {
+      "title": "Security context",
+      "description": "Security context of the containers.",
+      "default": {"allowPrivilegeEscalation": false, "seccompProfile": {"type": "RuntimeDefault"}, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
+    },
+    "istio": {
+      "title": "Istio",
+      "description": "Istio resources.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Create a VirtualService (and a Gateway).", "default": false},
+        "gateway": {
+          "title": "Gateway",
+          "description": "Gateway.",
+          "properties": {
+            "name": {"title": "Name", "description": "Existing Gateway. Empty = create one.", "default": ""},
+            "namespace": {"title": "Namespace", "description": "Namespace of the existing Gateway.", "default": ""},
+            "servers": {
+              "title": "Servers",
+              "description": "Servers of the created Gateway.",
+              "default": [{"port": {"number": 443, "name": "https", "protocol": "HTTPS"}, "tls": {"mode": "SIMPLE", "credentialName": "voidllm-tls"}, "hosts": ["voidllm.example.com"]}]
+            }
+          }
+        },
+        "virtualService": {
+          "title": "VirtualService",
+          "description": "VirtualService.",
+          "properties": {"hosts": {"title": "Hosts", "description": "Hosts.", "default": ["voidllm.example.com"]}}
+        }
+      }
+    },
+    "postgresql": {
+      "title": "In-cluster PostgreSQL",
+      "description": "PostgreSQL reachable as <fullname>-postgresql. The chart does not install it.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Connect to this PostgreSQL.", "default": false},
+        "auth": {
+          "title": "Credentials",
+          "description": "Credentials of the DSN.",
+          "properties": {
+            "database": {"title": "Database", "description": "Database name.", "default": "voidllm"},
+            "username": {"title": "User", "description": "User name.", "default": "voidllm"},
+            "password": {"title": "Password", "description": "Password, stored in the chart Secret.", "default": ""}
+          }
+        },
+        "sslmode": {"title": "sslmode", "description": "sslmode of the generated DSN.", "examples": ["disable", "require", "verify-full"], "default": "disable"},
+        "primary": {"title": "Primary", "description": "Not used by the chart.", "default": {"persistence": {"size": "10Gi"}}}
+      }
+    },
+    "redis": {
+      "title": "In-cluster Redis",
+      "description": "Redis reachable as <fullname>-redis-master (Enterprise license). The chart does not install it.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Connect to this Redis.", "default": false},
+        "auth": {
+          "title": "Authentication",
+          "description": "Authentication.",
+          "properties": {
+            "enabled": {"title": "Enabled", "description": "Authenticate against Redis.", "default": false},
+            "password": {"title": "Password", "description": "URL-safe password, stored in the chart Secret.", "default": ""},
+            "existingSecret": {"title": "Existing Secret", "description": "Secret holding the password.", "default": ""},
+            "existingSecretPasswordKey": {"title": "Secret key", "description": "Key of the password in that Secret.", "default": "redis-password"}
+          }
+        },
+        "architecture": {"title": "Architecture", "description": "Not used by the chart.", "default": "standalone"}
+      }
+    },
+    "migrations": {
+      "title": "Migrations",
+      "description": "Schema migration.",
+      "properties": {"hook": {"title": "Hook", "description": "Pre-upgrade Job.", "properties": {"enabled": {"title": "Enabled", "description": "Run voidllm migrate-schema before an upgrade.", "default": false}}}}
+    },
+    "networkPolicy": {
+      "title": "Network policy",
+      "description": "Needs a CNI that enforces policies.",
+      "properties": {
+        "enabled": {"title": "Enabled", "description": "Create a NetworkPolicy.", "default": false},
+        "ingress": {
+          "title": "Ingress rules",
+          "description": "Ingress rules.",
+          "properties": {
+            "proxy": {
+              "title": "Proxy port",
+              "description": "Proxy port.",
+              "properties": {"from": {"title": "Sources", "description": "Allowed peers. Empty = any source.", "default": []}}
+            },
+            "admin": {
+              "title": "Admin port",
+              "description": "Admin port.",
+              "properties": {"from": {"title": "Sources", "description": "Allowed peers. Empty = any source.", "default": []}}
+            },
+            "metrics": {
+              "title": "Metrics",
+              "description": "Additional rule for /metrics.",
+              "properties": {"from": {"title": "Sources", "description": "Peers of the rule. Empty = no extra rule.", "default": []}}
+            }
+          }
+        },
+        "egress": {
+          "title": "Egress rules",
+          "description": "Egress rules.",
+          "properties": {
+            "dns": {
+              "title": "DNS",
+              "description": "DNS servers.",
+              "properties": {
+                "namespace": {"title": "Namespace", "description": "Namespace of the DNS pods.", "default": "kube-system"},
+                "podLabels": {"title": "Pod labels", "description": "Labels of the DNS pods.", "default": {"k8s-app": "kube-dns"}},
+                "ports": {"title": "Ports", "description": "DNS ports, numbers or names.", "examples": [[53]], "default": [53]},
+                "extraTo": {"title": "Extra peers", "description": "Extra DNS peers, for example NodeLocal DNSCache.", "default": []}
+              }
+            },
+            "postgresCIDRs": {"title": "PostgreSQL CIDRs", "description": "Addresses of an external PostgreSQL.", "examples": [["10.20.0.0/24"]], "default": []},
+            "postgresPort": {"title": "PostgreSQL port", "description": "Port of the external PostgreSQL.", "default": 5432},
+            "redisCIDRs": {"title": "Redis CIDRs", "description": "Addresses of an external Redis.", "default": []},
+            "redisPort": {"title": "Redis port", "description": "Port of the external Redis.", "default": 6379},
+            "ner": {
+              "title": "Remote helper",
+              "description": "Egress to a remote name detection helper.",
+              "type": ["object", "null", "boolean", "number", "string", "array"],
+              "maxLength": 0,
+              "minimum": 0,
+              "maximum": 0,
+              "maxItems": 0,
+              "additionalProperties": false,
+              "properties": {
+                "to": {"title": "Peers", "description": "NetworkPolicy peers of the helper.", "default": []},
+                "port": {"title": "Port", "description": "Port of the helper pod (0 = port of the URL).", "type": ["integer", "string", "boolean", "null"], "default": 0}
+              }
+            },
+            "https": {
+              "title": "HTTPS",
+              "description": "HTTPS to public addresses.",
+              "properties": {
+                "enabled": {"title": "Enabled", "description": "Allow HTTPS (443) to public addresses.", "default": true},
+                "except": {"title": "Except", "description": "Ranges excluded from the rule.", "default": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"]}
+              }
+            }
+          }
+        },
+        "extraEgress": {"title": "Extra egress", "description": "Additional raw egress rules.", "default": []}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "required": ["autoscaling"],
+        "properties": {"autoscaling": {"type": "object", "required": ["enabled"], "properties": {"enabled": {"not": {"enum": [false, 0, "", null]}}}}}
+      },
+      "else": {
+        "properties": {"replicaCount": {"type": ["number", "string", "null"], "pattern": "^(null|Null|NULL|~|)$|^[^A-Za-z]|\\$\\{"}}
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": ["pii"],
+        "properties": {"pii": {"type": "object", "required": ["ner"], "properties": {"ner": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["sidecar", "remote"]}}}}}}
+      },
+      "then": {
+        "properties": {"pii": {"properties": {"ner": {"properties": {"modelSha256": {"pattern": "^([0-9a-f]{64})?$"}}}}}}
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": ["pii"],
+        "properties": {"pii": {"type": "object", "required": ["ner"], "properties": {"ner": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["sidecar", "remote"]}}}}}}
+      },
+      "then": {
+        "properties": {
+          "pii": {
+            "properties": {
+              "ner": {
+                "properties": {"timeout": {"anyOf": [{"type": ["string", "null"], "pattern": "^([+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+))?$|\\$\\{"}, {"enum": [false, 0]}]}}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": ["pii"],
+        "properties": {"pii": {"type": "object", "required": ["ner"], "properties": {"ner": {"type": "object", "required": ["mode"], "properties": {"mode": {"const": "sidecar"}}}}}}
+      },
+      "then": {
+        "properties": {"pii": {"properties": {"ner": {"properties": {"sidecar": {"properties": {"device": {"enum": ["cpu", "cuda", false, 0, "", null, [], {}]}}}}}}}}
+      }
+    },
+    {
+      "if": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": ["pii"],
+            "properties": {"pii": {"type": "object", "required": ["ner"], "properties": {"ner": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["sidecar", "remote"]}}}}}}
+          },
+          {
+            "not": {
+              "type": "object",
+              "required": ["secrets"],
+              "properties": {"secrets": {"type": "object", "required": ["existingSecret"], "properties": {"existingSecret": {"not": {"enum": [false, 0, "", null]}}}}}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["secrets"],
+            "properties": {"secrets": {"type": "object", "required": ["nerToken"], "properties": {"nerToken": {"type": "string", "minLength": 1}}}}
+          }
+        ]
+      },
+      "then": {
+        "properties": {"secrets": {"properties": {"nerToken": {"minLength": 32}}}}
+      }
+    }
+  ]
+}
