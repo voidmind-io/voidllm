@@ -34,12 +34,12 @@ The chart does not install PostgreSQL. Run it yourself, then either set `config.
 ```bash
 helm install voidllm voidllm/voidllm \
   --set postgresql.enabled=true \
-  --set postgresql.auth.password=$(openssl rand -base64 16) \
+  --set postgresql.auth.password="$POSTGRES_PASSWORD" \
   --set secrets.adminKey=$(openssl rand -base64 32) \
   --set secrets.encryptionKey=$(openssl rand -base64 32)
 ```
 
-The password must be set explicitly and must be the one of your PostgreSQL. Default username is `voidllm`, default database is `voidllm`.
+`POSTGRES_PASSWORD` is the password your PostgreSQL already has for this user. The chart places it into the connection address as it is, so it must not contain characters that would need percent-encoding there, such as `@ : / ? #`. Default username is `voidllm`, default database is `voidllm`.
 
 By default this connection is unencrypted (`postgresql.sslmode` is `disable`). If you need encrypted database connections, use an external PostgreSQL with a custom DSN:
 
@@ -58,7 +58,7 @@ If Redis is configured but the license does not include multi-instance support, 
 ```bash
 helm install voidllm voidllm/voidllm \
   --set postgresql.enabled=true \
-  --set postgresql.auth.password=$(openssl rand -base64 16) \
+  --set postgresql.auth.password="$POSTGRES_PASSWORD" \
   --set redis.enabled=true \
   --set replicaCount=3 \
   --set secrets.license="eyJ..." \
