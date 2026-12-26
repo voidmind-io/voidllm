@@ -53,12 +53,12 @@ docker run -d --name voidllm -p 8080:8080 \
 | If | Then |
 |---|---|
 | your Docker volume was first written by 0.0.33 or older | [change its owner](#docker-volumes-from-0033-or-older), or VoidLLM does not start |
-| your database was first created by 0.0.6 | [add two columns](#databases-created-by-006), or VoidLLM does not start |
 | you use Helm | [check the encryption key and your values](#helm-and-gitops) |
 | you use `voidllm.yaml`, or scripts that change models | [check your models](#models) |
 | anyone is or was team admin, or you use SSO or invites | [check users and roles](#users-teams-and-roles) |
 | scripts use team keys, or read MCP server URLs | [check your MCP scripts](#mcp-servers) |
-| you have token or cost budgets for Anthropic models, or keys of a deleted team | [check limits and keys](#budgets-keys-and-addresses) |
+| you had set a currency other than US dollars | [check prices and cost limits](#budgets-keys-and-addresses) |
+| you have token or cost limits for Anthropic, Gemini or Vertex AI models, or keys of a deleted team | [check limits and keys](#budgets-keys-and-addresses) |
 | an address of a model or MCP server holds a credential | [change it](#budgets-keys-and-addresses) |
 | the PII filter is on | [check your clients](#pii-filter) |
 | you ran a 1.0 alpha | [check your PII policies](#10-alpha-testers) |
@@ -86,31 +86,6 @@ For a bind mount:
 sudo chown -R 101:102 <directory>
 ```
 
-## Databases Created by 0.0.6
-
-**If** the database was first created by 0.0.6, even if you upgraded it to 0.0.7 later, VoidLLM does not start and logs:
-
-```
-startup failed ... get mcp server by alias "voidllm": ... no such column: code_mode_enabled
-```
-
-Stop VoidLLM and [back up](database.md#backup) first. Then run these two statements once, and start the new version after that:
-
-```sql
-ALTER TABLE mcp_servers ADD COLUMN code_mode_enabled INTEGER NOT NULL DEFAULT 1 CHECK (code_mode_enabled IN (0,1));
-ALTER TABLE mcp_tool_calls ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0;
-```
-
-- **PostgreSQL:** if the log names a missing `code_mode_enabled` column, run them with `psql`.
-- **Kubernetes with SQLite:** copy the database files out as in [Backup](database.md#kubernetes), run the statements with `sqlite3` on your computer and copy the files back as in [Restore](database.md#restore).
-- **Docker with SQLite:** the image has no `sqlite3`, so use a helper container (it downloads `sqlite` from the Alpine package mirror). If you removed the old container already, replace `--volumes-from voidllm` with `-v voidllm_data:/data`.
-
-```bash
-docker run --rm --volumes-from voidllm alpine sh -c 'apk add --no-cache sqlite && sqlite3 /data/voidllm.db \
-  "ALTER TABLE mcp_servers ADD COLUMN code_mode_enabled INTEGER NOT NULL DEFAULT 1 CHECK (code_mode_enabled IN (0,1));" \
-  "ALTER TABLE mcp_tool_calls ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0;"'
-```
-
 ## Models
 
 - **If a script changes `base_url` or `provider`** of a model or deployment with a stored key: send `api_key` with the change, or `"api_key": ""` to remove the stored key. Without it the script gets `400 api_key_required`. A change of the path counts too. See [Stored upstream API keys](../api/overview.md#stored-upstream-api-keys).
@@ -134,6 +109,8 @@ docker run --rm --volumes-from voidllm alpine sh -c 'apk add --no-cache sqlite &
 
 ## Budgets, Keys and Addresses
 
+- **If you had set `settings.currency`, or `config.settings.currency` in Helm, to another currency than `USD`:** check your model prices and cost limits and set them in US dollars. All amounts are US dollars now. Recorded usage is not converted and counts as dollars. VoidLLM logs a warning for the old setting; with Helm you get none.
+- **If you use thinking models on Gemini or Vertex AI with token or cost limits:** check the limits. Thinking tokens now count as output tokens, so usage and costs of such requests are higher.
 - **If you have tight token or cost budgets for Anthropic models:** check them. Input and cache tokens of Anthropic streams are counted completely, so costs of such requests can be higher than before.
 - **If clients still use keys of a deleted team:** create new keys in an existing team. The old ones are refused with `401`.
 - **If you have put credentials directly into the address of a model or MCP server,** for example `user:password@` or a key in the query of the URL: change them once after the upgrade, and use the fields made for keys instead.
@@ -171,6 +148,8 @@ kubectl get secret voidllm -o jsonpath='{.data.VOIDLLM_ENCRYPTION_KEY}' | base64
 Set exactly this value as `secrets.encryptionKey`, or put it into your own Secret and set `secrets.existingSecret`, see the [chart README](https://github.com/voidmind-io/voidllm/blob/main/chart/voidllm/README.md).
 
 **2. Check your values file.** With more than one replica and no Redis, the chart only renders with `allowPerInstanceLimits: true`.
+
+**If you give switches as the string `"false"`** (with `--set-string`, or in quotes in the values file), fix them first. For `persistence.enabled` and `postgresql.enabled` the chart stops: set a real `false`, or `true` to keep the data. Other switches, such as `networkPolicy.enabled`, `config.server.admin.tls.enabled`, `serviceAccount.create`, `redis.enabled` and `config.settings.audit.enabled`, are now off, so set `true` where you want them on.
 
 ```bash
 helm repo update
