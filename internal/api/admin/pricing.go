@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -15,9 +16,9 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
-	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/pricing"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 )
 
 // priceEpsilon is the tolerance below which two prices are the same.
@@ -417,7 +418,12 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 			return apierror.InternalError(c, "failed to list models")
 		}
 		for i := range models {
-			if s, ok := suggestionFor(cat, &models[i]); ok {
+			serving, err := h.servingEntry(c.Context(), &models[i])
+			if err != nil {
+				h.Log.ErrorContext(c.Context(), "pricing suggestions: list deployments", slog.String("error", err.Error()))
+				return apierror.InternalError(c, "failed to list deployments")
+			}
+			if s, ok := suggestionFor(cat, &models[i], serving); ok {
 				resp.Data = append(resp.Data, s)
 				if s.Reason == "unpriced" {
 					resp.UnpricedCount++
@@ -441,10 +447,30 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(resp)
 }
 
-// suggestionFor builds the suggestion for a stored model, if any.
-func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
-	if m.MatchPrefix && modelpattern.IsValidPattern(m.Name) {
-		if pricing.ValidProvider(m.Provider) {
+// servingEntry returns the providers that serve m, in the shape the routing
+// registry holds them: the providers of its active deployments, or its own when
+// it has none. Deployments are read for pattern entries only, because the
+// suggestion of any other entry does not depend on them.
+func (h *Handler) servingEntry(ctx context.Context, m *db.Model) (proxy.Model, error) {
+	entry := proxy.Model{Name: m.Name, Provider: m.Provider, MatchPrefix: m.MatchPrefix}
+	if !entry.IsPattern() {
+		return entry, nil
+	}
+	deps, err := h.DB.ListActiveDeployments(ctx, m.ID)
+	if err != nil {
+		return proxy.Model{}, fmt.Errorf("list active deployments of model %s: %w", m.ID, err)
+	}
+	for i := range deps {
+		entry.Deployments = append(entry.Deployments, proxy.Deployment{Provider: deps[i].Provider})
+	}
+	return entry, nil
+}
+
+// suggestionFor builds the suggestion for a stored model, if any. serving is
+// the result of servingEntry for m.
+func suggestionFor(cat *pricing.Catalog, m *db.Model, serving proxy.Model) (priceSuggestion, bool) {
+	if serving.IsPattern() {
+		if catalogServes(serving) {
 			// Priced per request from the catalog, nothing to suggest.
 			return priceSuggestion{}, false
 		}
