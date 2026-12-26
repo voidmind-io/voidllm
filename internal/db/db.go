@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx" driver for database/sql
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	"github.com/voidmind-io/voidllm/internal/config"
 )
@@ -27,8 +27,8 @@ type DB struct {
 
 // Open opens and configures a database connection from cfg.
 // Supported drivers: "sqlite", "postgres".
-// For SQLite, WAL mode and foreign key enforcement pragmas are applied immediately
-// after the connection pool is established.
+// For SQLite, WAL mode, foreign key enforcement, synchronous and busy timeout
+// are applied to every connection the pool makes.
 func Open(ctx context.Context, cfg config.DatabaseConfig) (*DB, error) {
 	var (
 		sqlDB   *sql.DB
@@ -42,33 +42,17 @@ func Open(ctx context.Context, cfg config.DatabaseConfig) (*DB, error) {
 		if err := checkSQLiteDir(cfg.DSN); err != nil {
 			return nil, err
 		}
-		sqlDB, err = sql.Open("sqlite", cfg.DSN)
+		connector, err := sqlite.NewConnector(cfg.DSN)
 		if err != nil {
 			return nil, fmt.Errorf("open sqlite: %w", err)
 		}
+		sqlDB = sql.OpenDB(sqliteConnector{connector})
 
-		// SQLite is single-writer; pin to one connection so that pragmas (which
-		// are per-connection) always apply regardless of which pooled connection
-		// executes a query. This also eliminates SQLITE_BUSY contention from
-		// concurrent writers acquiring separate connections.
+		// SQLite is single-writer; one connection eliminates SQLITE_BUSY
+		// contention from concurrent writers of this process.
 		sqlDB.SetMaxOpenConns(1)
 		sqlDB.SetMaxIdleConns(1)
 		sqlDB.SetConnMaxLifetime(0) // connections are cheap and long-lived in single-conn mode
-
-		// Pragmas are per-connection. With MaxOpenConns=1 above, these settings
-		// will always be in effect for every query issued against this pool.
-		pragmas := []string{
-			"PRAGMA foreign_keys = ON;",
-			"PRAGMA journal_mode = WAL;",
-			"PRAGMA synchronous = NORMAL;",
-			"PRAGMA busy_timeout = 5000;",
-		}
-		for _, p := range pragmas {
-			if _, err := sqlDB.ExecContext(ctx, p); err != nil {
-				_ = sqlDB.Close()
-				return nil, fmt.Errorf("apply sqlite pragma %q: %w", p, err)
-			}
-		}
 
 	case "postgres":
 		sqlDB, err = sql.Open("pgx", cfg.DSN)
