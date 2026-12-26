@@ -440,6 +440,65 @@ describe('team member picker', () => {
     }
   })
 
+  describe('while the team members are renewed', () => {
+    const path = '/orgs/org-1/teams/t1/members'
+    let before: { id: string }[]
+    beforeEach(() => (before = LISTS[path]))
+    afterEach(() => {
+      LISTS[path] = before
+    })
+
+    const dialogPicker = () => within(screen.getByRole('dialog')).getByRole('combobox', { name: 'User' })
+    async function openDialog() {
+      await userEvent.click(await button('Add Member'))
+      await vi.waitFor(() => expect(dialogPicker()).toBeEnabled())
+    }
+    const renew = (client: QueryClient) => act(() => client.refetchQueries({ queryKey: ['team-members'] }))
+
+    it('offers nobody from an earlier opening of the dialog', async () => {
+      show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await openDialog()
+      await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+      held = path
+      await userEvent.click(await button('Add Member'))
+      expect(dialogPicker()).toBeDisabled()
+    })
+
+    it('offers nobody while the read is under way', async () => {
+      const { client } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await openDialog()
+      held = path
+      act(() => void client.refetchQueries({ queryKey: ['team-members'] }))
+      await vi.waitFor(() => expect(dialogPicker()).toBeDisabled())
+    })
+
+    it('offers nobody after the read failed', async () => {
+      const { client } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await openDialog()
+      failing = path
+      await renew(client)
+      expect(await screen.findByText('Team members could not be loaded: no answer')).toBeInTheDocument()
+      await open(dialogPicker())
+      expect(screen.queryByRole('option')).not.toBeInTheDocument()
+    })
+
+    it('drops the chosen person who turns out to be a member', async () => {
+      const { client } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await openDialog()
+      await open(dialogPicker())
+      await choose('User u1')
+      expect(dialogPicker()).toHaveTextContent('User u1')
+      LISTS[path] = [member('tm1', 'admin'), member('tm3', 'u1')]
+      await renew(client)
+      await vi.waitFor(() => expect(dialogPicker()).not.toHaveTextContent('User u1'))
+      // Leaving the team again does not bring the choice back.
+      LISTS[path] = [member('tm1', 'admin')]
+      await renew(client)
+      await vi.waitFor(() => expect(dialogPicker()).toBeEnabled())
+      expect(dialogPicker()).not.toHaveTextContent('User u1')
+    })
+  })
+
   it('leaves out the members of the team shown, not of the one the list was first read for', async () => {
     const { router } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
     const openPicker = async () => {

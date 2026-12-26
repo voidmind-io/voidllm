@@ -366,7 +366,7 @@ export default function LLMUsagePage() {
       )}
 
       {/* Usage over Time chart - not shown in cross-org mode */}
-      {!crossOrg && !usageFailed && (
+      {!crossOrg && (needsTrend || !usageFailed) && (
         <div className="bg-bg-secondary rounded-xl border border-border p-6 mb-6">
           <h3 className="text-sm font-semibold text-text-primary mb-4">Usage over Time</h3>
           {trendFailed ? (

@@ -105,6 +105,9 @@ describe.each(pages)('failed requests on $name', ({ element, card }) => {
 
     failing.statistics = true
     await act(() => queryClient.refetchQueries())
+    await waitFor(() => expect(queryClient.getQueryCache().getAll().some((q) => q.state.error)).toBe(true))
+    // The pages hear of it in a later task, queued before this one.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
 
     expect(screen.getByRole('group', { name: card })).toHaveTextContent('$12.50')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -117,6 +120,39 @@ describe.each(pages)('failed requests on $name', ({ element, card }) => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Failed to load your account.')
     expect(within(alert).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+})
+
+describe('the parts of LLM Usage', () => {
+  /** Fails the requests grouped by model (the breakdown), by hour (the chart) or both. */
+  function failGroups(...groups: string[]) {
+    stubServer({ me: false, statistics: false })
+    const server = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (groups.some((group) => String(input).includes(`group_by=${group}`))) {
+          return { ok: false, status: 500, json: () => Promise.resolve({}) }
+        }
+        return server(input, init)
+      }),
+    )
+  }
+
+  it('keeps the chart when only the breakdown failed', async () => {
+    failGroups('model')
+    const queryClient = renderPage(<LLMUsagePage />)
+    expect(await screen.findByText('Failed to load the usage.')).toBeInTheDocument()
+    await settled(queryClient)
+    expect(screen.getByRole('heading', { name: 'Usage over Time' })).toBeInTheDocument()
+    expect(screen.queryByText('Failed to load the usage over time.')).not.toBeInTheDocument()
+  })
+
+  it('shows both errors when both requests failed', async () => {
+    failGroups('model', 'hour')
+    renderPage(<LLMUsagePage />)
+    expect(await screen.findByText('Failed to load the usage over time.')).toBeInTheDocument()
+    expect(screen.getByText('Failed to load the usage.')).toBeInTheDocument()
   })
 })
 

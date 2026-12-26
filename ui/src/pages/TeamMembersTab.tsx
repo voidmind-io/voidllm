@@ -173,8 +173,10 @@ function useOrgMemberOptions(orgId: string, open: boolean) {
 /** Everyone in the team, not only those on the page of the member table. */
 function useAllTeamMemberIds(orgId: string, teamId: string, open: boolean) {
   return useQuery({
-    // Under the key of the member table, so adding and removing renew it.
-    queryKey: ['team-members', orgId, teamId, 'all'],
+    // Under the key of the member table, so adding and removing renew it. A
+    // closed dialog leaves the key and nothing is kept, so each opening reads anew.
+    queryKey: ['team-members', orgId, teamId, open ? 'all' : 'closed'],
+    gcTime: 0,
     queryFn: async ({ signal }) => {
       const members = await fetchAllPages<TeamMembershipResponse>(`/orgs/${orgId}/teams/${teamId}/members`, signal)
       return members.map((m) => m.user_id)
@@ -200,13 +202,20 @@ function AddMemberDialog({
   const { data: memberOptions = [], isLoading: optionsLoading } = optionList
 
   const teamMembers = useAllTeamMemberIds(orgId, teamId, open)
-  const existingMemberIds = new Set(teamMembers.data)
-  const listsLoading = optionsLoading || teamMembers.isLoading
+  // A list being renewed or one whose renewal failed may lack somebody just added.
+  const existingMemberIds =
+    teamMembers.data && !teamMembers.isFetching && !teamMembers.isError ? new Set(teamMembers.data) : undefined
+  const listsLoading = optionsLoading || teamMembers.isFetching
+  const teamMembersError =
+    teamMembers.isError && !teamMembers.isFetching
+      ? `Team members could not be loaded: ${teamMembers.error.message}`
+      : undefined
+  if (userId && existingMemberIds?.has(userId)) setUserId('')
 
   // Filtered here: the cached list serves every team of the organization.
   // Without the team's members nobody is offered, as anyone could be one.
-  const selectOptions = (teamMembers.data ? memberOptions : [])
-    .filter((u) => !existingMemberIds.has(u.userId))
+  const selectOptions = (existingMemberIds ? memberOptions : [])
+    .filter((u) => !existingMemberIds?.has(u.userId))
     .map((u) => ({
       value: u.userId,
       label: u.label,
@@ -221,7 +230,7 @@ function AddMemberDialog({
   }
 
   function validate(): boolean {
-    if (!userId) {
+    if (!selectOptions.some((o) => o.value === userId)) {
       setUserIdError('Please select a user')
       return false
     }
@@ -267,7 +276,7 @@ function AddMemberDialog({
             }}
             searchable
             placeholder={listsLoading ? 'Loading members…' : 'Search by name or email…'}
-            error={loadFailure(optionList, 'Members') ?? loadFailure(teamMembers, 'Team members') ?? userIdError}
+            error={loadFailure(optionList, 'Members') ?? teamMembersError ?? userIdError}
             disabled={addMember.isPending || listsLoading}
           />
         </div>
