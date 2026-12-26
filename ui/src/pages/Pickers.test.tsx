@@ -494,7 +494,9 @@ describe('team member picker', () => {
       // Leaving the team again does not bring the choice back.
       LISTS[path] = [member('tm1', 'admin')]
       await renew(client)
-      await vi.waitFor(() => expect(dialogPicker()).toBeEnabled())
+      // Once the person is offered again, the renewed list has arrived.
+      await open(dialogPicker())
+      expect(await screen.findByRole('option', { name: /User u1/ })).toBeInTheDocument()
       expect(dialogPicker()).not.toHaveTextContent('User u1')
     })
   })
