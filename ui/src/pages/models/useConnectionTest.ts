@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import apiClient from '../../api/client'
 import type { ModelResponse } from '../../hooks/useModels'
+import { isPatternName } from '../../lib/modelPattern'
 import {
   normalizeBedrockRegion,
   validateBedrockEndpoint,
@@ -29,6 +30,9 @@ export const TEST_FIELDS: ReadonlySet<keyof ModelFormValues> = new Set([
   'bedrockModelId',
   'bedrockAuth',
   'bedrockRoleArn',
+  'gcpProject',
+  'gcpLocation',
+  'probeModel',
 ])
 
 /**
@@ -100,6 +104,14 @@ export function useConnectionTest(savedModelId?: string, savedSignature = '') {
       if (v.provider === 'azure') {
         if (v.azureDeployment.trim()) body.azure_deployment = v.azureDeployment.trim()
         if (v.azureApiVersion.trim()) body.azure_api_version = v.azureApiVersion.trim()
+      }
+      if (v.provider === 'vertex') {
+        if (v.gcpProject.trim()) body.gcp_project = v.gcpProject.trim()
+        if (v.gcpLocation.trim()) body.gcp_location = v.gcpLocation.trim()
+      }
+      // A pattern entry names no model of its own, so a chat probe calls this one.
+      if ((v.provider === 'gemini' || v.provider === 'vertex') && isPatternName(v.name.trim()) && v.probeModel.trim()) {
+        body.probe_model = v.probeModel.trim()
       }
       if (isBedrock) {
         body.region = normalizeBedrockRegion(v.region)

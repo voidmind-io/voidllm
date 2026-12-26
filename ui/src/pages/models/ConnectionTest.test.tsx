@@ -249,3 +249,14 @@ describe('a refused Bedrock region', () => {
     expect(screen.queryByText(REGION_ERROR)).not.toBeInTheDocument()
   })
 })
+
+describe('testing a saved pattern entry', () => {
+  it('sends the probe model and drops the result once it changes', async () => {
+    const server = await open({ name: 'gemini-*', provider: 'gemini', probe_model: 'gemini-2.5-flash', is_pattern: true })
+    await runTest()
+    expect(server.writes[0].body).toMatchObject({ model_id: 'm1', probe_model: 'gemini-2.5-flash' })
+
+    fireEvent.change(screen.getByRole('textbox', { name: /probe model/i }), { target: { value: 'gemini-2.5-pro' } })
+    expect(screen.queryByText(/Connected/)).not.toBeInTheDocument()
+  })
+})
