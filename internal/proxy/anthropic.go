@@ -60,19 +60,13 @@ func (m *completionMeta) get() (string, int64) {
 // and the Anthropic Messages API. An instance must not be reused across
 // requests because TransformStreamLine tracks per-stream state.
 type AnthropicAdapter struct {
-	meta         completionMeta // id and created minted once per request in TransformRequest
-	modelName    string         // stored from TransformRequest for use in TransformResponse
-	inputTokens  int            // accumulated from message_start usage
-	outputTokens int            // accumulated from message_delta usage
-	// cacheReadTokens is cache_read_input_tokens from message_start usage: the
-	// portion of prompt tokens served from Anthropic's prompt cache, billed
-	// below the normal input rate. Anthropic reports this IN ADDITION TO
-	// input_tokens, not as a subset — see UsageInfo's doc for the reconciliation.
-	cacheReadTokens int
-	// cacheWriteTokens is cache_creation_input_tokens from message_start usage:
-	// the portion of prompt tokens written to Anthropic's prompt cache, billed
-	// above the normal input rate. Also additive to input_tokens.
-	cacheWriteTokens int
+	meta      completionMeta // id and created minted once per request in TransformRequest
+	modelName string         // stored from TransformRequest for use in TransformResponse
+	// usage accumulates the stream's token counts: input and cache figures from
+	// message_start and message_delta, output tokens from message_delta (see
+	// messagesUsage.merge). Anthropic reports the cache figures
+	// IN ADDITION TO input_tokens, not as a subset — see UsageInfo's doc.
+	usage messagesUsage
 
 	// toolCallCounter is incremented each time a tool_use content_block_start
 	// is encountered. It maps the Anthropic content-block index to the
@@ -1280,9 +1274,8 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		return nil, errStreamTransformAborted
 
 	case "message_start":
-		// Extract the message ID and input token counts for this stream.
-		// cache_read_input_tokens and cache_creation_input_tokens are only
-		// ever reported here (message_delta only updates output_tokens).
+		// Extract the message ID and initial input token counts for this
+		// stream. message_delta may report higher ones.
 		var ms struct {
 			Message struct {
 				ID    string `json:"id"`
@@ -1301,9 +1294,13 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 			return nil, errStreamTransformAborted
 		}
 		a.startSeen = true
-		a.inputTokens = ms.Message.Usage.InputTokens
-		a.cacheReadTokens = ms.Message.Usage.CacheReadInputTokens
-		a.cacheWriteTokens = ms.Message.Usage.CacheCreationInputTokens
+		// The output count of message_start is left out: message_delta
+		// reports the output of a translated stream.
+		a.usage.merge(messagesUsage{
+			InputTokens:              ms.Message.Usage.InputTokens,
+			CacheReadInputTokens:     ms.Message.Usage.CacheReadInputTokens,
+			CacheCreationInputTokens: ms.Message.Usage.CacheCreationInputTokens,
+		})
 		chunk := a.buildChunk(openAIChunkDelta{Role: "assistant"}, nil)
 		return [][]byte{appendDataPrefix(chunk)}, nil
 
@@ -1427,20 +1424,13 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		if !a.startSeen {
 			return nil, errStreamTransformAborted
 		}
-		var md struct {
-			Delta struct {
-				StopReason *string `json:"stop_reason"`
-			} `json:"delta"`
-			Usage struct {
-				OutputTokens int `json:"output_tokens"`
-			} `json:"usage"`
-		}
-		if err := jsonx.Unmarshal(payload, &md); err != nil {
-			// Unparseable message_delta — abort; finish_reason would be lost.
+		stopReason, usage, err := decodeMessageDelta(payload)
+		if err != nil {
+			// Unreadable message_delta — abort; finish_reason would be lost.
 			return nil, errStreamTransformAborted
 		}
-		a.outputTokens = md.Usage.OutputTokens
-		reason := mapStopReason(md.Delta.StopReason)
+		a.usage.merge(usage)
+		reason := mapStopReason(stopReason)
 		chunk := a.buildChunk(openAIChunkDelta{}, &reason)
 		return [][]byte{appendDataPrefix(chunk)}, nil
 
@@ -1469,22 +1459,40 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 	}
 }
 
-// StreamUsage returns the token counts accumulated during the Anthropic stream.
-// inputTokens, cacheReadTokens, and cacheWriteTokens are captured from the
-// message_start event and outputTokens from the message_delta event. All are
-// zero until those events have been processed. cacheReadTokens and
-// cacheWriteTokens are added into PromptTokens (see UsageInfo's doc) so the
-// stream path reports the same all-inclusive prompt-token count as the
-// buffered path.
-func (a *AnthropicAdapter) StreamUsage() UsageInfo {
-	promptTokens := a.inputTokens + a.cacheReadTokens + a.cacheWriteTokens
-	return UsageInfo{
-		PromptTokens:     promptTokens,
-		CompletionTokens: a.outputTokens,
-		TotalTokens:      promptTokens + a.outputTokens,
-		CachedReadTokens: a.cacheReadTokens,
-		CacheWriteTokens: a.cacheWriteTokens,
+// decodeMessageDelta reads stop_reason and usage of a message_delta event.
+// Usage never ends a stream: when it cannot be decoded as a whole, the event is
+// read again and each count on its own. It returns an error only when the rest
+// of the event is unreadable.
+func decodeMessageDelta(payload []byte) (*string, messagesUsage, error) {
+	type stopDelta struct {
+		StopReason *string `json:"stop_reason"`
 	}
+	var event struct {
+		Delta stopDelta     `json:"delta"`
+		Usage messagesUsage `json:"usage"`
+	}
+	if jsonx.Unmarshal(payload, &event) == nil {
+		return event.Delta.StopReason, event.Usage, nil
+	}
+	var lenient struct {
+		Delta stopDelta        `json:"delta"`
+		Usage jsonx.RawMessage `json:"usage"`
+	}
+	if err := jsonx.Unmarshal(payload, &lenient); err != nil {
+		return nil, messagesUsage{}, fmt.Errorf("decode message_delta: %w", err)
+	}
+	return lenient.Delta.StopReason, readableMessagesUsage(lenient.Usage), nil
+}
+
+// StreamUsage returns the token counts accumulated during the Anthropic stream.
+// Input and cache tokens come from message_start, raised by any higher value in
+// message_delta; output tokens are the newest positive count of message_delta.
+// All are zero until
+// those events have been processed. Cache read and cache write tokens are added
+// into PromptTokens (see UsageInfo's doc) so the stream path reports the same
+// all-inclusive prompt-token count as the buffered path.
+func (a *AnthropicAdapter) StreamUsage() UsageInfo {
+	return a.usage.info()
 }
 
 // buildChunk assembles an OpenAI streaming chunk carrying the per-request id,
