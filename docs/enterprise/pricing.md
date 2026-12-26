@@ -45,6 +45,7 @@ Everything in Community, plus:
 - Cost reports + budget alerts (Slack, Teams, webhook) - [Setup guide](../guides/budget-alerts.md)
 - Cost budgets (daily / monthly spend limits per org, team, user and key)
 - Usage across all organizations
+- Per-user sign-in (OAuth) on shared MCP servers; personal servers are free
 - PII rules per organization and team - [PII filter](../security/pii.md#per-organization-and-per-team-policies-pro)
 - Priority email support (48h)
 
@@ -73,7 +74,7 @@ You can try the paid features for 30 days at no cost and without payment data.
 - Confirm your email address, copy the key from the email, and paste it into System -> License to activate it.
 - Your instance sends nothing for a trial request. The website form receives the email, optional company name, and consent choices you enter, plus the instance ID from the link. No prompts, responses, or usage data are included.
 - No payment details are collected.
-- The key stops working after 30 days. VoidLLM then reverts to Community mode and keeps proxying. If audit logs, SSO, or OpenTelemetry were enabled, a restart is needed to fully switch them off.
+- The key stops working after 30 days. VoidLLM then reverts to Community mode and keeps proxying. If audit logs, SSO, OpenTelemetry or Redis were enabled, a restart is needed to fully switch them off.
 
 ## License activation
 

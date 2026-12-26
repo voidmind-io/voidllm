@@ -54,7 +54,7 @@ VoidLLM has two licenses. The files that carry the line `SPDX-License-Identifier
 - **Apache 2.0 files:** contributions are accepted under the Apache License 2.0. Sign off every commit (`git commit -s`). With the `Signed-off-by` line you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org): that you wrote the change or otherwise have the right to submit it under that license.
 - **Enterprise files:** we do not accept outside changes to these files for now, because there is no contributor license agreement yet. Please open an issue instead.
 
-CI runs `scripts/check-license-headers.sh`, which fails when the headers and the list do not match.
+CI runs `scripts/check-license-headers.sh`, which fails when the headers and the list do not match, and when a file loses its header or is renamed to one without it. Removing a header on purpose needs an `unmarked:` line in the list.
 
 ## Refreshing the Price Catalog
 

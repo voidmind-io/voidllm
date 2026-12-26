@@ -10,7 +10,7 @@ VoidLLM Enterprise features are gated by a license key - a signed JWT (Ed25519).
 
 ## Software License and License Key
 
-The license key described on this page is separate from the license of the source code. The source is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE), except for the files under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE). You may run VoidLLM, also in production, as published by VoidMind or with changes to files that are not under the Enterprise License, without a license key and with the features VoidMind makes available without one. Using the features that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. This also applies to keys issued before the source was under these two licenses; nothing changes in how they work.
+The license key described on this page is separate from the license of the source code. The source is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE), except for the files under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE). You may run VoidLLM, also in production, as published by VoidMind or with changes to files that are not under the Enterprise License, without a license key and with the features VoidMind makes available without one. Using the features that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. Production use of those features is also covered while VoidLLM still accepts a license key that was issued to you, see section 3 of the license. This also applies to keys issued before the source was under these two licenses; nothing changes in how they work.
 
 ## Obtain a License
 
@@ -87,10 +87,14 @@ voidllm license verify < license.jwt
 | Feature | Community | Pro | Enterprise |
 |---|---|---|---|
 | Unlimited orgs + teams | 1 org, 3 teams | Yes | Yes |
+| Usage across all organizations | | Yes | Yes |
 | Cost reports | | Yes | Yes |
 | Cost budgets | | Yes | Yes |
+| Budget alerts | | Yes | Yes |
+| Per-user sign-in on shared MCP servers (personal servers need no license) | | Yes | Yes |
 | PII rules per organization and team | | Yes | Yes |
 | SSO / OIDC | | | Yes |
+| Cross-model fallback chains | | | Yes |
 | Audit logs | | | Yes |
 | OpenTelemetry | | | Yes |
 | Multi-instance (Redis) | | | Yes |
@@ -133,7 +137,7 @@ Try the paid features for 30 days, free and without payment data.
 
 **What is sent:** your instance sends nothing. The trial form is a page on voidllm.ai that your browser opens; it receives the email, optional company name, and consent choices you enter, plus the instance ID from the link. No prompts, responses, or usage data are included, and no payment data is collected.
 
-**What happens after 30 days:** the key stops working. If a valid paid key is set in the configuration, VoidLLM goes back to it, usually within a minute or so. Otherwise an hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, or OpenTelemetry were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout. Audit entries already recorded stay readable through the API and on the Audit Log page.
+**What happens after 30 days:** the key stops working. If a valid paid key is set in the configuration, VoidLLM goes back to it, usually within a minute or so. Otherwise an hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, OpenTelemetry or Redis were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout. Audit entries already recorded stay readable through the API and on the Audit Log page.
 
 An ended trial is remembered in the database, also when it ran out while VoidLLM was stopped and its key is still stored or configured. `GET /api/v1/license` reports it as `trial_used`.
 
@@ -147,7 +151,7 @@ Founding Member licenses (a one-time payment for lifetime Enterprise access) are
 
 VoidLLM never stops working because of a license issue:
 
-- **Expired license:** Falls back to Community, except that an ended trial goes back to a valid paid key from the configuration. Proxy keeps routing. Enterprise UI features show an upgrade prompt.
+- **Expired license:** Falls back to Community, except that an ended trial goes back to a valid paid key from the configuration. Proxy keeps routing. Enterprise UI features show an upgrade prompt. Audit logs, SSO, OpenTelemetry and a connected Redis stay active until the next restart.
 - **Invalid license:** Same as expired - Community mode.
 - **Network unreachable:** Continues with last known license state. Logs a warning and retries.
 - **License revoked:** A paid license keeps running until its end date and then falls back to Community. A trial ends at the next heartbeat, with the same result as an expired trial. Active requests are not interrupted.
