@@ -9,7 +9,9 @@ import { DonutChart } from '../components/ui/charts/DonutChart'
 import { HorizontalBar } from '../components/ui/charts/HorizontalBar'
 import { MiniTable } from '../components/ui/charts/MiniTable'
 import type { MiniTableColumn } from '../components/ui/charts/MiniTable'
+import { CostIcon } from '../components/ui/CostIcon'
 import { useMe } from '../hooks/useMe'
+import { useCostFormatter } from '../hooks/useCostFormatter'
 import { useDashboardStats } from '../hooks/useDashboardStats'
 import { useBudgetStatus } from '../hooks/useBudgetStatus'
 import type { BudgetEntry, BudgetScope, BudgetStatus } from '../hooks/useBudgetStatus'
@@ -22,7 +24,7 @@ import { buildTrendChartData, trendGroupBy } from '../lib/timeSeries'
 import { useModelHealth } from '../hooks/useModelHealth'
 import type { ModelHealthInfo } from '../hooks/useModelHealth'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
-import { formatTokens, formatCost, formatNumber, formatMoney, formatIntegerString } from '../lib/utils'
+import { formatTokens, formatNumber, formatMoney, formatIntegerString } from '../lib/utils'
 
 const Markdown = lazy(() =>
   import('../components/ui/Markdown').then((m) => ({ default: m.Markdown })),
@@ -320,15 +322,6 @@ function IconZap() {
   )
 }
 
-function IconDollarSign() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="12" y1="1" x2="12" y2="23" />
-      <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-    </svg>
-  )
-}
-
 function IconKey() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -390,6 +383,7 @@ const scopeDescriptions: Record<string, string> = {
 
 export default function DashboardPage() {
   const { data: me } = useMe()
+  const formatCost = useCostFormatter()
   const { data: stats, isLoading: statsLoading } = useDashboardStats()
   const { data: updateInfo } = useUpdateCheck()
   const [timeRange, setTimeRange] = useState<TimeRange>('7d')
@@ -542,7 +536,7 @@ export default function DashboardPage() {
           <StatCard
             label="Est. Cost (24h)"
             value={statsLoading ? skeletonValue : formatCost(stats?.cost_estimate_24h ?? 0)}
-            icon={<IconDollarSign />}
+            icon={<CostIcon width="16" height="16" />}
             iconColor="green"
           />
           <StatCard
