@@ -25,13 +25,13 @@ VoidLLM is a zero-knowledge proxy. It never stores, logs, or persists any prompt
 |---|---|---|
 | Prompt content | Never | Not even temporarily - streams through memory |
 | Response content | Never | Same - passes through and is forgotten |
-| System prompts | Never | Not inspected |
-| Function call content | Never | Proxied as opaque bytes |
-| Images / files | Never | Proxied without inspection |
+| System prompts | Never | Processed in memory only |
+| Function call content | Never | Processed in memory only |
+| Images / files | Never | Processed in memory only |
 
 ## How it works
 
-The proxy reads exactly one field from the request body: `model`. This is used for routing. Everything else passes through as an opaque byte stream:
+For routing, the proxy reads the `model` field of the request body. Without the [PII filter](pii.md) (the default), the rest passes through, except where a provider adapter has to translate the request or an option such as `drop_params` changes it. With the filter, the text is also scanned in memory.
 
 1. Request arrives with `Authorization: Bearer vl_uk_...`
 2. VoidLLM validates the key (HMAC-SHA256 hash lookup in memory)
@@ -48,7 +48,7 @@ Content passes through process memory during streaming but is never written to d
 
 The zero-knowledge architecture significantly reduces the GDPR compliance surface area:
 
-- No personal data from prompts is processed or stored by VoidLLM
+- VoidLLM stores no prompt or response content, and so no personal data from it. It processes the content in memory to forward it
 - Usage metadata (API key ID, org, team, model, tokens) may qualify as personal data if linkable to an individual
 - VoidLLM acts as a data processor for usage metadata; you (the deployer) are the data controller
 - Data processing agreements with upstream LLM providers (for prompt/response content) are between you and the provider - VoidLLM is not a party
@@ -67,7 +67,7 @@ VoidLLM implements data minimization (GDPR Article 5(1)(c)) and Privacy by Desig
 
 The guarantees above describe what VoidLLM itself stores. They say nothing about what the **upstream provider** receives - by default it receives your prompt as written.
 
-VoidLLM can optionally pseudonymize personal identifiers before the request leaves for an external provider, and restore them in the response. This is opt-in, off by default, and currently early/beta. See [PII Pseudonymization](pii.md) - in particular the section on what it does *not* protect.
+VoidLLM can optionally pseudonymize personal identifiers before the request leaves for an external provider, and restore them in the response. This is opt-in, off by default, and currently beta. See [PII Pseudonymization](pii.md) - in particular the section on what it does *not* protect.
 
 ## Comparison
 

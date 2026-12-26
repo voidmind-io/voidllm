@@ -6,7 +6,7 @@ order: 4
 ---
 # NER detection helper (`voidllm-ner`)
 
-`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary.
+`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary. Name detection is **beta** in every mode.
 
 ## Three ways to run it
 
@@ -16,7 +16,7 @@ order: 4
 | `sidecar` | you, next to VoidLLM (the Helm chart does it) | Unix socket in a shared directory | Enterprise |
 | `remote` | you, as a central service | HTTPS | Enterprise |
 
-`managed` is described in [Use from VoidLLM](#use-from-voidllm). `sidecar` and `remote` run the helper [as a service of its own](#as-a-service-of-its-own), which can also be used [without VoidLLM](#without-voidllm). Both are beta.
+`managed` is described in [Use from VoidLLM](#use-from-voidllm). `sidecar` and `remote` run the helper [as a service of its own](#as-a-service-of-its-own), which can also be used [without VoidLLM](#without-voidllm).
 
 ## What it does
 

@@ -79,7 +79,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 | Question | Answer |
 |---|---|
 | Disclosure policy | [SECURITY.md](https://github.com/voidmind-io/voidllm/blob/main/SECURITY.md): private reporting, acknowledgment within 48 hours, initial assessment within 5 business days, typically 14 days for critical fixes, embargo up to 90 days |
-| How are fixes delivered? | In the latest release, free for everyone. Published releases remain available. Older versions are not patched; upgrade to the latest release |
+| How are fixes delivered? | In the latest release, free for everyone. Published releases remain available. Older versions are not patched; upgrade to the latest release. What stays stable from 1.0 is described in [Versioning and Stability](../versioning.md) |
 | Advisories | GitHub Security Advisories, listed in [Supply Chain Security](../security/supply-chain.md) |
 | Dependency scanning | Dependabot (Go, npm, GitHub Actions, Docker base image), `govulncheck`, `npm audit` for production dependencies, CodeQL, OpenSSF Scorecard |
 | Penetration test | No external penetration test has been performed. Security-sensitive changes receive an internal security review |
