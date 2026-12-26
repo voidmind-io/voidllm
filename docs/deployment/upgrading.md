@@ -95,6 +95,9 @@ Check the parts that apply to you:
 - **The license of the software changes.** Up to 0.0.39 VoidLLM was published under the Business Source License 1.1. From 1.0 the core is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE) and the license check and code of the paid features are under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE). Versions already published keep their license, and license keys keep working. If you build from source, fork or redistribute VoidLLM, read both texts.
 - **Deletion cleanup.** The upgrade removes for good what earlier versions left behind: among others, MCP servers of deleted organizations, teams and users with their stored credentials, and SSO settings and alert channels of deleted organizations. Back up first. See [the full list](database.md#upgrading).
 - **Keys of a deleted team** are refused with `401`. Create new keys in an existing team.
+- **Anthropic streams are counted completely.** Input and cache tokens of Anthropic streams are counted completely, so costs of such requests can be higher than before. They count against token and cost budgets.
+  - *Do:* check budgets that are set tight.
+- **Credentials in addresses.** If you have put credentials directly into the address of a model or MCP server, for example `user:password@` or a key in the query of the URL, change them once after the upgrade, and use the fields made for keys instead.
 
 ### Models and voidllm.yaml
 
@@ -184,10 +187,18 @@ kubectl get secret voidllm -o jsonpath='{.data.VOIDLLM_ENCRYPTION_KEY}' | base64
 
 Set exactly this value as `secrets.encryptionKey`, or put it into your own Secret and set `secrets.existingSecret`, see the [chart README](https://github.com/voidmind-io/voidllm/blob/main/chart/voidllm/README.md). If a render has already replaced it, take the old key from your backup.
 
-Then stop, back up and upgrade:
+**Check your values file** before the upgrade:
 
 ```bash
 helm repo update
+helm template voidllm voidllm/voidllm -f my-values.yaml > /dev/null
+```
+
+The chart has a schema for its values from 1.0, so this reports obvious mistakes, such as a word where a number is needed, and unknown keys under `pii` and `networkPolicy.egress.ner`. Unknown keys elsewhere are accepted, so a clean run does not prove that every value is right. Correct what it reports.
+
+Then stop, back up and upgrade:
+
+```bash
 helm upgrade voidllm voidllm/voidllm -f my-values.yaml
 ```
 
