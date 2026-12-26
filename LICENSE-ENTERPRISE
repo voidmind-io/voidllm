@@ -22,8 +22,8 @@ b) run VoidLLM, also in production, as published by VoidMind or with changes
    settings that were created while a license key was valid;
 c) modify the Enterprise Files and run them with all features for development
    and testing, but not in production;
-d) pass on unmodified copies of VoidLLM, in source or compiled form, together
-   with this license.
+d) pass on copies of VoidLLM, in source or compiled form, together with this
+   license, as long as the Enterprise Files in them are unmodified.
 
 3. What needs a subscription
 
@@ -31,9 +31,11 @@ Using the features that VoidLLM makes available only with a license key in
 production requires a valid VoidLLM Pro or Enterprise subscription, a trial, or
 another written agreement with VoidMind that covers these features. With it you
 may also run modified Enterprise Files in production, within the scope of your
-plan and for as long as it is valid. Features that VoidLLM itself keeps running
-for a while after a license key ends, for example until the next restart, are
-covered.
+plan and for as long as it is valid. Production use of these features is also
+covered for as long as VoidLLM itself still accepts a license key that VoidMind
+issued to you, even if the subscription ended or was revoked earlier, and while
+VoidLLM keeps them running for a while after the key ends, for example until the
+next restart.
 
 4. What you may not do
 
