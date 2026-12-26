@@ -23,9 +23,9 @@ const (
 	sidecar  = "pii.ner.mode=sidecar"
 	remote   = "pii.ner.mode=remote"
 	nerURL   = "pii.ner.remote.url=https://ner.example.internal:8443"
-	// noSchema skips values.schema.json, to reach the checks of the templates
-	// that the schema would otherwise answer first.
-	noSchema = "--skip-schema-validation"
+	// noSchema renders without values.schema.json, to reach the checks of the
+	// templates that the schema would otherwise answer first.
+	noSchema = "no schema"
 )
 
 // helmTemplate renders the chart and returns the output of helm, which holds
@@ -36,10 +36,10 @@ func helmTemplate(t *testing.T, sets ...string) (string, error) {
 	if err != nil {
 		t.Skip("helm not installed")
 	}
-	args := []string{"template", "rel", "voidllm", "--set", "secrets.adminKey=a", "--set", "secrets.encryptionKey=b"}
+	chart, args := "voidllm", []string{"--set", "secrets.adminKey=a", "--set", "secrets.encryptionKey=b"}
 	for _, s := range sets {
 		if s == noSchema {
-			args = append(args, s)
+			chart = chartWithoutSchema(t)
 			continue
 		}
 		flag := "--set"
@@ -48,7 +48,7 @@ func helmTemplate(t *testing.T, sets ...string) (string, error) {
 		}
 		args = append(args, flag, s)
 	}
-	out, err := exec.Command(helm, args...).CombinedOutput()
+	out, err := exec.Command(helm, append([]string{"template", "rel", chart}, args...)...).CombinedOutput()
 	return string(out), err
 }
 

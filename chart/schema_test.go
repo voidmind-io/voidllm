@@ -2,140 +2,162 @@ package chart_test
 
 import (
 	"encoding/json"
+	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/voidmind-io/voidllm/internal/config"
 )
 
-// schemaNode is the part of values.schema.json that describes one value.
-type schemaNode struct {
-	Description string                 `json:"description"`
-	Type        any                    `json:"type"`
-	Enum        []any                  `json:"enum"`
-	AnyOf       []*schemaNode          `json:"anyOf"`
-	Properties  map[string]*schemaNode `json:"properties"`
-	Items       *schemaNode            `json:"items"`
+// The schema is a help for editors and against obvious mistakes; the templates
+// and VoidLLM stay the check. A values file that renders and works must never
+// be refused. Refusing more than before is a breaking change.
+
+var update = flag.Bool("update", false, "rewrite testdata/schema-constraints.txt")
+
+func readMap(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	// yaml reads JSON too.
+	if err := yaml.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return m
 }
 
-func loadSchema(t *testing.T) *schemaNode {
+func loadSchema(t *testing.T) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile("voidllm/values.schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var root schemaNode
-	if err := json.Unmarshal(raw, &root); err != nil {
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatalf("values.schema.json: %v", err)
 	}
-	return &root
+	return m
 }
 
-func loadValues(t *testing.T) map[string]any {
+// same compares a default of the schema with one of values.yaml as JSON, which
+// does not tell 1 from 1.0.
+func same(a, b any) bool {
+	x, errX := json.Marshal(a)
+	y, errY := json.Marshal(b)
+	return errX == nil && errY == nil && string(x) == string(y)
+}
+
+// describe checks that the schema node of a value of values.yaml documents it.
+// A node without properties stands for the whole value.
+func describe(t *testing.T, path string, node map[string]any, value any) {
 	t.Helper()
-	raw, err := os.ReadFile("voidllm/values.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var values map[string]any
-	if err := yaml.Unmarshal(raw, &values); err != nil {
-		t.Fatal(err)
-	}
-	return values
-}
-
-// allows reports whether the schema of a node admits the default value.
-func (n *schemaNode) allows(value any) bool {
-	if n.Enum != nil {
-		return slices.Contains(n.Enum, value)
-	}
-	if n.AnyOf != nil {
-		return slices.ContainsFunc(n.AnyOf, func(s *schemaNode) bool { return s.allows(value) })
-	}
-	var types []any
-	switch typ := n.Type.(type) {
-	case string:
-		types = []any{typ}
-	case []any:
-		types = typ
-	}
-	var want string
-	switch value.(type) {
-	case nil:
-		want = "null"
-	case bool:
-		want = "boolean"
-	case string:
-		want = "string"
-	case int:
-		want = "integer"
-	case float64:
-		want = "number"
-	case []any:
-		want = "array"
-	case map[string]any:
-		want = "object"
-	}
-	return slices.Contains(types, any(want)) || want == "integer" && slices.Contains(types, any("number"))
-}
-
-// describe checks that a value of values.yaml is described by the schema. A
-// node without properties is a free-form map, whose keys are not listed.
-func describe(t *testing.T, path string, node *schemaNode, value any) {
-	t.Helper()
-	if !node.allows(value) {
-		t.Errorf("%s: the schema does not allow the default %#v", path, value)
-	}
-	switch v := value.(type) {
-	case map[string]any:
-		if node.Properties == nil {
-			return
+	for _, key := range []string{"title", "description"} {
+		if s, _ := node[key].(string); s == "" {
+			t.Errorf("%s has no %s", path, key)
 		}
-		for key, child := range v {
-			if node.Properties[key] == nil {
-				t.Errorf("%s.%s is in values.yaml and not in values.schema.json", path, key)
-				continue
-			}
-			describe(t, path+"."+key, node.Properties[key], child)
+	}
+	properties, ok := node["properties"].(map[string]any)
+	if !ok {
+		if def, ok := node["default"]; !ok || !same(def, value) {
+			t.Errorf("%s: default %#v in values.schema.json, %#v in values.yaml", path, def, value)
 		}
-		for key := range node.Properties {
-			if _, ok := v[key]; !ok {
-				t.Errorf("%s.%s is in values.schema.json and not in values.yaml", path, key)
-			}
+		return
+	}
+	children, ok := value.(map[string]any)
+	if !ok {
+		t.Errorf("%s: the schema has properties, the default is %#v", path, value)
+		return
+	}
+	for key, child := range children {
+		if sub, ok := properties[key].(map[string]any); ok {
+			describe(t, path+"."+key, sub, child)
+		} else {
+			t.Errorf("%s.%s is in values.yaml and not in values.schema.json", path, key)
 		}
-	case []any:
-		if node.Items == nil {
-			return
-		}
-		for _, item := range v {
-			describe(t, path+"[]", node.Items, item)
+	}
+	for key := range properties {
+		if _, ok := children[key]; !ok {
+			t.Errorf("%s.%s is in values.schema.json and not in values.yaml", path, key)
 		}
 	}
 }
 
 func TestSchemaDescribesValues(t *testing.T) {
-	describe(t, "", loadSchema(t), loadValues(t))
-}
-
-func TestSchemaHasDescriptions(t *testing.T) {
-	var walk func(path string, n *schemaNode)
-	walk = func(path string, n *schemaNode) {
-		for key, child := range n.Properties {
-			if child.Description == "" {
-				t.Errorf("%s.%s has no description", path, key)
-			}
-			walk(path+"."+key, child)
-		}
-		if n.Items != nil {
-			walk(path+"[]", n.Items)
+	properties := loadSchema(t)["properties"].(map[string]any)
+	values := readMap(t, "voidllm/values.yaml")
+	for key, value := range values {
+		if node, ok := properties[key].(map[string]any); ok {
+			describe(t, key, node, value)
+		} else {
+			t.Errorf("%s is in values.yaml and not in values.schema.json", key)
 		}
 	}
-	walk("", loadSchema(t))
+	for key := range properties {
+		if _, ok := values[key]; !ok {
+			t.Errorf("%s is in values.schema.json and not in values.yaml", key)
+		}
+	}
+}
+
+// constraints lists every keyword of the schema that can refuse a value.
+func constraints(path string, node map[string]any, out *[]string) {
+	for key, value := range node {
+		switch key {
+		case "$schema", "title", "description", "default", "examples":
+		case "properties":
+			for name, sub := range value.(map[string]any) {
+				constraints(path+"."+name, sub.(map[string]any), out)
+			}
+		case "allOf":
+			for _, rule := range value.([]any) {
+				raw, _ := json.Marshal(rule)
+				*out = append(*out, fmt.Sprintf("%s rule %s", path, raw))
+			}
+		default:
+			raw, _ := json.Marshal(value)
+			*out = append(*out, fmt.Sprintf("%s %s %s", path, key, raw))
+		}
+	}
+}
+
+// A new or changed rule can refuse values that worked, so it has to be made
+// twice: in the schema and, with go test ./chart -update, in testdata.
+func TestSchemaConstraints(t *testing.T) {
+	var lines []string
+	constraints("", loadSchema(t), &lines)
+	sort.Strings(lines)
+	got := strings.Join(lines, "\n") + "\n"
+	const golden = "testdata/schema-constraints.txt"
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		for _, line := range lines {
+			if !strings.Contains(string(want), line+"\n") {
+				t.Errorf("new or changed: %s", line)
+			}
+		}
+		t.Errorf("the rules of values.schema.json differ from %s", golden)
+	}
 }
 
 // Helm must not fetch anything to validate the values.
@@ -151,182 +173,302 @@ func TestSchemaIsSelfContained(t *testing.T) {
 	}
 }
 
-// valuesFile writes values to a file and returns the helm template output.
-func valuesFile(t *testing.T, values string) (string, error) {
+// chartWithoutSchema returns a copy of the chart without values.schema.json.
+// It works with every Helm version, unlike --skip-schema-validation.
+func chartWithoutSchema(t *testing.T) string {
 	t.Helper()
-	helm, err := exec.LookPath("helm")
-	if err != nil {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("voidllm")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "values.schema.json")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// render renders a chart with a values file and returns the manifests, or the
+// error output of helm.
+func render(t *testing.T, chart, values string) (manifests, stderr string, err error) {
+	t.Helper()
+	helm, lookErr := exec.LookPath("helm")
+	if lookErr != nil {
 		t.Skip("helm not installed")
 	}
 	path := filepath.Join(t.TempDir(), "values.yaml")
 	if err := os.WriteFile(path, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(helm, "template", "rel", "voidllm", "-f", path).CombinedOutput()
-	return string(out), err
+	var out, errOut strings.Builder
+	cmd := exec.Command(helm, "template", "rel", chart, "-f", path)
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err = cmd.Run()
+	return out.String(), errOut.String(), err
 }
 
-func TestSchemaAccepts(t *testing.T) {
-	for name, values := range map[string]string{
-		"defaults": "",
-		"numbers as strings": `
-replicaCount: "1"
-service: {port: "8080"}
-config:
-  server:
-    proxy: {port: "8080", maxRequestBody: "1048576"}
-    admin: {port: "8443"}
-  settings:
-    softLimitThreshold: "0.8"
-    usage: {bufferSize: "10"}
-autoscaling: {minReplicas: "1", maxReplicas: "1"}`,
-		"tags that look like numbers": `
-image: {tag: 1.5}
-pii: {ner: {sidecar: {image: {tag: 20261224}}}}`,
-		"booleans as strings": `
-ingress: {enabled: "false"}
-persistence: {enabled: "true"}
-config: {settings: {usage: {dropOnFull: "false"}}}`,
-		"empty values": `
-config:
-  server: {proxy: {readTimeout: "", writeTimeout: 0}}
-  settings: {softLimitThreshold: "", currency: ""}
-  logging: {level: "", format: ""}
-podAnnotations: ""
-tolerations: {}
-affinity: []`,
-		"removed defaults": `
-resources: null
-podSecurityContext: null
-pii: null
-config: {settings: {retention: null}}
-image: {pullPolicy: null}`,
-		"unknown keys outside the closed blocks": `
-global: {imageRegistry: registry.example.com}
-mine: {anything: 1}
-autoscaling: {targetMemoryUtilizationPercentage: 80}
-startupProbe: {initialDelaySeconds: 5}
-persistence: {selector: {}}
-config: {settings: {pii: {enabled: false}}, server: {public_url: "https://llm.example.com"}}
-resources: {limits: {nvidia.com/gpu: 1}}
-securityContext: {appArmorProfile: {type: RuntimeDefault}}`,
-		"environment references": `
-config:
-  server: {proxy: {readTimeout: "${READ_TIMEOUT:-30s}"}}
-  logging: {level: "${LOG_LEVEL}"}
-  database: {driver: "${DB_DRIVER}"}
-  settings: {usage: {bufferSize: "${BUFFER}"}, currency: "${CURRENCY}"}
-secrets: {extraEnv: {READ_TIMEOUT: 10s}}`,
-		"negative values VoidLLM takes as default or unlimited": `
-config:
-  server: {proxy: {maxRequestBody: -1, maxResponseBody: "-1"}}
-  database: {driver: postgres, dsn: x, maxOpenConns: -1, maxIdleConns: -1}`,
-		"unused blocks are not checked": `
-config:
-  database: {connMaxLifetime: forever}
-  settings:
-    audit: {enabled: false, flushInterval: often}
-    mcp: {codeMode: {enabled: false, memoryLimitMb: 4096}}
-    sso: {enabled: false, defaultRole: org_admin}
-pii: {ner: {mode: disabled, sidecar: {device: gpu}, modelSha256: abc}}
-secrets: {nerToken: short}`,
-		"driver with the PostgreSQL subchart": `
-postgresql: {enabled: true, auth: {password: x}}
-config: {database: {driver: postgresql}}`,
-		"short token in an existing Secret": `
-pii: {ner: {mode: sidecar}}
-secrets: {existingSecret: mine, nerToken: short}`,
-	} {
+// configOf returns the voidllm.yaml of rendered manifests.
+func configOf(t *testing.T, manifests string) string {
+	t.Helper()
+	dec := yaml.NewDecoder(strings.NewReader(manifests))
+	for {
+		var doc struct {
+			Data map[string]string `yaml:"data"`
+		}
+		if err := dec.Decode(&doc); err != nil {
+			t.Fatalf("no voidllm.yaml in the manifests: %v\n%s", err, manifests)
+		}
+		if raw, ok := doc.Data["voidllm.yaml"]; ok {
+			return raw
+		}
+	}
+}
+
+// workingValues holds values files with odd but working forms of every value.
+func workingValues(t *testing.T) map[string]string {
+	t.Helper()
+	files, err := filepath.Glob("testdata/working/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no working values: %v", err)
+	}
+	all := map[string]string{}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all[filepath.Base(file)] = string(raw)
+	}
+	return all
+}
+
+// Every odd form renders without the schema into a config VoidLLM loads, so
+// the schema has to accept it and must not change the result.
+func TestSchemaAcceptsWorkingValues(t *testing.T) {
+	bare := chartWithoutSchema(t)
+	for name, values := range workingValues(t) {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if out, err := valuesFile(t, values); err != nil {
-				t.Errorf("helm template: %v\n%s", err, out)
+			want, stderr, err := render(t, bare, values)
+			if err != nil {
+				t.Fatalf("not working without the schema: %v\n%s", err, stderr)
+			}
+			t.Setenv("VOIDLLM_SSO_CLIENT_SECRET", "secret")
+			t.Setenv("POSTGRES_PASSWORD", "password")
+			t.Setenv("REDIS_PASSWORD", "password")
+			t.Setenv("REDIS_URL", "redis://r:6379")
+			loadConfig(t, configOf(t, want))
+			got, stderr, err := render(t, "voidllm", values)
+			if err != nil {
+				t.Fatalf("the schema refuses working values:\n%s", stderr)
+			}
+			if got != want {
+				t.Error("the schema changes the manifests")
 			}
 		})
 	}
 }
 
-func TestSchemaRefuses(t *testing.T) {
-	const sidecarOn = "pii: {ner: {mode: sidecar, %s}}\nsecrets: {nerToken: " + nerToken + "}"
-	ner := func(s string) string { return strings.Replace(sidecarOn, "%s", s, 1) }
-	for name, c := range map[string]struct {
-		values string
-		// want are parts of the message: the path and what is wrong with it.
-		want []string
-	}{
-		"replicas not a number":    {"replicaCount: two", []string{"/replicaCount", "does not match pattern"}},
-		"negative replicas":        {"replicaCount: -1", []string{"/replicaCount", "minimum"}},
-		"allow limits":             {"allowPerInstanceLimits: maybe", []string{"/allowPerInstanceLimits"}},
-		"misspelled switch":        {"ingress: {enabled: ture}", []string{"/ingress/enabled"}},
-		"pull policy":              {"image: {pullPolicy: Sometimes}", []string{"/image/pullPolicy", "'IfNotPresent'"}},
-		"service type":             {"service: {type: clusterip}", []string{"/service/type", "'ClusterIP'"}},
-		"path type":                {"ingress: {hosts: [{host: a, paths: [{path: /, pathType: prefix}]}]}", []string{"pathType", "'Prefix'"}},
-		"port too large":           {"config: {server: {proxy: {port: 70000}}}", []string{"/config/server/proxy/port", "maximum"}},
-		"port by name":             {"config: {server: {admin: {port: admin}}}", []string{"/config/server/admin/port"}},
-		"duration without a unit":  {`config: {server: {proxy: {readTimeout: "30"}}}`, []string{"/config/server/proxy/readTimeout"}},
-		"duration as a number":     {"config: {cache: {keyTTL: 30}}", []string{"/config/cache/keyTTL", "value must be 0"}},
-		"body size with a unit":    {"config: {server: {proxy: {maxRequestBody: 20MB}}}", []string{"/config/server/proxy/maxRequestBody"}},
-		"database driver":          {"config: {database: {driver: mysql}}", []string{"/config/database/driver"}},
-		"postgres lifetime":        {"config: {database: {driver: postgres, connMaxLifetime: forever}}", []string{"/config/database/connMaxLifetime"}},
-		"sslmode":                  {"postgresql: {enabled: true, sslmode: on}", []string{"/postgresql/sslmode"}},
-		"log level":                {"config: {logging: {level: trace}}", []string{"/config/logging/level", "'debug'"}},
-		"log format":               {"config: {logging: {format: yaml}}", []string{"/config/logging/format", "'json'"}},
-		"currency":                 {"config: {settings: {currency: euro}}", []string{"/config/settings/currency"}},
-		"soft limit":               {"config: {settings: {softLimitThreshold: 90}}", []string{"/config/settings/softLimitThreshold", "maximum"}},
-		"admin email":              {"config: {settings: {bootstrap: {adminEmail: admin}}}", []string{"/adminEmail"}},
-		"audit interval":           {"config: {settings: {audit: {enabled: true, flushInterval: often}}}", []string{"/audit/flushInterval"}},
-		"code mode memory":         {"config: {settings: {mcp: {codeMode: {enabled: true, memoryLimitMb: 4096}}}}", []string{"/memoryLimitMb", "maximum"}},
-		"sso role":                 {"config: {settings: {sso: {enabled: true, defaultRole: org_admin}}}", []string{"/sso/defaultRole"}},
-		"models as a string":       {"config: {models: gpt}", []string{"/config/models"}},
-		"number in extraEnv":       {"secrets: {extraEnv: {A: 1}}", []string{"/secrets/extraEnv/A", "want null or string"}},
-		"unknown NER mode":         {"pii: {ner: {mode: managed}}", []string{"/pii/ner/mode", "'sidecar'"}},
-		"unknown device":           {ner("sidecar: {device: rocm}"), []string{"/pii/ner/sidecar/device", "'cuda'"}},
-		"model hash":               {ner("modelSha256: abc"), []string{"/pii/ner/modelSha256"}},
-		"NER timeout":              {ner("timeout: 5"), []string{"/pii/ner/timeout"}},
-		"short token":              {"pii: {ner: {mode: sidecar}}\nsecrets: {nerToken: short}", []string{"/secrets/nerToken", "want 32"}},
-		"typo in pii":              {"pii: {nre: {mode: sidecar}}", []string{"/pii", "'nre' not allowed"}},
-		"typo in pii.ner":          {"pii: {ner: {mdoe: sidecar}}", []string{"/pii/ner", "'mdoe' not allowed"}},
-		"typo in the sidecar":      {"pii: {ner: {sidecar: {resource: {}}}}", []string{"/pii/ner/sidecar", "'resource' not allowed"}},
-		"typo in the image":        {"pii: {ner: {sidecar: {image: {tga: x}}}}", []string{"/sidecar/image", "'tga' not allowed"}},
-		"typo in the volume":       {"pii: {ner: {sidecar: {persistence: {enable: true}}}}", []string{"/sidecar/persistence", "'enable' not allowed"}},
-		"typo in remote":           {"pii: {ner: {remote: {uri: x}}}", []string{"/pii/ner/remote", "'uri' not allowed"}},
-		"typo in the CA":           {"pii: {ner: {remote: {ca: {secret: x}}}}", []string{"/remote/ca", "'secret' not allowed"}},
-		"typo in the egress rule":  {"networkPolicy: {egress: {ner: {too: []}}}", []string{"/networkPolicy/egress/ner", "'too' not allowed"}},
-		"helper env not an object": {ner("sidecar: {extraEnv: [A=1]}"), []string{"/pii/ner/sidecar/extraEnv/0"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			out, err := valuesFile(t, c.values)
-			if err == nil {
-				t.Fatal("render succeeded")
+// leaves calls found for every value of a map that is not a map with entries.
+func leaves(path string, value any, found func(path string, value any)) {
+	if m, ok := value.(map[string]any); ok && len(m) > 0 {
+		for key, child := range m {
+			leaves(path+"."+key, child, found)
+		}
+		return
+	}
+	found(path, value)
+}
+
+// Every value of values.yaml has to appear in testdata/working in a form that
+// is not its default.
+func TestSchemaWorkingValuesCoverEveryValue(t *testing.T) {
+	var files []map[string]any
+	for name := range workingValues(t) {
+		files = append(files, readMap(t, filepath.Join("testdata/working", name)))
+	}
+	defaults := readMap(t, "voidllm/values.yaml")
+	properties := loadSchema(t)["properties"].(map[string]any)
+	var check func(path []string, node map[string]any, def any)
+	check = func(path []string, node map[string]any, def any) {
+		if sub, ok := node["properties"].(map[string]any); ok {
+			for key, child := range sub {
+				check(append(slices.Clone(path), key), child.(map[string]any), def.(map[string]any)[key])
 			}
-			for _, want := range append(c.want, "schema") {
-				if !strings.Contains(out, want) {
-					t.Errorf("message does not say %q:\n%s", want, out)
+			return
+		}
+		if !slices.ContainsFunc(files, func(file map[string]any) bool {
+			var value any = file
+			for _, key := range path {
+				m, ok := value.(map[string]any)
+				if !ok {
+					return false
+				}
+				if value, ok = m[key]; !ok {
+					return false
+				}
+			}
+			return !reflect.DeepEqual(value, def)
+		}) {
+			t.Errorf("%s has no odd form in testdata/working", strings.Join(path, "."))
+		}
+	}
+	check(nil, map[string]any{"properties": properties}, defaults)
+}
+
+// set returns a values file that sets one dotted path to a YAML value.
+func set(path, value string) string {
+	keys := strings.Split(path, ".")
+	for i := len(keys) - 1; i >= 0; i-- {
+		value = "{" + keys[i] + ": " + value + "}"
+	}
+	return value
+}
+
+// What the schema refuses cannot work: the templates fail, VoidLLM rejects the
+// config, or Kubernetes rejects the field. Messages differ between Helm
+// versions, so only the name of the value is asserted.
+func TestSchemaRefuses(t *testing.T) {
+	const (
+		app  = "voidllm"
+		kube = "kubernetes"
+		tmpl = "template"
+	)
+	type refusal struct{ path, value, by string }
+	cases := []refusal{
+		{"replicaCount", "two", kube},
+		{"config.server.proxy.port", "http", kube},
+		{"service.port", "http", kube},
+		{"service.type", "clusterip", kube},
+		{"image.pullPolicy", "Sometimes", kube},
+		{"config.database.driver", "mysql", app},
+		{"config.logging.level", "trace", app},
+		{"config.logging.format", "yaml", app},
+		{"config.settings.usage.bufferSize", "many", app},
+		{"config.settings.softLimitThreshold", "high", app},
+		{"config.settings.mcp.codeMode.memoryLimitMb", "lots", app},
+		{"config.settings.mcp.codeMode.poolSize", "true", app},
+		{"config.settings.mcp.codeMode.maxToolCalls", "[1]", app},
+		{"config.settings.usage.dropOnFull", "maybe", app},
+		{"config.settings.tokenCounting.enabled", "1", app},
+		{"config.settings.mcp.allowPrivateUrls", "ture", app},
+		{"config.settings.mcp.codeMode.enabled", "[true]", app},
+		{"config.settings.healthCheck.health.enabled", "enabled", app},
+		{"config.settings.healthCheck.functional.enabled", "2", app},
+		{"pii.ner.mode", "managed", tmpl},
+	}
+	bare := chartWithoutSchema(t)
+	t.Setenv("VOIDLLM_ADMIN_KEY", nerToken)
+	t.Setenv("VOIDLLM_ENCRYPTION_KEY", nerToken)
+	const secrets = "secrets: {adminKey: " + nerToken + ", encryptionKey: b}\n"
+	for _, c := range cases {
+		t.Run(c.path, func(t *testing.T) {
+			t.Parallel()
+			values := secrets + strings.TrimSuffix(strings.TrimPrefix(set(c.path, c.value), "{"), "}")
+			_, stderr, err := render(t, "voidllm", values)
+			name := c.path[strings.LastIndex(c.path, ".")+1:]
+			if err == nil || !strings.Contains(stderr, "schema") || !strings.Contains(stderr, name) {
+				t.Errorf("want a schema error about %s: %v\n%s", name, err, stderr)
+			}
+			manifests, stderr, err := render(t, bare, values)
+			switch c.by {
+			case tmpl:
+				if err == nil {
+					t.Error("the templates accept it")
+				}
+			case app:
+				if err != nil {
+					return
+				}
+				path := filepath.Join(t.TempDir(), "voidllm.yaml")
+				if err := os.WriteFile(path, []byte(configOf(t, manifests)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := config.Load(path); err == nil {
+					t.Error("VoidLLM accepts it")
+				}
+			case kube:
+				if err != nil {
+					t.Errorf("helm template without the schema: %v\n%s", err, stderr)
 				}
 			}
 		})
 	}
 }
 
-// A refused value must not show up in the output where it is a credential.
-func TestSchemaMessagesHoldNoSecrets(t *testing.T) {
-	const secret = "hunter2hunter2"
-	for name, values := range map[string]string{
-		"short token":     "pii: {ner: {mode: sidecar}}\nsecrets: {nerToken: " + secret + "}",
-		"token as a list": "secrets: {nerToken: [" + secret + "]}",
-		"key as a list":   "secrets: {adminKey: [" + secret + "]}",
-		"env as a map":    "secrets: {extraEnv: {A: {b: " + secret + "}}}",
-		"other error":     "replicaCount: x\nsecrets: {adminKey: " + secret + "}\nconfig: {redis: {url: \"redis://:" + secret + "@r\"}}",
+// The blocks of the new features refuse unknown keys.
+func TestSchemaRefusesUnknownKeys(t *testing.T) {
+	for _, path := range []string{
+		"pii", "pii.ner", "pii.ner.sidecar", "pii.ner.sidecar.image", "pii.ner.sidecar.persistence",
+		"pii.ner.remote", "pii.ner.remote.ca", "networkPolicy.egress.ner",
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			_, stderr, err := render(t, "voidllm", strings.TrimSuffix(strings.TrimPrefix(set(path+".typo", "1"), "{"), "}"))
+			if err == nil || !strings.Contains(stderr, "schema") || !strings.Contains(stderr, "typo") {
+				t.Errorf("want a schema error about typo: %v\n%s", err, stderr)
+			}
+		})
+	}
+}
+
+// --set-string passes numbers as strings, which must not change the verdict.
+func TestSchemaStringsLikeNumbers(t *testing.T) {
+	ner := []string{"pii.ner.mode=sidecar", nerSet}
+	for name, c := range map[string]struct {
+		path, value string
+		refused     bool
+	}{
+		"timeout without a unit": {"pii.ner.timeout", "5", true},
+		"timeout zero":           {"pii.ner.timeout", "0", false},
+		"port over the range":    {"networkPolicy.egress.ner.port", "70000", false},
+		"negative port":          {"networkPolicy.egress.ner.port", "-1", true},
+		"port":                   {"networkPolicy.egress.ner.port", "9443", false},
+		"replicas":               {"replicaCount", "1", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			out, err := valuesFile(t, values)
-			if err == nil {
-				t.Fatal("render succeeded")
+			for _, flag := range []string{"--set", "--set-string"} {
+				helm, err := exec.LookPath("helm")
+				if err != nil {
+					t.Skip("helm not installed")
+				}
+				args := []string{"template", "rel", "voidllm", "--set", ner[0], "--set", ner[1], flag, c.path + "=" + c.value}
+				out, err := exec.Command(helm, args...).CombinedOutput()
+				if (err != nil) != c.refused {
+					t.Errorf("%s: refused %v, want %v\n%s", flag, err != nil, c.refused, out)
+				}
 			}
-			if strings.Contains(out, secret) {
-				t.Errorf("the message holds the secret:\n%s", out)
+		})
+	}
+	// The app refuses more than a minute; the schema leaves the range to it.
+	t.Run("timeout over the limit", func(t *testing.T) {
+		if out, err := helmTemplate(t, sidecar, nerSet, "pii.ner.timeout=2m"); err != nil {
+			t.Errorf("%v\n%s", err, out)
+		}
+	})
+}
+
+// A refused value must not show up in the output where it is a credential.
+func TestSchemaMessagesHoldNoSecrets(t *testing.T) {
+	const secret = "hunter2hunter2"
+	for name, c := range map[string]struct {
+		values string
+		// about names the value the schema has to complain about.
+		about string
+	}{
+		"short token": {"pii: {ner: {mode: sidecar}}\nsecrets: {nerToken: " + secret + "}", "nerToken"},
+		"beside another mistake": {"replicaCount: two\nsecrets: {adminKey: " + secret + ", encryptionKey: " + secret +
+			"}\nconfig: {database: {dsn: \"postgres://u:" + secret + "@db/v\"}, redis: {url: \"redis://:" + secret + "@r\"}}", "replicaCount"},
+		"typo beside a helper URL": {"pii: {ner: {typo: 1, remote: {url: \"https://u:" + secret + "@ner\"}}}", "typo"},
+		"token in an unknown key":  {"pii: {ner: {token: " + secret + "}}", "token"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, stderr, err := render(t, "voidllm", c.values)
+			if err == nil || !strings.Contains(stderr, "schema") || !strings.Contains(stderr, c.about) {
+				t.Fatalf("want a schema error about %s: %v\n%s", c.about, err, stderr)
+			}
+			if strings.Contains(stderr, secret) {
+				t.Errorf("the message holds the secret:\n%s", stderr)
 			}
 		})
 	}
@@ -364,8 +506,8 @@ func TestSchemaDocumentedValues(t *testing.T) {
 			t.Run(filepath.Base(path), func(t *testing.T) {
 				t.Parallel()
 				values := blockPlaceholders.Replace(block[1])
-				if out, err := valuesFile(t, values); err != nil {
-					t.Errorf("%v\n%s\n%s", err, values, out)
+				if _, stderr, err := render(t, "voidllm", values); err != nil {
+					t.Errorf("%v\n%s\n%s", err, values, stderr)
 				}
 			})
 		}
@@ -412,58 +554,56 @@ func TestSchemaDocumentedCommands(t *testing.T) {
 	}
 }
 
-// TestSchemaUpgradeFrom0039 validates the values of an installation of the
-// published chart 0.0.39, whose values.yaml is in testdata, with the settings
-// users typically changed.
-func TestSchemaUpgradeFrom0039(t *testing.T) {
-	for name, sets := range map[string][]string{
-		"as published": nil,
-		"ingress": {"ingress.enabled=true", "ingress.className=nginx", "ingress.hosts[0].host=llm.example.com",
-			"ingress.hosts[0].paths[0].path=/", "ingress.hosts[0].paths[0].pathType=Prefix"},
-		"postgresql and redis": {"postgresql.enabled=true", "postgresql.auth.password=x", "redis.enabled=true",
-			"replicaCount=3", "secrets.license=lic", "migrations.hook.enabled=true"},
-		"external": {"config.database.driver=postgres", "config.database.dsn=postgres://u:p@db:5432/v",
-			"secrets.existingSecret=mine", "config.redis.urlFromSecret=true"},
-		"models": {"config.models[0].name=m", "config.models[0].provider=ollama", "config.models[0].base_url=http://o:11434/v1",
-			"secrets.extraEnv.OPENAI_KEY=sk", "image.tag=0.0.39", "networkPolicy.enabled=true", "istio.enabled=true"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			helm, err := exec.LookPath("helm")
-			if err != nil {
-				t.Skip("helm not installed")
-			}
-			args := []string{"template", "rel", "voidllm", "-f", "testdata/values-0.0.39.yaml"}
-			for _, s := range sets {
-				args = append(args, "--set", s)
-			}
-			if raw, err := exec.Command(helm, args...).CombinedOutput(); err != nil {
-				t.Errorf("helm template: %v\n%s", err, raw)
-			}
-		})
-	}
+// userValues are settings users typically changed with the chart 0.0.39.
+var userValues = map[string]string{
+	"none": "",
+	"ingress": `
+ingress:
+  enabled: true
+  className: nginx
+  hosts: [{host: llm.example.com, paths: [{path: /, pathType: Prefix}]}]`,
+	"postgresql and redis": `
+postgresql: {enabled: true, auth: {password: x}}
+redis: {enabled: true}
+replicaCount: 3
+secrets: {license: lic}
+migrations: {hook: {enabled: true}}`,
+	"external": `
+config: {database: {driver: postgres, dsn: "postgres://u:p@db:5432/v"}, redis: {urlFromSecret: true}}
+secrets: {existingSecret: mine}`,
+	"models": `
+config: {models: [{name: m, provider: ollama, base_url: "http://o:11434/v1"}]}
+secrets: {extraEnv: {OPENAI_KEY: sk}}
+image: {tag: 0.0.39}
+networkPolicy: {enabled: true}
+istio: {enabled: true}`,
 }
 
-// helm upgrade --reuse-values leaves out the defaults of values the installed
-// chart did not have, so the schema must not require any.
-func TestSchemaReuseValues(t *testing.T) {
-	helm, err := exec.LookPath("helm")
-	if err != nil {
-		t.Skip("helm not installed")
-	}
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("voidllm")); err != nil {
-		t.Fatal(err)
-	}
+// An upgrade from the published chart 0.0.39, whose values.yaml is in
+// testdata. --reset-then-reuse-values puts the stored user values over the new
+// defaults. --reuse-values puts them over the old ones, which lack every value
+// the chart gained, so the schema must not require any.
+func TestSchemaUpgradeFrom0039(t *testing.T) {
 	old, err := os.ReadFile("testdata/values-0.0.39.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "values.yaml"), old, 0o600); err != nil {
+	reuse := t.TempDir()
+	if err := os.CopyFS(reuse, os.DirFS("voidllm")); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(helm, "template", "rel", dir).CombinedOutput(); err != nil {
-		t.Errorf("helm template: %v\n%s", err, out)
+	if err := os.WriteFile(filepath.Join(reuse, "values.yaml"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for mode, chart := range map[string]string{"reset then reuse": "voidllm", "reuse": reuse} {
+		for name, values := range userValues {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				if _, stderr, err := render(t, chart, values); err != nil {
+					t.Errorf("helm template: %v\n%s", err, stderr)
+				}
+			})
+		}
 	}
 }
 

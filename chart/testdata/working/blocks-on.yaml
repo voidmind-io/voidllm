@@ -1,0 +1,64 @@
+# Every block switched on, in forms the templates convert or range over.
+replicaCount: two # not rendered with autoscaling
+allowPerInstanceLimits: 1
+autoscaling: {enabled: "yes", minReplicas: "1", maxReplicas: "3", targetCPUUtilizationPercentage: "70"}
+podDisruptionBudget: {enabled: "on", minAvailable: 50%, maxUnavailable: ""}
+startupProbe: {enabled: 1, periodSeconds: "4", failureThreshold: "20"}
+image: {repository: registry.example.com/voidllm, tag: 1.5, digest: "", pullPolicy: null}
+imagePullSecrets: {a: {name: regcred}}
+nameOverride: ""
+fullnameOverride: llm
+serviceAccount: {create: "yes", annotations: {a: b}, name: sa}
+config:
+  server:
+    trusted_proxies: {a: private}
+    proxy_header: ""
+    proxy: {port: 9090, readTimeout: 1m, writeTimeout: 2m, idleTimeout: 1m, maxRequestBody: "1048576", maxResponseBody: -1, maxStreamDuration: 10m}
+    admin: {port: "8443", tls: {enabled: "", cert: 5, key: 5}}
+  database: {driver: sqlite, dsn: /data/voidllm.db}
+  redis: {url: "redis://r:6379", keyPrefix: ""}
+  logging: {level: "${LOG_LEVEL:-info}", format: text}
+  settings:
+    bootstrap: {orgName: true, orgSlug: 7, adminEmail: a@example.com}
+    usage: {bufferSize: 1048576.0, dropOnFull: null}
+    softLimitThreshold: "0.8"
+    currency: EUR
+    retention: {usageEvents: 720h, interval: 24h}
+    audit: {enabled: "yes", bufferSize: "10", flushInterval: 5s}
+    circuitBreaker: {enabled: 1, threshold: "3", timeout: 30s, halfOpenMax: "1"}
+    otel: {enabled: "on", endpoint: "localhost:4317", insecure: "yes", sampleRate: "0.5"}
+    sso: {enabled: "yes", issuer: "https://id.example.com", clientId: 5, redirectUrl: "https://llm.example.com/cb",
+          scopes: [openid], allowedDomains: [], defaultRole: team_admin, defaultOrg: "", autoProvision: "no", groupSync: "off", groupClaim: groups}
+    mcp: {codeMode: {enabled: "yes", memoryLimitMb: "16", timeout: 30s, poolSize: 8.0, maxToolCalls: "50"}}
+resources: {limits: {cpu: 1}}
+nodeSelector: {a: b}
+tolerations: [{operator: Exists}]
+affinity: {podAntiAffinity: {}}
+podAnnotations: {a: b}
+topologySpreadConstraints: []
+priorityClassName: 5
+podSecurityContext: {runAsUser: "1000"}
+securityContext: {readOnlyRootFilesystem: false}
+tmpSizeLimit: 1048576
+ingress:
+  enabled: 1
+  className: nginx
+  annotations: false
+  hosts: {main: {host: llm.example.com, paths: {root: {path: /, pathType: Prefix}}}}
+  tls: {main: {secretName: tls, hosts: {a: llm.example.com}}}
+service: {type: NodePort, port: 80, annotations: {}}
+persistence: {enabled: "yes", storageClass: "", accessModes: [ReadWriteOnce], size: 1073741824, annotations: ""}
+istio: {enabled: "yes", gateway: {name: "", namespace: "", servers: []}, virtualService: {hosts: {a: llm.example.com}}}
+migrations: {hook: {enabled: "yes"}}
+networkPolicy:
+  enabled: "yes"
+  ingress: {proxy: {from: []}, admin: {from: ""}, metrics: {from: {}}}
+  egress:
+    dns: {namespace: kube-system, podLabels: {k8s-app: kube-dns}, ports: {a: 53, b: dns}, extraTo: []}
+    postgresCIDRs: {a: 10.0.0.0/24}
+    postgresPort: "5432"
+    redisCIDRs: {a: 10.0.1.0/24}
+    redisPort: redis
+    https: {enabled: "yes", except: []}
+  extraEgress: ""
+secrets: {adminKey: 0123456789abcdef0123456789abcdef, encryptionKey: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}

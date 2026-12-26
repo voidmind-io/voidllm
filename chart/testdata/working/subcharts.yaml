@@ -1,0 +1,6 @@
+# The PostgreSQL and Redis of the cluster; the database settings are unused.
+replicaCount: "2"
+config: {database: {driver: mysql, dsn: 5, maxOpenConns: "20", maxIdleConns: -1, connMaxLifetime: 1h}}
+postgresql: {enabled: "yes", auth: {database: voidllm, username: voidllm, password: x}, sslmode: "", primary: {}}
+redis: {enabled: 1, auth: {enabled: "yes", password: 12345, existingSecret: "", existingSecretPasswordKey: ""}, architecture: replication}
+secrets: {adminKey: 0123456789abcdef0123456789abcdef, encryptionKey: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=, license: lic, ssoClientSecret: "", existingSecret: "", extraEnv: {}}
