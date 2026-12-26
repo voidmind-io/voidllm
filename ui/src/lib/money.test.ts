@@ -140,4 +140,8 @@ describe('formatCost', () => {
   ])('formats %s %s', (amount, currency, expected) => {
     expect(formatCost(amount, currency)).toBe(expected)
   })
+
+  it('writes a code Intl refuses after the bare number', () => {
+    expect(formatCost(0.000123, 'E1')).toBe('0.000123 E1')
+  })
 })

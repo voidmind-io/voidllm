@@ -15,19 +15,28 @@ export function formatTokens(n: number): string {
   return new Intl.NumberFormat().format(n)
 }
 
+/** Fraction digits of a cost: small amounts get more, LLM costs are often fractions of a cent. */
+function costDigits(n: number): Intl.NumberFormatOptions {
+  const decimals = Math.abs(n) < 0.01 ? 6 : Math.abs(n) < 1 ? 4 : 2
+  return { minimumFractionDigits: 2, maximumFractionDigits: decimals }
+}
+
+/** Format a cost as a bare number, for when the currency is not to be had. */
+export function formatCostAmount(n: number): string {
+  return new Intl.NumberFormat('en-US', costDigits(n)).format(n)
+}
+
 /**
  * Format a cost in the given ISO currency, normally settings.currency as /me
- * reports it. Components use useCostFormatter, which supplies it.
+ * reports it. Components use useCostFormatter, which supplies it. A code that
+ * Intl refuses is written after the bare number.
  */
 export function formatCost(n: number, currency: string): string {
-  // Show more decimals for small amounts (LLM costs are often fractions of a cent)
-  const decimals = Math.abs(n) < 0.01 ? 6 : Math.abs(n) < 1 ? 4 : 2
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: decimals,
-  }).format(n)
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency, ...costDigits(n) }).format(n)
+  } catch {
+    return `${formatCostAmount(n)} ${currency}`
+  }
 }
 
 /** Format an ISO UTC timestamp in the user's local timezone. */

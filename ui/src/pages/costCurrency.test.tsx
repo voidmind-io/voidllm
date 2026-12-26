@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -36,8 +36,16 @@ const usageRow = {
   avg_duration_ms: 100,
 }
 
-/** Serves the pages; `me` holds /me back until the test releases it. */
-function stubServer(role: string, currency: string, me: Promise<void> = Promise.resolve()) {
+/**
+ * Serves the pages. `me` holds /me back until the test releases it; while
+ * `meFails` says so, /me answers with a server error.
+ */
+function stubServer(
+  role: string,
+  currency: string,
+  me: Promise<void> = Promise.resolve(),
+  meFails: () => boolean = () => false,
+) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
@@ -45,6 +53,7 @@ function stubServer(role: string, currency: string, me: Promise<void> = Promise.
       let body: unknown = { data: [] }
       if (/\/api\/v1\/me$/.test(url)) {
         await me
+        if (meFails()) return { ok: false, status: 500, json: () => Promise.resolve({}) }
         body = { id: 'u1', email: 'a@b.c', display_name: 'A', role, org_id: 'org-1', is_system_admin: false, currency }
       } else if (url.includes('/license')) {
         body = { edition: 'enterprise', valid: true, features: ['cost_reports'] }
@@ -64,13 +73,33 @@ function stubServer(role: string, currency: string, me: Promise<void> = Promise.
 
 function renderPage(element: ReactElement) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <MemoryRouter>{element}</MemoryRouter>
       </ToastProvider>
     </QueryClientProvider>,
   )
+  return queryClient
+}
+
+/** The table rows naming the model, one per table. */
+async function findModelRows(tables: number): Promise<HTMLElement[]> {
+  let rows: HTMLElement[] = []
+  await waitFor(() => {
+    rows = screen.queryAllByRole('row').filter((tr) => within(tr).queryByText('gpt-4o') !== null)
+    expect(rows).toHaveLength(tables)
+  })
+  return rows
+}
+
+/** The texts of a row's cells under the given column headers. */
+function cells(row: HTMLElement, headers: string[]): (string | null)[] {
+  const table = row.closest('table')
+  if (!table) throw new Error('row outside a table')
+  const names = within(table).getAllByRole('columnheader').map((th) => th.textContent)
+  const all = within(row).getAllByRole('cell')
+  return headers.map((h) => all[names.indexOf(h)]?.textContent ?? null)
 }
 
 afterEach(() => {
@@ -111,11 +140,64 @@ describe.each(pages)('cost currency on $name', ({ element, card, role }) => {
   })
 })
 
+describe('cost amounts beside the main card', () => {
+  it('shows averages, cache savings and table amounts on Cost Reports', async () => {
+    stubServer('org_admin', 'EUR')
+    renderPage(<CostReportsPage />)
+    const [model, day] = await findModelRows(2)
+    await waitFor(() =>
+      expect(cells(model, ['Total Cost', 'Avg Cost / Request', 'Cache Savings'])).toEqual([
+        '\u20ac12.50',
+        '\u20ac2.50',
+        '\u20ac0.25',
+      ]),
+    )
+    expect(cells(day, ['Cost', 'Avg Cost / Request'])).toEqual(['\u20ac12.50', '\u20ac2.50'])
+    // 12.5 over the 30 days of the default range.
+    expect(screen.getByRole('group', { name: 'Avg Cost / Day' })).toHaveTextContent('\u20ac0.4167')
+    expect(screen.getByRole('group', { name: 'Est. Cache Savings' })).toHaveTextContent('\u20ac0.25')
+  })
+
+  it('shows the table amount on LLM Usage', async () => {
+    stubServer('member', 'EUR')
+    renderPage(<LLMUsagePage />)
+    const [row] = await findModelRows(1)
+    await waitFor(() => expect(cells(row, ['Cost'])).toEqual(['\u20ac12.50']))
+  })
+})
+
+describe.each(pages)('failed /me on $name', ({ name, element, card, role }) => {
+  // The usage pages ask for their figures only once /me has answered. Cost
+  // Reports asks for none either, and shows the sum over nothing.
+  const shown = { Dashboard: '12.50', 'Cost Reports': '0.00' }[name] ?? '...'
+
+  it('shows no currency, and the currency once a later read succeeds', async () => {
+    let failing = true
+    stubServer(role, 'EUR', Promise.resolve(), () => failing)
+    const queryClient = renderPage(element)
+    await waitFor(() => expect(queryClient.getQueryState(['me'])?.status).toBe('error'))
+    const value = () => screen.getByRole('group', { name: card })
+    await waitFor(() => expect(within(value()).getByText(shown)).toBeInTheDocument())
+    expect(document.body.textContent).not.toMatch(/[$\u20ac]/)
+
+    failing = false
+    await act(() => queryClient.refetchQueries({ queryKey: ['me'] }))
+    await waitFor(() => expect(value().textContent).toContain('\u20ac12.50'))
+  })
+})
+
+type ExportRow = Record<string, unknown>
+
 describe.each([
-  ['Cost Reports', <CostReportsPage />, 'org_admin'],
-  ['LLM Usage', <LLMUsagePage />, 'member'],
-])('cost exports on %s', (_name, element, role) => {
-  it.each(['CSV', 'JSON'])('writes plain numbers without a currency sign to %s', async (format) => {
+  {
+    name: 'Cost Reports',
+    element: <CostReportsPage />,
+    role: 'org_admin',
+    amounts: { cost_estimate: 12.5, avg_cost_per_request: 2.5, cache_savings: 0.25 },
+  },
+  { name: 'LLM Usage', element: <LLMUsagePage />, role: 'member', amounts: { cost_estimate: 12.5 } },
+])('cost exports on $name', ({ element, role, amounts }) => {
+  async function download(format: 'CSV' | 'JSON'): Promise<string> {
     const blobs: Blob[] = []
     vi.stubGlobal(
       'URL',
@@ -136,7 +218,18 @@ describe.each([
     await userEvent.click(button)
 
     const text = await blobs[0].text()
-    expect(text).toContain('12.5')
-    expect(text).not.toMatch(/[$\u20ac]|USD/)
+    expect(text).not.toMatch(/[$\u20ac]|USD|EUR/)
+    return text
+  }
+
+  it('writes amounts as numbers to JSON', async () => {
+    const rows = JSON.parse(await download('JSON')) as ExportRow[]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject(amounts)
+  })
+
+  it('writes bare amounts to CSV', async () => {
+    const cellsOfRow = (await download('CSV')).split('\n')[1].split(',')
+    expect(cellsOfRow).toEqual(expect.arrayContaining(Object.values(amounts).map(String)))
   })
 })
