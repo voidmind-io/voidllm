@@ -10,9 +10,9 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/voidmind-io/voidllm)](go.mod)
 [![License: Apache 2.0 + Enterprise](https://img.shields.io/badge/License-Apache_2.0_%2B_Enterprise-blue.svg)](#license)
 
-**A privacy-first LLM proxy and AI gateway for teams that take control seriously.**
+**Give your teams access to LLMs without handing out provider keys and without storing a single prompt.**
 
-VoidLLM is a self-hosted LLM proxy that sits between your applications and LLM providers - OpenAI, Anthropic, Azure, Google Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM, or any custom endpoint. It gives you organization-wide access control, API key management, usage tracking, rate limiting, and multi-deployment load balancing. One Go binary, sub-2ms proxy overhead, zero knowledge of your prompts.
+VoidLLM is a self-hosted LLM proxy and AI gateway between your applications and your providers: OpenAI, Anthropic, Azure, Google Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM or any custom endpoint. Keys, access rights, budgets and usage follow your organizations, teams and users. It is one Go binary, with under 2 ms proxy overhead without the PII filter.
 
 ![VoidLLM Dashboard](docs/screenshots/VoidLLM-Dashboard.jpg)
 
@@ -38,7 +38,8 @@ VoidLLM is a self-hosted LLM proxy that sits between your applications and LLM p
 | One runaway script burns the monthly budget | Rate limits + token and cost budgets enforced by the proxy at every level |
 | Switching providers means changing every app | Model aliases - clients call `default`, the proxy routes it anywhere |
 | Provider goes down, everything breaks | Multi-deployment load balancing with automatic failover |
-| Existing proxies log your prompts | Zero-knowledge proxy architecture - content never touches disk |
+| Logged prompts become a liability | Zero-knowledge proxy architecture - content never touches disk |
+| Names and account numbers go to the provider | [PII filter](#pii-filter-beta) replaces them with pseudonyms (beta) |
 
 ## How it works
 
@@ -53,17 +54,7 @@ flowchart LR
 
 Your apps speak the OpenAI API to VoidLLM. It authenticates the key, applies RBAC, rate limits and budgets, resolves the model alias, and routes to the right provider. Only **metadata** - who called, which model, token counts, latency - is written to the database. Prompt and response content passes through memory and is never persisted.
 
-## Who it's for
-
-**A good fit if you:**
-- Self-host LLM infrastructure (vLLM, Ollama) or use managed providers and need one control plane
-- Cannot log prompts or responses for privacy or compliance reasons
-- Need org/team/user/key RBAC, budgets, and model routing
-- Run multiple providers and want aliases, load balancing, and failover
-
-**Not the right fit if you:**
-- Want a hosted SaaS gateway - VoidLLM is self-hosted by design
-- Need full prompt/response logging or content-level observability - it's zero-knowledge by architecture
+**Not the right fit** if you want a hosted SaaS gateway (VoidLLM is self-hosted by design) or need prompt and response logging (there is none, by architecture).
 
 ## Quick Start
 
@@ -79,11 +70,11 @@ docker run -p 8080:8080 \
   ghcr.io/voidmind-io/voidllm:latest
 ```
 
-On first start VoidLLM prints bootstrap credentials to stderr (shown below) - no config file is required. Add models in the UI, or mount a `voidllm.yaml` to declare them (see [Configuration](#configuration)).
+No config file is required. On first start VoidLLM prints bootstrap credentials to stderr (shown below). Add models in the UI, or mount a `voidllm.yaml` to declare them (see [Configuration](#configuration)).
 
 ### Binary (no Docker needed)
 
-Download the latest binary for your platform from the [releases page](https://github.com/voidmind-io/voidllm/releases/latest):
+Download the archive for your platform from the [releases page](https://github.com/voidmind-io/voidllm/releases/latest), then:
 
 ```bash
 # Linux
@@ -125,57 +116,49 @@ curl http://localhost:8080/v1/chat/completions \
 
 Any OpenAI-compatible SDK works out of the box - just change the base URL to your VoidLLM proxy.
 
-## Features
+## Features and Plans
 
-| Feature | Details |
+| Community (free, also in production) | |
 |---|---|
-| OpenAI-compatible proxy | `/v1/chat/completions`, embeddings, rerank, score, images, audio, streaming |
-| Native APIs for coding agents | `/v1/messages` (Anthropic, for Claude Code) and `/v1/responses` (OpenAI-compatible, for Codex CLI), forwarded without translation |
-| Multi-provider routing | OpenAI, Anthropic, Azure, Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM, any custom endpoint |
-| Load balancing | Round-robin, least-latency, weighted, priority across deployments |
-| Automatic failover | Retry on 5xx/timeout, circuit breakers, health-aware routing |
-| Web UI | Dashboard, playground, API keys, teams, models, usage, settings |
-| RBAC | Org > Team > User > Key hierarchy, 4 roles |
-| Rate limits | Requests per minute/day, most-restrictive-wins across levels |
-| Token budgets | Daily/monthly limits, real-time enforcement |
-| Usage tracking | Tokens, cost, duration, TTFT per request |
-| Usage export | CSV / JSON download |
-| Model aliases | Clients call `default`, you control where it routes |
-| MCP gateway | Proxy external MCP servers with access control and session management |
-| Code Mode | WASM-sandboxed JS for multi-tool orchestration |
-| Prometheus metrics | Latency, tokens, active streams, routing, health |
-| Database | SQLite (default) or PostgreSQL |
-| Deployment | Docker, Helm chart, graceful shutdown |
-| | |
-| **Pro (€99/mo · €990/yr)** | **Everything above, plus:** |
-| Unlimited orgs + teams | No limit on organizations or teams |
-| Cost reports | Model breakdown, daily trends |
-| Budget alerts | [Alerts](docs/guides/budget-alerts.md) to Slack, Teams or webhooks |
-| Cost budgets | Daily/monthly spend limits per org, team, user and key |
-| Usage across all organizations | Usage and cost of every organization in one view |
-| PII rules | [Per organization and team](docs/security/pii.md#per-organization-and-per-team-policies-pro) |
+| OpenAI-compatible proxy | Chat, completions, embeddings, rerank, score, images, audio, streaming |
+| Native APIs for coding agents | `/v1/messages` (Anthropic, for Claude Code) and `/v1/responses` (OpenAI, for Codex CLI), forwarded without translation |
+| Routing | Model aliases, load balancing (4 strategies), failover, circuit breakers |
+| Access control | Org > Team > User > Key hierarchy, 4 roles, 1 organization and 3 teams |
+| Limits | Requests per minute and day, tokens per minute, daily and monthly token budgets |
+| Usage | Tokens, cost, duration and TTFT per request, CSV / JSON export |
+| PII filter (beta) | [Rules for the whole instance, and name detection](docs/security/pii.md) |
+| MCP gateway and Code Mode | External and personal MCP servers with access control |
+| Operations | Web UI with playground, Prometheus metrics, SQLite or PostgreSQL, Docker, Helm |
+
+| Pro (€99/mo or €990/yr) | Everything in Community, plus |
+|---|---|
+| Organizations and teams | No limit |
+| Cost control | Cost budgets, cost reports, usage across all organizations, [budget alerts](docs/guides/budget-alerts.md) |
+| PII (beta) | Rules per organization and team, statistics, data protection report |
 | MCP sign-in | Per-user OAuth sign-in on shared MCP servers (personal servers need no license) |
 | Support | Priority email (48h) |
-| | |
-| **Enterprise (€399/mo · €3,990/yr)** | **Everything in Pro, plus:** |
-| SSO / OIDC | Google, Azure AD, Okta, Keycloak, any provider |
-| Per-org SSO | Each organization gets its own Identity Provider |
-| Auto-provisioning | Users created from allowed email domains |
-| Group sync | OIDC groups mapped to VoidLLM teams |
-| Fallback chains | [Cross-model fallback](docs/models/load-balancing.md) when a model is unavailable |
-| Audit logs | Admin actions, filterable API + UI |
-| OpenTelemetry | OTLP/gRPC export, request ID correlation |
-| Multi-instance | Redis-backed rate limits, token and cost budgets across replicas |
-| PII detection service | [Name detection as its own service](docs/pii-ner.md#as-a-service-of-its-own), as a sidecar or on another host (beta) |
+
+| Enterprise (€399/mo or €3,990/yr) | Everything in Pro, plus |
+|---|---|
+| Single sign-on | OIDC with any provider, per organization, auto-provisioning, group sync |
+| Availability | [Cross-model fallback chains](docs/models/load-balancing.md), shared limits across replicas with Redis |
+| Audit and tracing | Audit logs, OpenTelemetry (OTLP/gRPC) |
+| Name detection service (beta) | [As a service of its own](docs/pii-ner.md#as-a-service-of-its-own), as a sidecar or on another host |
 | Support | Dedicated Slack (24h) |
 
-**Enterprise Plus** (from about €1,000/mo, billed annually) adds custom terms for larger deployments - [contact us](mailto:hello@voidmind.io?subject=VoidLLM%20Enterprise%20Plus).
+**Enterprise Plus** (from about €1,000/mo, billed annually) adds custom terms for larger deployments - [contact us](mailto:hello@voidmind.io?subject=VoidLLM%20Enterprise%20Plus). Pricing is flat: no per-user fees, no per-request charges.
 
-**30-day trial:** try the paid features free for 30 days, no payment data needed. Request it in the UI (System -> License) or at [voidllm.ai/trial](https://voidllm.ai/trial).
+**30-day trial:** try the paid features free, no payment data needed. Request it in the UI (System -> License) or at [voidllm.ai/trial](https://voidllm.ai/trial). Founding Member licenses are no longer offered; existing ones keep working.
 
-Founding Member licenses are no longer offered; existing licenses keep working.
+## PII Filter (beta)
 
-Flat pricing - no per-user fees, no per-request charges. Self-hosted on your infrastructure.
+Off by default. When you turn it on, VoidLLM replaces personal identifiers with pseudonyms before a request leaves and puts the original values back into the response.
+
+- **Rules** for email addresses, phone numbers, IBANs, payment cards, German, Swiss and Austrian identifiers and person names
+- **Name detection** with a model that runs on your own hardware, CPU or NVIDIA GPU, for names, organizations and places. Use the `-ner` image, for example `ghcr.io/voidmind-io/voidllm:ner`
+- **Fail closed:** what cannot be checked safely is not sent to a filtered destination
+
+Detection is not complete: a value that neither the rules nor the model find is sent as it is. Read [what it does not protect](docs/security/pii.md#what-it-does-not-protect) before you rely on it.
 
 ---
 
@@ -183,16 +166,7 @@ Flat pricing - no per-user fees, no per-request charges. Self-hosted on your inf
 
 VoidLLM is an [MCP](https://modelcontextprotocol.io) gateway - it exposes built-in management tools and proxies requests to external MCP servers with access control, usage tracking, and automatic session management.
 
-### Built-in Tools
-
-| Tool | Description |
-|---|---|
-| `list_models` | List models with health status (RBAC-scoped) |
-| `get_model_health` | Health status for a specific model or deployment |
-| `get_usage` | Usage stats for your key/team/org |
-| `list_keys` | API keys visible to you |
-| `create_key` | Create a temporary API key |
-| `list_deployments` | Deployment details (system_admin only) |
+Built-in tools on `/api/v1/mcp/voidllm` list models and their health, show usage and keys, and create temporary keys ([overview](docs/mcp/overview.md)).
 
 ### External MCP Servers
 
@@ -200,7 +174,7 @@ Register external MCP servers via the Admin UI or API. VoidLLM proxies tool call
 
 ### Code Mode
 
-Code Mode lets LLMs write JavaScript that orchestrates multiple MCP tool calls in a single execution - instead of one tool call per LLM turn. The JS runs in a WASM-sandboxed QuickJS runtime with no filesystem, no network, and no host access. Reduces token usage by 30-80%.
+Code Mode lets LLMs write JavaScript that orchestrates multiple MCP tool calls in a single execution - instead of one tool call per LLM turn. The JS runs in a WASM-sandboxed QuickJS runtime without network or host access and with a time limit; see [what the sandbox does and does not guarantee](docs/mcp/code-mode.md#sandbox-restrictions).
 
 ```yaml
 mcp:
@@ -264,6 +238,7 @@ This is the Claude Code format (it needs `"type": "http"`). Cursor uses the same
 | Load Balancing | [Strategies, failover, circuit breakers](docs/models/load-balancing.md) |
 | MCP Gateway | [Overview](docs/mcp/overview.md) - [Servers](docs/mcp/servers.md) - [Code Mode](docs/mcp/code-mode.md) - [IDE Setup](docs/mcp/ide-integration.md) |
 | RBAC | [Roles and permissions](docs/security/rbac.md) |
+| PII filter | [Pseudonymization](docs/security/pii.md) - [Name detection](docs/pii-ner.md) |
 | Privacy | [Zero-knowledge architecture](docs/security/privacy.md) |
 | Supply chain | [Image signatures, SBOM, provenance](docs/security/supply-chain.md) |
 | API Reference | [Endpoints and error codes](docs/api/overview.md) |
@@ -337,15 +312,14 @@ docker-compose up
 ### Kubernetes (Helm)
 
 ```bash
-helm install voidllm chart/voidllm/ \
+helm repo add voidllm https://voidmind-io.github.io/voidllm
+helm repo update
+helm install voidllm voidllm/voidllm \
   --set secrets.adminKey=$(openssl rand -base64 32) \
-  --set secrets.encryptionKey=$(openssl rand -base64 32) \
-  --set config.models[0].name=my-model \
-  --set config.models[0].provider=ollama \
-  --set config.models[0].base_url=http://ollama:11434/v1
+  --set secrets.encryptionKey=$(openssl rand -base64 32)
 ```
 
-For production deployments, connect the chart to a PostgreSQL and a Redis that you run yourself; it installs neither.
+For production deployments, connect the chart to a PostgreSQL and a Redis that you run yourself; it installs neither, see [Kubernetes](docs/deployment/kubernetes.md).
 
 ### From Source
 
@@ -369,19 +343,9 @@ go run ./cmd/voidllm --config voidllm.yaml
 
 See the [Security Hardening guide](docs/security/hardening.md) for the full list.
 
-## Privacy
-
-This is not a feature toggle. It's an architectural decision that makes VoidLLM a privacy-first LLM proxy.
-
-- **No request body** in logs, DB, or any persistent storage
-- **No response body** in logs, DB, or any persistent storage
-- **No prompt caching** - content passes through memory only
-- **Usage events** contain only: who (key/org/team), what (model), how much (tokens/cost)
-- There is no `enable_content_logging` option. It doesn't exist.
-- Designed to support GDPR compliance - no personal data in prompts is stored or processed
-
 ## Security & Trust
 
+- Privacy: no request or response body in logs, database or any persistent storage, and no switch to turn that on. Designed to support GDPR compliance
 - [Security Policy](SECURITY.md) - private reporting (email or GitHub), response times, supported versions, support and exit statement
 - [Network Egress](docs/security/network-egress.md) - every outbound connection, what is sent, and how to turn it off
 - [Threat Model](docs/security/threat-model.md) - assets, trust boundaries, threats, and known limits
