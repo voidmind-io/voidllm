@@ -34,7 +34,7 @@ The chart does not install PostgreSQL. Run it yourself, then either set `config.
 ```bash
 helm install voidllm voidllm/voidllm \
   --set postgresql.enabled=true \
-  --set postgresql.auth.password="$POSTGRES_PASSWORD" \
+  --set-string postgresql.auth.password="$POSTGRES_PASSWORD" \
   --set secrets.adminKey=$(openssl rand -base64 32) \
   --set secrets.encryptionKey=$(openssl rand -base64 32)
 ```
@@ -58,7 +58,7 @@ If Redis is configured but the license does not include multi-instance support, 
 ```bash
 helm install voidllm voidllm/voidllm \
   --set postgresql.enabled=true \
-  --set postgresql.auth.password="$POSTGRES_PASSWORD" \
+  --set-string postgresql.auth.password="$POSTGRES_PASSWORD" \
   --set redis.enabled=true \
   --set replicaCount=3 \
   --set secrets.license="eyJ..." \
