@@ -151,6 +151,8 @@ Set exactly this value as `secrets.encryptionKey`, or put it into your own Secre
 
 **If you give switches as the string `"false"`** (with `--set-string`, or in quotes in the values file), fix them first. For `persistence.enabled` and `postgresql.enabled` the chart stops: set a real `false`, or `true` to keep the data. Other switches, such as `networkPolicy.enabled`, `config.server.admin.tls.enabled`, `serviceAccount.create`, `redis.enabled` and `config.settings.audit.enabled`, are now off, so set `true` where you want them on.
 
+**If you set `config.settings.sso.defaultOrg`:** check that it is the slug of an existing organization. The value was ignored before and new users joined the first organization. It takes effect now, and with a wrong slug the first sign-in of new users fails.
+
 ```bash
 helm repo update
 helm template voidllm voidllm/voidllm -f my-values.yaml > /dev/null
