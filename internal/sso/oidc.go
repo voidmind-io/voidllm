@@ -107,10 +107,11 @@ func (p *Provider) AuthURL(state, nonce string) string {
 // upstream HTTP call.
 //
 // The email_verified check applies to tokens that carry an email address; a
-// token without one is not covered by it. Such a token is accepted if the claim
-// is the boolean true. If the claim is absent, it is accepted if
-// AllowMissingEmailVerified is set and refused with ErrEmailVerifiedMissing
-// otherwise. Any other value of the claim is always refused.
+// token without an email address is not covered by it. A token that carries an
+// email address is accepted if its email_verified claim is the boolean true. If
+// the claim is absent, the token is accepted only with
+// AllowMissingEmailVerified and refused with ErrEmailVerifiedMissing otherwise.
+// Any other value of the claim is refused.
 func (p *Provider) Exchange(ctx context.Context, code, expectedNonce string) (*UserClaims, error) {
 	token, err := p.oauth2Config.Exchange(ctx, code)
 	if err != nil {

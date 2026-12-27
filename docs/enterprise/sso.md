@@ -122,7 +122,7 @@ Replace `{tenant-id}` with your Azure AD tenant ID.
 
 The Microsoft claims reference does not list an `email_verified` claim, hence `allow_missing_email_verified`. With it you trust your own provider to report correct email addresses, so use a single-tenant issuer as above, not `common`.
 
-Without `allowed_domains` everybody in the tenant can sign in, guests with outside addresses included.
+Without `allowed_domains`, accounts of any email domain are accepted, including guests of the tenant with outside addresses.
 
 ## Troubleshooting
 

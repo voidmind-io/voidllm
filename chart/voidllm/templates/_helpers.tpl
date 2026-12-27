@@ -51,7 +51,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{/*
 True (non-empty) when a boolean value is on. A boolean given as a string
 (--set-string, or quotes in a values file) counts by its word: "false" is off.
-Every template tests booleans with this.
+Every template tests booleans with this, except
+config.settings.sso.allowMissingEmailVerified, which has
+voidllm.ssoAllowMissingEmailVerified.
 */}}
 {{- define "voidllm.on" -}}
 {{- if and . (ne (lower (toString .)) "false") -}}true{{- end -}}

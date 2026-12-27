@@ -194,6 +194,8 @@ secrets: {license: lic}
 func TestEmbeddedConfigHasOnlyKnownKeys(t *testing.T) {
 	values := workingValues(t)
 	values["all blocks"] = allBlocks
+	// The files that set defaultOrg with SSO on, and the slug they set.
+	orgSlugs := map[string]string{"all blocks": "a", "blocks-on.yaml": "sso-org"}
 	for name, v := range values {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -204,8 +206,12 @@ func TestEmbeddedConfigHasOnlyKnownKeys(t *testing.T) {
 			raw := configOf(t, manifests)
 			dec := yaml.NewDecoder(strings.NewReader(raw))
 			dec.KnownFields(true)
-			if err := dec.Decode(&config.Config{}); err != nil {
+			var cfg config.Config
+			if err := dec.Decode(&cfg); err != nil {
 				t.Errorf("%v\n%s", err, raw)
+			}
+			if got, want := cfg.Settings.SSO.DefaultOrgSlug, orgSlugs[name]; got != want {
+				t.Errorf("DefaultOrgSlug = %q, want %q", got, want)
 			}
 		})
 	}
