@@ -51,10 +51,33 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{/*
 True (non-empty) when a boolean value is on. A boolean given as a string
 (--set-string, or quotes in a values file) counts by its word: "false" is off.
-Every template tests booleans with this.
+Every template tests booleans with this, except
+config.settings.sso.allowMissingEmailVerified, which has
+voidllm.ssoAllowMissingEmailVerified.
 */}}
 {{- define "voidllm.on" -}}
 {{- if and . (ne (lower (toString .)) "false") -}}true{{- end -}}
+{{- end }}
+
+{{/*
+True (non-empty) when config.settings.sso.allowMissingEmailVerified is on. It
+relaxes a sign-in check, so unlike voidllm.on only true turns it on and anything
+that is neither true, false nor empty stops the render. The message must not
+hold the value.
+*/}}
+{{- define "voidllm.ssoAllowMissingEmailVerified" -}}
+{{- $value := .Values.config.settings.sso.allowMissingEmailVerified -}}
+{{- if not (kindIs "invalid" $value) -}}
+{{- $word := "other" -}}
+{{- if or (kindIs "bool" $value) (kindIs "string" $value) -}}
+{{- $word = lower (toString $value) -}}
+{{- end -}}
+{{- if eq $word "true" -}}
+true
+{{- else if not (has $word (list "false" "")) -}}
+{{- fail "config.settings.sso.allowMissingEmailVerified must be true or false" -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/voidmind-io/voidllm/internal/config"
 )
 
 // renderConfig renders the chart with the given --set arguments and returns
@@ -99,5 +101,118 @@ func TestEmptyValuesAreOmitted(t *testing.T) {
 	}
 	if got := server["write_timeout"]; got != "120s" {
 		t.Errorf("write_timeout = %v, want 120s", got)
+	}
+}
+
+func TestSSOAllowMissingEmailVerified(t *testing.T) {
+	const enabled = "config: {settings: {sso: {enabled: true"
+	for name, c := range map[string]struct {
+		// value is the YAML of the setting; empty leaves it out.
+		value string
+		want  any
+		fails bool
+	}{
+		"default":      {value: ""},
+		"true":         {value: "true", want: true},
+		"string true":  {value: `"true"`, want: true},
+		"string TRUE":  {value: `"TRUE"`, want: true},
+		"false":        {value: "false"},
+		"string false": {value: `"False"`},
+		// --reuse-values of an older release leaves the value out.
+		"null":        {value: "null"},
+		"empty":       {value: `""`},
+		"no":          {value: `"no"`, fails: true},
+		"off":         {value: `"off"`, fails: true},
+		"zero":        {value: "0", fails: true},
+		"string zero": {value: `"0"`, fails: true},
+		"other word":  {value: "hunter2", fails: true},
+		"list":        {value: "[hunter2]", fails: true},
+		"empty list":  {value: "[]", fails: true},
+		"map":         {value: "{a: hunter2}", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			values := enabled
+			if c.value != "" {
+				values += ", allowMissingEmailVerified: " + c.value
+			}
+			manifests, stderr, err := render(t, "voidllm", values+"}}}")
+			if c.fails {
+				const message = "config.settings.sso.allowMissingEmailVerified must be true or false"
+				if err == nil || !strings.Contains(stderr, message) {
+					t.Fatalf("want the render to fail with %q: %v\n%s", message, err, stderr)
+				}
+				if strings.Contains(stderr, "hunter2") {
+					t.Errorf("the message holds the value:\n%s", stderr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, stderr)
+			}
+			var cfg struct {
+				Settings struct {
+					SSO map[string]any `yaml:"sso"`
+				} `yaml:"settings"`
+			}
+			if err := yaml.Unmarshal([]byte(configOf(t, manifests)), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Settings.SSO == nil {
+				t.Fatal("no settings.sso")
+			}
+			if got := cfg.Settings.SSO["allow_missing_email_verified"]; got != c.want {
+				t.Errorf("allow_missing_email_verified = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// allBlocks switches on what the fixtures of testdata/working leave empty, so
+// that the template writes its conditional keys.
+const allBlocks = `
+config:
+  server:
+    trusted_proxies: [private]
+    admin: {port: 8443, tls: {enabled: true, cert: /c, key: /k}}
+  database: {driver: postgres, dsn: "postgres://u:p@db/v"}
+  redis: {url: "redis://r:6379"}
+  settings:
+    bootstrap: {orgSlug: a}
+    retention: {usageEvents: 1h, auditLogs: 1h, budgetAlertEvents: 1h, interval: 1h}
+    audit: {enabled: true}
+    circuitBreaker: {enabled: true}
+    otel: {enabled: true}
+    sso: {enabled: true, allowedDomains: [a.example], defaultOrg: a, allowMissingEmailVerified: true}
+  models: [{name: m, provider: ollama, base_url: "http://o:11434/v1"}]
+  mcpServers: [{name: s, alias: s, url: "https://mcp.example.com", auth_type: none}]
+secrets: {license: lic}
+`
+
+// The application ignores a key it does not know, so a misspelled key of the
+// chart silently does nothing. Decode the rendered file strictly.
+func TestEmbeddedConfigHasOnlyKnownKeys(t *testing.T) {
+	values := workingValues(t)
+	values["all blocks"] = allBlocks
+	// The files that set defaultOrg with SSO on, and the slug they set.
+	orgSlugs := map[string]string{"all blocks": "a", "blocks-on.yaml": "sso-org"}
+	for name, v := range values {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			manifests, stderr, err := render(t, "voidllm", v)
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, stderr)
+			}
+			raw := configOf(t, manifests)
+			dec := yaml.NewDecoder(strings.NewReader(raw))
+			dec.KnownFields(true)
+			var cfg config.Config
+			if err := dec.Decode(&cfg); err != nil {
+				t.Errorf("%v\n%s", err, raw)
+			}
+			if got, want := cfg.Settings.SSO.DefaultOrgSlug, orgSlugs[name]; got != want {
+				t.Errorf("DefaultOrgSlug = %q, want %q", got, want)
+			}
+		})
 	}
 }

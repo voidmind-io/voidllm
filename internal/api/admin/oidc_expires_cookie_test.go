@@ -28,8 +28,9 @@ import (
 )
 
 // newMockIdP starts an OIDC identity provider that issues one RS256 ID token
-// for the given nonce at its token endpoint.
-func newMockIdP(t *testing.T, nonce string) *httptest.Server {
+// for the given nonce at its token endpoint. Each edit changes the claims of
+// the token before it is signed.
+func newMockIdP(t *testing.T, nonce string, edits ...func(jwt.MapClaims)) *httptest.Server {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -54,11 +55,15 @@ func newMockIdP(t *testing.T, nonce string) *httptest.Server {
 		}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		claims := jwt.MapClaims{
 			"iss": srv.URL, "aud": "client-id", "sub": "idp-subject-1",
 			"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
 			"nonce": nonce, "email": "sso-user@example.com", "email_verified": true, "name": "SSO User",
-		})
+		}
+		for _, edit := range edits {
+			edit(claims)
+		}
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 		tok.Header["kid"] = "k1"
 		signed, signErr := tok.SignedString(key)
 		if signErr != nil {
@@ -79,11 +84,36 @@ func newMockIdP(t *testing.T, nonce string) *httptest.Server {
 // for the database named name, and a function that completes one sign-in.
 func newSSOApp(t *testing.T, name string) (*db.DB, *cache.Cache[string, auth.KeyInfo], func() *http.Response) {
 	t.Helper()
+	return newSSOAppWith(t, name, ssoSetup{})
+}
+
+// ssoSetup holds what a test changes about the app of newSSOApp. The zero value
+// changes nothing.
+type ssoSetup struct {
+	// claims edits the claims of the ID token.
+	claims func(jwt.MapClaims)
+	// allowMissingEmailVerified is the setting of the same name.
+	allowMissingEmailVerified bool
+	// log receives the log of the handler.
+	log io.Writer
+}
+
+// newSSOAppWith is newSSOApp with the changes of setup.
+func newSSOAppWith(t *testing.T, name string, setup ssoSetup) (*db.DB, *cache.Cache[string, auth.KeyInfo], func() *http.Response) {
+	t.Helper()
+	var edits []func(jwt.MapClaims)
+	if setup.claims != nil {
+		edits = append(edits, setup.claims)
+	}
+	logOutput := setup.log
+	if logOutput == nil {
+		logOutput = io.Discard
+	}
 	const (
 		state = "state-123"
 		nonce = "nonce-456"
 	)
-	idp := newMockIdP(t, nonce)
+	idp := newMockIdP(t, nonce, edits...)
 
 	ctx := context.Background()
 	database, err := db.Open(ctx, config.DatabaseConfig{
@@ -103,6 +133,7 @@ func newSSOApp(t *testing.T, name string) (*db.DB, *cache.Cache[string, auth.Key
 		Enabled: true, Issuer: idp.URL, ClientID: "client-id", ClientSecret: "secret",
 		RedirectURL:   "https://voidllm.example.com/api/v1/auth/oidc/callback",
 		AutoProvision: true, DefaultOrgSlug: "sso-org",
+		AllowMissingEmailVerified: setup.allowMissingEmailVerified,
 	}
 	provider, err := sso.NewProvider(ctx, ssoCfg)
 	if err != nil {
@@ -114,7 +145,7 @@ func newSSOApp(t *testing.T, name string) (*db.DB, *cache.Cache[string, auth.Key
 		Resolver: noLookupResolver{},
 		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache,
 		License:     license.NewHolder(license.Verify("", true)),
-		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log:         slog.New(slog.NewTextHandler(logOutput, nil)),
 		SSOProvider: provider, SSOConfig: ssoCfg,
 	}
 	app := fiber.New()

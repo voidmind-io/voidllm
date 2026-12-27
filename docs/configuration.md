@@ -1103,6 +1103,7 @@ settings:
     redirect_url: "https://voidllm.company.com/api/v1/auth/oidc/callback"
     scopes: ["openid", "email", "profile"]
     allowed_domains: ["company.com"]
+    allow_missing_email_verified: false   # see the SSO / OIDC guide
     default_role: "member"
     auto_provision: true
     group_sync: false

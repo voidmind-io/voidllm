@@ -28,7 +28,7 @@ config:
     circuitBreaker: {enabled: 1, threshold: "3", timeout: 30s, halfOpenMax: "1"}
     otel: {enabled: "on", endpoint: "localhost:4317", insecure: "yes", sampleRate: "0.5"}
     sso: {enabled: "yes", issuer: "https://id.example.com", clientId: 5, redirectUrl: "https://llm.example.com/cb",
-          scopes: [openid], allowedDomains: [], defaultRole: team_admin, defaultOrg: "", autoProvision: "no", groupSync: "off", groupClaim: groups}
+          scopes: [openid], allowedDomains: [], allowMissingEmailVerified: "True", defaultRole: team_admin, defaultOrg: sso-org, autoProvision: "no", groupSync: "off", groupClaim: groups}
     mcp: {codeMode: {enabled: "yes", memoryLimitMb: "16", timeout: 30s, poolSize: 8.0, maxToolCalls: "50"}}
 resources: {limits: {cpu: 1}}
 nodeSelector: {a: b}
