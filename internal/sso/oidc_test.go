@@ -148,6 +148,9 @@ func TestExchange_EmailVerified(t *testing.T) {
 				if errors.Is(err, sso.ErrEmailVerifiedMissing) != (want == missing) {
 					t.Errorf("error = %v", err)
 				}
+				if want == unverified && err.Error() != "sso: email not verified by identity provider" {
+					t.Errorf("error = %q, want the unverified email refusal", err)
+				}
 				if want == missing && !strings.Contains(err.Error(), "settings.sso.allow_missing_email_verified") {
 					t.Errorf("error %q does not name the setting", err)
 				}

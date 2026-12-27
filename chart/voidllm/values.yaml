@@ -141,9 +141,10 @@ config:
       scopes: ["openid", "email", "profile"]
       allowedDomains: []
       # -- Accept ID tokens without an email_verified claim. Only for a provider
-      # you trust to report correct email addresses.
+      # you trust to report correct email addresses. true or false.
       allowMissingEmailVerified: false
       defaultRole: "member"
+      # -- Slug of the organization new users are added to; empty picks the first one.
       defaultOrg: ""
       autoProvision: true
       groupSync: false

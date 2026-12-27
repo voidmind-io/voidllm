@@ -29,7 +29,7 @@ settings:
     group_claim: "groups"
 ```
 
-By default, sign-in is refused if the ID token has an email address but no `email_verified: true` claim. Some providers do not send the claim at all. `allow_missing_email_verified: true` accepts such tokens. A token that carries the claim with any other value than `true` is still refused. The setting applies to this global configuration only.
+The `email_verified` check applies to ID tokens that carry an email address; a token without one is not covered by it. By default, sign-in with an email address is refused without an `email_verified: true` claim. Some providers do not send the claim at all. `allow_missing_email_verified: true` accepts such tokens. A token that carries the claim with any other value than `true` is still refused. The setting applies to this global configuration only.
 
 ## Per-Org Configuration (UI)
 
@@ -94,6 +94,7 @@ settings:
     client_secret: ${VOIDLLM_SSO_CLIENT_SECRET}
     redirect_url: "https://your-voidllm.com/api/v1/auth/oidc/callback"
     allowed_domains: ["yourcompany.com"]
+    auto_provision: true
 ```
 
 ## Setup Guide: Azure AD
@@ -112,12 +113,16 @@ settings:
     client_id: ${VOIDLLM_SSO_CLIENT_ID}
     client_secret: ${VOIDLLM_SSO_CLIENT_SECRET}
     redirect_url: "https://your-voidllm.com/api/v1/auth/oidc/callback"
+    allowed_domains: ["company.com"]
+    auto_provision: true
     allow_missing_email_verified: true
 ```
 
 Replace `{tenant-id}` with your Azure AD tenant ID.
 
 The Microsoft claims reference does not list an `email_verified` claim, hence `allow_missing_email_verified`. With it you trust your own provider to report correct email addresses, so use a single-tenant issuer as above, not `common`.
+
+Without `allowed_domains` everybody in the tenant can sign in, guests with outside addresses included.
 
 ## Troubleshooting
 

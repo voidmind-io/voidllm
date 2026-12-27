@@ -233,7 +233,7 @@
                 "allowedDomains": {"title": "Allowed domains", "description": "Email domains allowed to sign in.", "default": []},
                 "allowMissingEmailVerified": {"title": "Allow missing email_verified", "description": "Accept ID tokens without an email_verified claim.", "default": false},
                 "defaultRole": {"title": "Default role", "description": "Role of new users: member.", "default": "member"},
-                "defaultOrg": {"title": "Default organization", "description": "Organization of new users.", "default": ""},
+                "defaultOrg": {"title": "Default organization", "description": "Slug of the organization of new users.", "default": ""},
                 "autoProvision": {"title": "Auto provisioning", "description": "Create users on their first sign-in.", "default": true},
                 "groupSync": {"title": "Group sync", "description": "Map OIDC groups to teams.", "default": false},
                 "groupClaim": {"title": "Group claim", "description": "Claim that holds the groups.", "default": "groups"}

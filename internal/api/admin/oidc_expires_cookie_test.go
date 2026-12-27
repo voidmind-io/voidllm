@@ -82,8 +82,33 @@ func newMockIdP(t *testing.T, nonce string, edits ...func(jwt.MapClaims)) *httpt
 
 // newSSOApp returns an app with single sign-on against a mock identity provider
 // for the database named name, and a function that completes one sign-in.
-func newSSOApp(t *testing.T, name string, edits ...func(jwt.MapClaims)) (*db.DB, *cache.Cache[string, auth.KeyInfo], func() *http.Response) {
+func newSSOApp(t *testing.T, name string) (*db.DB, *cache.Cache[string, auth.KeyInfo], func() *http.Response) {
 	t.Helper()
+	return newSSOAppWith(t, name, ssoSetup{})
+}
+
+// ssoSetup holds what a test changes about the app of newSSOApp. The zero value
+// changes nothing.
+type ssoSetup struct {
+	// claims edits the claims of the ID token.
+	claims func(jwt.MapClaims)
+	// allowMissingEmailVerified is the setting of the same name.
+	allowMissingEmailVerified bool
+	// log receives the log of the handler.
+	log io.Writer
+}
+
+// newSSOAppWith is newSSOApp with the changes of setup.
+func newSSOAppWith(t *testing.T, name string, setup ssoSetup) (*db.DB, *cache.Cache[string, auth.KeyInfo], func() *http.Response) {
+	t.Helper()
+	var edits []func(jwt.MapClaims)
+	if setup.claims != nil {
+		edits = append(edits, setup.claims)
+	}
+	logOutput := setup.log
+	if logOutput == nil {
+		logOutput = io.Discard
+	}
 	const (
 		state = "state-123"
 		nonce = "nonce-456"
@@ -108,6 +133,7 @@ func newSSOApp(t *testing.T, name string, edits ...func(jwt.MapClaims)) (*db.DB,
 		Enabled: true, Issuer: idp.URL, ClientID: "client-id", ClientSecret: "secret",
 		RedirectURL:   "https://voidllm.example.com/api/v1/auth/oidc/callback",
 		AutoProvision: true, DefaultOrgSlug: "sso-org",
+		AllowMissingEmailVerified: setup.allowMissingEmailVerified,
 	}
 	provider, err := sso.NewProvider(ctx, ssoCfg)
 	if err != nil {
@@ -119,7 +145,7 @@ func newSSOApp(t *testing.T, name string, edits ...func(jwt.MapClaims)) (*db.DB,
 		Resolver: noLookupResolver{},
 		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache,
 		License:     license.NewHolder(license.Verify("", true)),
-		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log:         slog.New(slog.NewTextHandler(logOutput, nil)),
 		SSOProvider: provider, SSOConfig: ssoCfg,
 	}
 	app := fiber.New()

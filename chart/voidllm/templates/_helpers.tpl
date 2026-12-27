@@ -58,6 +58,27 @@ Every template tests booleans with this.
 {{- end }}
 
 {{/*
+True (non-empty) when config.settings.sso.allowMissingEmailVerified is on. It
+relaxes a sign-in check, so unlike voidllm.on only true turns it on and anything
+that is neither true, false nor empty stops the render. The message must not
+hold the value.
+*/}}
+{{- define "voidllm.ssoAllowMissingEmailVerified" -}}
+{{- $value := .Values.config.settings.sso.allowMissingEmailVerified -}}
+{{- if not (kindIs "invalid" $value) -}}
+{{- $word := "other" -}}
+{{- if or (kindIs "bool" $value) (kindIs "string" $value) -}}
+{{- $word = lower (toString $value) -}}
+{{- end -}}
+{{- if eq $word "true" -}}
+true
+{{- else if not (has $word (list "false" "")) -}}
+{{- fail "config.settings.sso.allowMissingEmailVerified must be true or false" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 ServiceAccount name.
 */}}
 {{- define "voidllm.serviceAccountName" -}}

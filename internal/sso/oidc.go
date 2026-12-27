@@ -20,7 +20,8 @@ import (
 // email address but no email_verified claim and
 // settings.sso.allow_missing_email_verified is off.
 var ErrEmailVerifiedMissing = errors.New("sso: id token has no email_verified claim, " +
-	"set settings.sso.allow_missing_email_verified to accept such tokens")
+	"set settings.sso.allow_missing_email_verified to true only if the provider " +
+	"is trusted to report correct email addresses")
 
 // Provider wraps an OIDC provider with its OAuth2 configuration and ID token
 // verifier. All methods are safe to call concurrently.
@@ -105,8 +106,9 @@ func (p *Provider) AuthURL(state, nonce string) string {
 // the extracted user identity. ctx must carry a deadline appropriate for an
 // upstream HTTP call.
 //
-// A token with an email address is accepted only if its email_verified claim is
-// the boolean true. A token without that claim is accepted if
+// The email_verified check applies to tokens that carry an email address; a
+// token without one is not covered by it. Such a token is accepted if the claim
+// is the boolean true. If the claim is absent, it is accepted if
 // AllowMissingEmailVerified is set and refused with ErrEmailVerifiedMissing
 // otherwise. Any other value of the claim is always refused.
 func (p *Provider) Exchange(ctx context.Context, code, expectedNonce string) (*UserClaims, error) {

@@ -204,9 +204,9 @@ data:
         {{- end }}
         default_role: {{ .Values.config.settings.sso.defaultRole | quote }}
         {{- if .Values.config.settings.sso.defaultOrg }}
-        default_org: {{ .Values.config.settings.sso.defaultOrg | quote }}
+        default_org_slug: {{ .Values.config.settings.sso.defaultOrg | quote }}
         {{- end }}
-        {{- if include "voidllm.on" .Values.config.settings.sso.allowMissingEmailVerified }}
+        {{- if include "voidllm.ssoAllowMissingEmailVerified" . }}
         allow_missing_email_verified: true
         {{- end }}
         auto_provision: {{ .Values.config.settings.sso.autoProvision }}
