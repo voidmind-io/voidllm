@@ -206,6 +206,9 @@ data:
         {{- if .Values.config.settings.sso.defaultOrg }}
         default_org: {{ .Values.config.settings.sso.defaultOrg | quote }}
         {{- end }}
+        {{- if include "voidllm.on" .Values.config.settings.sso.allowMissingEmailVerified }}
+        allow_missing_email_verified: true
+        {{- end }}
         auto_provision: {{ .Values.config.settings.sso.autoProvision }}
         group_sync: {{ .Values.config.settings.sso.groupSync }}
         group_claim: {{ .Values.config.settings.sso.groupClaim | quote }}

@@ -22,11 +22,14 @@ settings:
     redirect_url: "https://voidllm.company.com/api/v1/auth/oidc/callback"
     scopes: ["openid", "email", "profile"]
     allowed_domains: ["company.com"]
+    allow_missing_email_verified: false
     auto_provision: true
     default_role: "member"
     group_sync: true
     group_claim: "groups"
 ```
+
+By default, sign-in is refused if the ID token has an email address but no `email_verified: true` claim. Some providers do not send the claim at all. `allow_missing_email_verified: true` accepts such tokens. A token that carries the claim with any other value than `true` is still refused. The setting applies to this global configuration only.
 
 ## Per-Org Configuration (UI)
 
@@ -109,13 +112,18 @@ settings:
     client_id: ${VOIDLLM_SSO_CLIENT_ID}
     client_secret: ${VOIDLLM_SSO_CLIENT_SECRET}
     redirect_url: "https://your-voidllm.com/api/v1/auth/oidc/callback"
+    allow_missing_email_verified: true
 ```
 
 Replace `{tenant-id}` with your Azure AD tenant ID.
 
+The Microsoft claims reference does not list an `email_verified` claim, hence `allow_missing_email_verified`. With it you trust your own provider to report correct email addresses, so use a single-tenant issuer as above, not `common`.
+
 ## Troubleshooting
 
 **"Invalid redirect URI"** - the redirect URL in VoidLLM config must exactly match what you registered with the IdP, including the protocol (https) and path.
+
+**Server log "id token has no email_verified claim"** - the login page only reports that the sign-in failed. Your provider sends an email address without the `email_verified` claim. If you trust it to report correct email addresses, set `allow_missing_email_verified: true` under `settings.sso`.
 
 **"User not provisioned"** - check that `auto_provision: true` is set and the user's email domain is in `allowed_domains`.
 

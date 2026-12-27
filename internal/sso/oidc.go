@@ -6,6 +6,7 @@ package sso
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -14,6 +15,12 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/config"
 )
+
+// ErrEmailVerifiedMissing is returned by Exchange when the ID token carries an
+// email address but no email_verified claim and
+// settings.sso.allow_missing_email_verified is off.
+var ErrEmailVerifiedMissing = errors.New("sso: id token has no email_verified claim, " +
+	"set settings.sso.allow_missing_email_verified to accept such tokens")
 
 // Provider wraps an OIDC provider with its OAuth2 configuration and ID token
 // verifier. All methods are safe to call concurrently.
@@ -97,6 +104,11 @@ func (p *Provider) AuthURL(state, nonce string) string {
 // verifies the ID token signature and claims (including the nonce), and returns
 // the extracted user identity. ctx must carry a deadline appropriate for an
 // upstream HTTP call.
+//
+// A token with an email address is accepted only if its email_verified claim is
+// the boolean true. A token without that claim is accepted if
+// AllowMissingEmailVerified is set and refused with ErrEmailVerifiedMissing
+// otherwise. Any other value of the claim is always refused.
 func (p *Provider) Exchange(ctx context.Context, code, expectedNonce string) (*UserClaims, error) {
 	token, err := p.oauth2Config.Exchange(ctx, code)
 	if err != nil {
@@ -125,9 +137,16 @@ func (p *Provider) Exchange(ctx context.Context, code, expectedNonce string) (*U
 	email, _ := rawClaims["email"].(string)
 	name, _ := rawClaims["name"].(string)
 
-	emailVerified, _ := rawClaims["email_verified"].(bool)
-	if email != "" && !emailVerified {
-		return nil, fmt.Errorf("sso: email not verified by identity provider")
+	if email != "" {
+		claim, present := rawClaims["email_verified"]
+		switch {
+		case !present:
+			if !p.cfg.AllowMissingEmailVerified {
+				return nil, ErrEmailVerifiedMissing
+			}
+		case claim != true:
+			return nil, fmt.Errorf("sso: email not verified by identity provider")
+		}
 	}
 
 	var emailDomain string

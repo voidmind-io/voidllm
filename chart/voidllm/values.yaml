@@ -140,6 +140,9 @@ config:
       redirectUrl: ""
       scopes: ["openid", "email", "profile"]
       allowedDomains: []
+      # -- Accept ID tokens without an email_verified claim. Only for a provider
+      # you trust to report correct email addresses.
+      allowMissingEmailVerified: false
       defaultRole: "member"
       defaultOrg: ""
       autoProvision: true

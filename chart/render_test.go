@@ -101,3 +101,27 @@ func TestEmptyValuesAreOmitted(t *testing.T) {
 		t.Errorf("write_timeout = %v, want 120s", got)
 	}
 }
+
+func TestSSOAllowMissingEmailVerified(t *testing.T) {
+	for name, c := range map[string]struct {
+		sets []string
+		want any
+	}{
+		"default": {nil, nil},
+		"on":      {[]string{"config.settings.sso.allowMissingEmailVerified=true"}, true},
+		// --reuse-values of an older release leaves the value out.
+		"missing": {[]string{"config.settings.sso.allowMissingEmailVerified=null"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := renderConfig(t, append([]string{"config.settings.sso.enabled=true"}, c.sets...)...)
+			settings, _ := cfg["settings"].(map[string]any)
+			sso, ok := settings["sso"].(map[string]any)
+			if !ok {
+				t.Fatalf("no settings.sso in %v", cfg)
+			}
+			if got := sso["allow_missing_email_verified"]; got != c.want {
+				t.Errorf("allow_missing_email_verified = %v, want %v", got, c.want)
+			}
+		})
+	}
+}

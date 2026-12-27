@@ -57,6 +57,7 @@ func TestBooleansGivenAsStrings(t *testing.T) {
 		{path: "config.settings.circuitBreaker.enabled"},
 		{path: "config.settings.otel.enabled"},
 		{path: "config.settings.sso.enabled"},
+		{path: "config.settings.sso.allowMissingEmailVerified", with: []string{"config.settings.sso.enabled=true"}},
 		{path: "postgresql.enabled", with: []string{"postgresql.auth.password=p"}, stops: true},
 		{path: "postgresql.enabled", with: []string{"postgresql.auth.password=p", "networkPolicy.enabled=true"}, stops: true},
 		{path: "redis.enabled"},

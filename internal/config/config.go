@@ -442,6 +442,11 @@ type SSOConfig struct {
 	// AllowedDomains restricts login to email addresses belonging to these domains.
 	// An empty slice allows any email domain.
 	AllowedDomains []string `yaml:"allowed_domains"`
+	// AllowMissingEmailVerified accepts ID tokens that carry an email address but
+	// no email_verified claim. A claim that is present and not true is refused
+	// regardless. Enable it only for a provider trusted to report correct email
+	// addresses. Defaults to false.
+	AllowMissingEmailVerified bool `yaml:"allow_missing_email_verified"`
 	// AutoProvision controls whether users without a matching DB record are created
 	// automatically on first login. When false, unrecognized users are redirected to
 	// /login?error=not_provisioned.

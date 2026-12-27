@@ -58,6 +58,13 @@ secrets:
     OPENAI_KEY: "sk-..."
 ```
 
+### Single sign-on
+
+SSO is configured under `config.settings.sso`, with the client secret in
+`secrets.ssoClientSecret`. If your provider sends no `email_verified` claim, see
+`config.settings.sso.allowMissingEmailVerified` and the
+[SSO guide](../../docs/enterprise/sso.md).
+
 ### Behind an outbound proxy
 
 VoidLLM honors the standard proxy variables for model providers, health probes,
