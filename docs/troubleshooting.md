@@ -110,7 +110,7 @@ VoidLLM does not support the pre-2025-03-26 SSE MCP transport. The upstream serv
 
 ### High latency
 - Check the `/metrics` endpoint for proxy latency percentiles
-- VoidLLM adds < 500us overhead - if latency is high, the upstream provider is slow
+- Without the PII filter VoidLLM adds under 2 ms - if latency is much higher, the upstream provider is slow. With the filter, see [Performance](security/pii.md#performance)
 - Check circuit breaker status on the Models page - a tripped breaker adds retry latency
 
 ### High memory usage

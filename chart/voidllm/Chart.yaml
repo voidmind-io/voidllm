@@ -1,6 +1,6 @@
 apiVersion: v2
 name: voidllm
-description: Privacy-first LLM proxy and AI gateway with load balancing, RBAC, MCP gateway, and built-in admin UI. Self-hosted, single binary, sub-500us overhead.
+description: Privacy-first LLM proxy and AI gateway with load balancing, RBAC, MCP gateway, and built-in admin UI. Self-hosted, single binary, under 2 ms proxy overhead without the PII filter.
 type: application
 version: 0.0.39
 appVersion: "0.0.39"

@@ -6,12 +6,13 @@ order: 0
 ---
 # VoidLLM Documentation
 
-Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us overhead.
+Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, under 2 ms proxy overhead without the PII filter.
 
 ## Getting Started
 
 - [Quick Start](getting-started.md) - from `docker run` to first proxied request
 - [Configuration Reference](configuration.md) - all YAML settings with examples
+- [Versioning and Stability](versioning.md) - what stays stable from 1.0, beta features, fixes
 
 ## Deployment
 
@@ -47,7 +48,7 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 
 - [RBAC](security/rbac.md) - roles, permissions, access control hierarchy
 - [Privacy](security/privacy.md) - zero-knowledge architecture, GDPR
-- [PII Pseudonymization](security/pii.md) - opt-in identifier pseudonymization (early/beta)
+- [PII Pseudonymization](security/pii.md) - opt-in identifier pseudonymization and name detection (beta)
 - [Hardening](security/hardening.md) - security checklist, TLS, network policies
 - [Supply Chain](security/supply-chain.md) - image signatures, SBOM, provenance, disclosure
 - [Network Egress](security/network-egress.md) - every outbound connection, what is sent, how to disable it

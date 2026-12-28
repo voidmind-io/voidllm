@@ -46,7 +46,7 @@ Everything in Community, plus:
 - Cost budgets (daily / monthly spend limits per org, team, user and key)
 - Usage across all organizations
 - Per-user sign-in (OAuth) on shared MCP servers; personal servers are free
-- PII rules per organization and team - [PII filter](../security/pii.md#per-organization-and-per-team-policies-pro)
+- PII rules per organization and team (beta) - [PII filter](../security/pii.md#per-organization-and-per-team-policies-pro)
 - Priority email support (48h)
 
 ### Enterprise (€399/mo)

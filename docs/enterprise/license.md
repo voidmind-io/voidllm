@@ -92,7 +92,7 @@ voidllm license verify < license.jwt
 | Cost budgets | | Yes | Yes |
 | Budget alerts | | Yes | Yes |
 | Per-user sign-in on shared MCP servers (personal servers need no license) | | Yes | Yes |
-| PII rules per organization and team | | Yes | Yes |
+| PII rules per organization and team (beta) | | Yes | Yes |
 | SSO / OIDC | | | Yes |
 | Cross-model fallback chains | | | Yes |
 | Audit logs | | | Yes |

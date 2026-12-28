@@ -6,7 +6,7 @@ order: 4
 ---
 # NER detection helper (`voidllm-ner`)
 
-`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary.
+`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary. Name detection is **beta** in every mode.
 
 ## Three ways to run it
 
@@ -16,7 +16,7 @@ order: 4
 | `sidecar` | you, next to VoidLLM (the Helm chart does it) | Unix socket in a shared directory | Enterprise |
 | `remote` | you, as a central service | HTTPS | Enterprise |
 
-`managed` is described in [Use from VoidLLM](#use-from-voidllm). `sidecar` and `remote` run the helper [as a service of its own](#as-a-service-of-its-own), which can also be used [without VoidLLM](#without-voidllm). Both are beta.
+`managed` is described in [Use from VoidLLM](#use-from-voidllm). `sidecar` and `remote` run the helper [as a service of its own](#as-a-service-of-its-own), which can also be used [without VoidLLM](#without-voidllm).
 
 ## What it does
 
@@ -39,8 +39,6 @@ What the helper does to keep that boundary tight. This list describes the helper
 - It never logs or stores request content. Log lines are static messages with counts (texts, bytes, spans) and latency. Panic values and inference errors are not logged.
 - Core dumps are disabled (`RLIMIT_CORE=0`), so a crash does not write memory to disk.
 - The helper opens no network connection of its own in managed mode. The official ONNX Runtime library it loads ships with Microsoft's telemetry switched on, so the helper sets `ORT_DISABLE_TELEMETRY=1` in its own process before the library is loaded, whatever the variable held, and does not start if it cannot; VoidLLM passes the same variable to every helper it starts, and the images set it too. The integration tests run the helper in an empty network namespace with a system call trace, without any variable that makes the runtime suppress telemetry by itself and for longer than the runtime waits before its first upload, and check that it creates no internet socket up to and including its stop.
-- Pre-releases 1.0.0-alpha.1 to 1.0.0-alpha.7 with the name detection helper could contact Microsoft at start; setting `ORT_DISABLE_TELEMETRY=1` on the standalone `voidllm-ner` container (published as of alpha.7) stops that there, while the helper that VoidLLM starts itself needs a newer release.
-- Those versions could also leave a random device id in `~/.cache/Microsoft/DeveloperTools/.onnxruntime/deviceid` (below `$XDG_CACHE_HOME` when that is set) of the user running the helper, which can be deleted.
 - It changes into an explicit working directory (`/` by default) at start, so it does not depend on `$HOME` or the directory it was started from.
 - The request size, the number of texts and the time per request are limited, and the number of requests admitted at once is capped. The time limit covers reading the body as well as the inference; a request that is not finished in time gets `504`, never a late `200`.
 - On shutdown the helper waits for running requests, cancels the ones still running after the grace period, and closes the model only after every handler has returned.

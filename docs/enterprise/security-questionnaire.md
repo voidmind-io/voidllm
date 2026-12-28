@@ -35,7 +35,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 | Is the update check optional? | Yes. `settings.update_check: false` (or `VOIDLLM_SETTINGS_UPDATE_CHECK=false`) stops it; no request to api.github.com is made then. Enabled by default |
 | Can it run behind an outbound proxy? | Yes. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to provider, health, license, update and price-catalog traffic. MCP, alert and SSO destinations connect directly by default so the SSRF check sees the real destination; routing them through the proxy is an opt-in (`settings.network.proxy_guarded_destinations`) with a documented residual DNS-rebinding risk |
 | SSRF protection | Outbound requests to MCP servers, alert destinations and per-organization SSO are blocked from reaching loopback, private, link-local and cloud metadata addresses, checked at connection time. Specific internal destinations can be allowed with `settings.network.allowed_private_hosts`; the metadata address cannot be allowed. Redirects are not followed |
-| Does it send telemetry or analytics? | No analytics or crash reporting. The ONNX Runtime library of the optional name detection helper contains Microsoft's telemetry, which the helper switches off before loading it (pre-releases 1.0.0-alpha.1 to alpha.7 did not, see [NER detection helper](../pii-ner.md#security-boundary)). See [Network Egress](../security/network-egress.md) for the complete list of outbound connections |
+| Does it send telemetry or analytics? | No analytics or crash reporting. The ONNX Runtime library of the optional name detection helper contains Microsoft's telemetry, which the helper switches off before loading it, see [NER detection helper](../pii-ner.md#security-boundary). See [Network Egress](../security/network-egress.md) for the complete list of outbound connections |
 
 ## Encryption
 
@@ -79,7 +79,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 | Question | Answer |
 |---|---|
 | Disclosure policy | [SECURITY.md](https://github.com/voidmind-io/voidllm/blob/main/SECURITY.md): private reporting, acknowledgment within 48 hours, initial assessment within 5 business days, typically 14 days for critical fixes, embargo up to 90 days |
-| How are fixes delivered? | In the latest release, free for everyone. Published releases remain available. Older versions are not patched; upgrade to the latest release |
+| How are fixes delivered? | In the latest release, free for everyone. Published releases remain available. Older versions are not patched; upgrade to the latest release. What stays stable from 1.0 is described in [Versioning and Stability](../versioning.md) |
 | Advisories | GitHub Security Advisories, listed in [Supply Chain Security](../security/supply-chain.md) |
 | Dependency scanning | Dependabot (Go, npm, GitHub Actions, Docker base image), `govulncheck`, `npm audit` for production dependencies, CodeQL, OpenSSF Scorecard |
 | Penetration test | No external penetration test has been performed. Security-sensitive changes receive an internal security review |
