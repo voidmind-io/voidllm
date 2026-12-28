@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package license provides enterprise license verification for VoidLLM.
 // The community edition always starts regardless of license state — a
 // missing or invalid license downgrades to community silently.

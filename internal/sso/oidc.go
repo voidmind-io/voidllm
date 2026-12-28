@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package sso provides OIDC/OAuth2 single sign-on integration for VoidLLM.
 // Provider performs OIDC Discovery at construction time and then manages
 // the full authorization code flow: generating redirect URLs and exchanging

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package audit
 
 // White-box unit tests for buildDescription and its helpers. These live in

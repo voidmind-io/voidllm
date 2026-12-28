@@ -8,7 +8,7 @@
 [![Snyk](https://snyk.io/test/github/voidmind-io/voidllm/badge.svg)](https://snyk.io/test/github/voidmind-io/voidllm)
 [![Release](https://img.shields.io/github/v/release/voidmind-io/voidllm)](https://github.com/voidmind-io/voidllm/releases/latest)
 [![Go](https://img.shields.io/github/go-mod/go-version/voidmind-io/voidllm)](go.mod)
-[![License: BSL 1.1](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
+[![License: Apache 2.0 + Enterprise](https://img.shields.io/badge/License-Apache_2.0_%2B_Enterprise-blue.svg)](#license)
 
 **A privacy-first LLM proxy and AI gateway for teams that take control seriously.**
 
@@ -149,10 +149,12 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | | |
 | **Pro (€99/mo · €990/yr)** | **Everything above, plus:** |
 | Unlimited orgs + teams | No limit on organizations or teams |
-| Cost reports | Model breakdown, daily trends, [budget alerts](docs/guides/budget-alerts.md) to Slack, Teams or webhooks |
+| Cost reports | Model breakdown, daily trends |
+| Budget alerts | [Alerts](docs/guides/budget-alerts.md) to Slack, Teams or webhooks |
 | Cost budgets | Daily/monthly spend limits per org, team, user and key |
 | Usage across all organizations | Usage and cost of every organization in one view |
 | PII rules | [Per organization and team](docs/security/pii.md#per-organization-and-per-team-policies-pro) |
+| MCP sign-in | Per-user OAuth sign-in on shared MCP servers (personal servers need no license) |
 | Support | Priority email (48h) |
 | | |
 | **Enterprise (€399/mo · €3,990/yr)** | **Everything in Pro, plus:** |
@@ -160,6 +162,7 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | Per-org SSO | Each organization gets its own Identity Provider |
 | Auto-provisioning | Users created from allowed email domains |
 | Group sync | OIDC groups mapped to VoidLLM teams |
+| Fallback chains | [Cross-model fallback](docs/models/load-balancing.md) when a model is unavailable |
 | Audit logs | Admin actions, filterable API + UI |
 | OpenTelemetry | OTLP/gRPC export, request ID correlation |
 | Multi-instance | Redis-backed rate limits, token and cost budgets across replicas |
@@ -405,8 +408,16 @@ voidllm license verify < license.jwt
 
 ## License
 
-[Business Source License 1.1](LICENSE) - source available, self-hosting permitted,
-competing hosted services prohibited. Converts to Apache 2.0 four years after each release.
+VoidLLM is open core:
+
+- The core is licensed under the [Apache License 2.0](LICENSE).
+- The files that carry the line `SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise` are under the [VoidLLM Enterprise License](LICENSE-ENTERPRISE). They hold the license check and code of the paid features, and are listed in [scripts/commercial-files.txt](scripts/commercial-files.txt).
+
+You may run VoidLLM, also in production, as published by VoidMind or with changes to files that are not under the Enterprise License, without a license key and with the features VoidMind makes available without one. You may also offer VoidLLM with these features to others as a hosted service. Using the features and limits that need a license key in production requires a Pro or Enterprise subscription, a trial or another written agreement with VoidMind. Production use of those features is also covered while VoidLLM still accepts a license key that was issued to you, see section 3 of the [Enterprise License](LICENSE-ENTERPRISE). Offering those features and limits to others as a hosted or managed service needs the written agreement of VoidMind. Copies of VoidLLM that you pass on must hold the Enterprise files unmodified and must not have those features unlocked. The license texts are what counts.
+
+Versions published under the Business Source License 1.1 stay under that license.
+
+Neither license lets you use the names and logos "VoidLLM" and "VoidMind" for your own product; you may use them to say truthfully where the software comes from.
 
 ---
 

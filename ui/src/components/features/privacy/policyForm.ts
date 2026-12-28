@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { ApiError } from '../../../api/client'
 import type {
   PIIPolicy,

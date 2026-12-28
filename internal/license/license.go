@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package license
 
 import "time"
@@ -6,7 +8,7 @@ import "time"
 type Edition string
 
 const (
-	// EditionCommunity is the default open-source tier with no enterprise features.
+	// EditionCommunity is the default free tier with no enterprise features.
 	EditionCommunity Edition = "community"
 
 	// EditionEnterprise is the paid tier unlocked by a valid signed JWT license key.

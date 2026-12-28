@@ -68,7 +68,7 @@ Limits that are already documented, such as the Code Mode sandbox limits in [Cod
 
 - Security fixes ship in the latest release, free for everyone (see Supported Versions).
 - Published releases stay available.
-- If VoidLLM is discontinued, we will give **at least 6 months' notice**, publish a **final security release**, keep all published releases downloadable, and keep the source available. Under the [Business Source License](LICENSE), each release converts to the Apache License 2.0 four years after that release.
+- If VoidLLM is discontinued, we will give **at least 6 months' notice**, publish a **final security release**, keep all published releases downloadable, and keep the source available. The core is under the [Apache License 2.0](LICENSE), the files of the [VoidLLM Enterprise License](LICENSE-ENTERPRISE) stay under that license. Releases published under the Business Source License 1.1 keep it, including the change to the Apache License 2.0 four years after each of them.
 - Authorities and users will be informed as the CRA requires of manufacturers that cease operations.
 
 There is currently no binding multi-year support period for older versions. If one is introduced, it will be stated here.

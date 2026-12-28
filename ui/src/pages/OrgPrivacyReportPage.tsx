@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { Navigate } from 'react-router-dom'
 import { LoadError } from '../components/features/privacy/LoadError'
 import { PrivacyReport } from '../components/features/privacy/report/PrivacyReport'

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package license
 
 // White-box tests for Verify(). We are inside the package so we can swap

@@ -213,6 +213,22 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+      # Compares with where the change starts, so that a file cannot lose its
+      # header unnoticed: the merge base for a pull request, the previous
+      # commit for a push to main.
+      - name: License headers
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$(git merge-base "$BASE_SHA" HEAD)" || base=""
+          else
+            base="$BEFORE_SHA"
+          fi
+          bash scripts/check-license-headers.sh "$base"
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.12"
@@ -424,8 +440,8 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: |
           bash scripts/check-image-notices.sh voidllm-ner-smoke:ci linux/amd64 \
-            /usr/share/doc/voidllm/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
-            /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+            /usr/share/doc/voidllm/{LICENSE,LICENSE-ENTERPRISE,NOTICE,THIRD_PARTY_NOTICES} \
+            /usr/share/doc/voidllm-ner/{LICENSE,LICENSE-ENTERPRISE,NOTICE,THIRD_PARTY_NOTICES} \
             /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
 
       - name: Cache the test model
@@ -465,7 +481,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: |
           bash scripts/check-image-notices.sh voidllm-ner-helper-smoke:ci linux/amd64 \
-            /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+            /usr/share/doc/voidllm-ner/{LICENSE,LICENSE-ENTERPRISE,NOTICE,THIRD_PARTY_NOTICES} \
             /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
 
       # Without a license: healthy, /readyz refuses with license_required, and

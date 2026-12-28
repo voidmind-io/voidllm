@@ -101,11 +101,12 @@ RUN go run ./scripts/notices -dir ner -platforms "linux/${TARGETARCH}" -tags ORT
 # share a Unix socket.
 FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS helper
 LABEL org.opencontainers.image.source="https://github.com/voidmind-io/voidllm" \
-      org.opencontainers.image.description="VoidLLM name detection helper (voidllm-ner)"
+      org.opencontainers.image.description="VoidLLM name detection helper (voidllm-ner)" \
+      org.opencontainers.image.licenses="Apache-2.0 AND LicenseRef-VoidLLM-Enterprise"
 COPY --from=ner-builder /out/voidllm-ner /usr/local/bin/voidllm-ner
 COPY --from=ner-builder /out/usr/lib/voidllm-ner/ /usr/lib/voidllm-ner/
 COPY --from=ner-builder /out/notices/ /usr/share/doc/voidllm-ner/
-COPY LICENSE NOTICE /usr/share/doc/voidllm-ner/
+COPY LICENSE LICENSE-ENTERPRISE NOTICE /usr/share/doc/voidllm-ner/
 COPY --from=ner-builder --chown=101:102 /out/data /data
 VOLUME ["/data"]
 # ONNX Runtime ships with telemetry switched on. The helper forces this value
@@ -119,15 +120,15 @@ ENTRYPOINT ["/usr/local/bin/voidllm-ner", "serve"]
 # Stage 5: Runtime of the -ner image. The distroless nonroot-style user 101:102
 # matches the default image so a /data volume works with both.
 FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
-LABEL org.opencontainers.image.licenses="BUSL-1.1"
+LABEL org.opencontainers.image.licenses="Apache-2.0 AND LicenseRef-VoidLLM-Enterprise"
 COPY --from=go-builder /voidllm /usr/local/bin/voidllm
 COPY --from=ner-builder /out/voidllm-ner /usr/local/bin/voidllm-ner
 COPY --from=ner-builder /out/usr/lib/voidllm-ner/ /usr/lib/voidllm-ner/
-COPY LICENSE NOTICE /usr/share/doc/voidllm/
+COPY LICENSE LICENSE-ENTERPRISE NOTICE /usr/share/doc/voidllm/
 COPY --from=go-builder /THIRD_PARTY_NOTICES /usr/share/doc/voidllm/
 # The helper has its texts where the helper image has them.
 COPY --from=ner-builder /out/notices/ /usr/share/doc/voidllm-ner/
-COPY LICENSE NOTICE /usr/share/doc/voidllm-ner/
+COPY LICENSE LICENSE-ENTERPRISE NOTICE /usr/share/doc/voidllm-ner/
 COPY --from=ner-builder --chown=101:102 /out/data /data
 VOLUME ["/data"]
 ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db \

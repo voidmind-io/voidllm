@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package otel initialises the OpenTelemetry SDK for VoidLLM.
 // It is intentionally thin: it wires a single OTLP/gRPC exporter, sets up the
 // global TracerProvider and propagator, and returns a shutdown function the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package alerts evaluates budget thresholds and delivers budget alerts to
 // per-org channels (generic webhook, Slack, Microsoft Teams). Payloads carry
 // metadata only: who, which budget, how much. They never contain prompt or

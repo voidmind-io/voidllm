@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { shortenId } from '../../../lib/utils'
 import { Badge, type BadgeProps } from '../../ui/Badge'
 import { parsePIIPolicyChange, type PIIDirection, type SettingChange } from './piiPolicyChange'

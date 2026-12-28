@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useId } from 'react'
 import { Badge } from '../../ui/Badge'
 import { cn } from '../../../lib/utils'

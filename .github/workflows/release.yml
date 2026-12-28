@@ -27,6 +27,11 @@ jobs:
       - name: Check the release tag
         run: bash scripts/check-release-tag.sh "$GITHUB_REF_NAME"
 
+      # Nothing is published when the list of Enterprise files and the headers
+      # do not match. A tag has no base revision to compare with.
+      - name: License headers
+        run: bash scripts/check-license-headers.sh
+
       - name: Decide what the tag builds
         id: scope
         run: bash scripts/release-scope.sh "${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -129,7 +134,7 @@ jobs:
           set -euo pipefail
           for platform in linux/amd64 linux/arm64; do
             bash scripts/check-image-notices.sh "ghcr.io/voidmind-io/voidllm@${DIGEST}" "$platform" \
-              /usr/share/doc/voidllm/{LICENSE,NOTICE,THIRD_PARTY_NOTICES}
+              /usr/share/doc/voidllm/{LICENSE,LICENSE-ENTERPRISE,NOTICE,THIRD_PARTY_NOTICES}
           done
 
       - name: Install Cosign
@@ -271,8 +276,8 @@ jobs:
           IFS=, read -r -a platforms <<<"$PLATFORMS"
           for platform in "${platforms[@]}"; do
             bash scripts/check-image-notices.sh "ghcr.io/voidmind-io/voidllm@${DIGEST}" "$platform" \
-              /usr/share/doc/voidllm/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
-              /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+              /usr/share/doc/voidllm/{LICENSE,LICENSE-ENTERPRISE,NOTICE,THIRD_PARTY_NOTICES} \
+              /usr/share/doc/voidllm-ner/{LICENSE,LICENSE-ENTERPRISE,NOTICE,THIRD_PARTY_NOTICES} \
               /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
           done
 
@@ -415,7 +420,7 @@ jobs:
           IFS=, read -r -a platforms <<<"$PLATFORMS"
           for platform in "${platforms[@]}"; do
             bash scripts/check-image-notices.sh "ghcr.io/voidmind-io/voidllm-ner@${DIGEST}" "$platform" \
-              /usr/share/doc/voidllm-ner/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} \
+              /usr/share/doc/voidllm-ner/{LICENSE,LICENSE-ENTERPRISE,NOTICE,THIRD_PARTY_NOTICES} \
               /usr/share/doc/voidllm-ner/onnxruntime/{LICENSE,ThirdPartyNotices.txt}
           done
 
@@ -644,19 +649,19 @@ jobs:
             CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build \
               -ldflags="$LDFLAGS" \
               -o "$BUILDDIR/$BINARY" ./cmd/voidllm
-            cp LICENSE NOTICE "$BUILDDIR/"
+            cp LICENSE LICENSE-ENTERPRISE NOTICE "$BUILDDIR/"
             # The license texts of everything in this platform's binary.
             go run ./scripts/notices -platforms "$TARGET" -ui ui \
               -o "$BUILDDIR/THIRD_PARTY_NOTICES" ./cmd/voidllm
             if [[ "$ARCHIVE" == *.tar.gz ]]; then
-              tar -czf "dist/$ARCHIVE" -C "$BUILDDIR" "$BINARY" LICENSE NOTICE THIRD_PARTY_NOTICES
+              tar -czf "dist/$ARCHIVE" -C "$BUILDDIR" "$BINARY" LICENSE LICENSE-ENTERPRISE NOTICE THIRD_PARTY_NOTICES
               EXTRACT=(tar -xzOf)
             else
-              (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY" LICENSE NOTICE THIRD_PARTY_NOTICES)
+              (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY" LICENSE LICENSE-ENTERPRISE NOTICE THIRD_PARTY_NOTICES)
               EXTRACT=(unzip -p)
             fi
             # A file that is missing in the archive reads as empty here.
-            for FILE in LICENSE NOTICE THIRD_PARTY_NOTICES; do
+            for FILE in LICENSE LICENSE-ENTERPRISE NOTICE THIRD_PARTY_NOTICES; do
               SIZE=$("${EXTRACT[@]}" "dist/$ARCHIVE" "$FILE" | wc -c)
               if [ "$SIZE" -eq 0 ]; then
                 echo "::error::${ARCHIVE} lacks ${FILE} or it is empty"

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package licensing holds the license of the helper in serve mode: which key
 // is in force, the heartbeat that renews it and the answer to whether name
 // detection may run. It uses the license package of VoidLLM, so both programs

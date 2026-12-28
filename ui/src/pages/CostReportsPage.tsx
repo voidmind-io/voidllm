@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useMemo, useState } from 'react'
 import { CostIcon } from '../components/ui/CostIcon'
 import { PageHeader } from '../components/ui/PageHeader'

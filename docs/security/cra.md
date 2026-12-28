@@ -13,7 +13,7 @@ This page describes how VoidLLM relates to the EU Cyber Resilience Act (Regulati
 
 ## Why the CRA is relevant
 
-VoidLLM is software with a commercial offering (the Business Source License with paid plans), so the owner's understanding is that VoidMind is a manufacturer under the CRA. Key dates as we understand them:
+VoidLLM is software with a commercial offering (paid plans, with part of the source under a commercial license), so the owner's understanding is that VoidMind is a manufacturer under the CRA. Key dates as we understand them:
 
 | Date | What applies |
 |---|---|
@@ -50,7 +50,7 @@ It does not store or log prompt or response content ([Privacy Architecture](priv
 - Published releases stay available.
 - Updates are installed by the operator. VoidLLM checks GitHub once a day for a newer release and shows it in the admin UI. It never updates itself.
 - There is **no binding multi-year support period** for older versions yet. This is an open point; see "Open points" below.
-- **If VoidLLM is discontinued:** at least 6 months' notice, a final security release, published releases stay downloadable, and the source stays available. Each release converts to the Apache License 2.0 four years after its release under the [Business Source License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE). Manufacturers that cease operations must inform the competent authorities and users; we will do so.
+- **If VoidLLM is discontinued:** at least 6 months' notice, a final security release, published releases stay downloadable, and the source stays available. The core is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE), the files of the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE) stay under that license. Releases published under the Business Source License 1.1 keep it, including the change to the Apache License 2.0 four years after each of them. Manufacturers that cease operations must inform the competent authorities and users; we will do so.
 
 ## How to install updates (Annex II)
 

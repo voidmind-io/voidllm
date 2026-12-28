@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import type { PIIPolicyResponse } from '../../../hooks/usePIIPolicy'
 import { EffectivePolicy } from './EffectivePolicy'
 import { Section } from './Section'

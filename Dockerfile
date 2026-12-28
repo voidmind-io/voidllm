@@ -36,9 +36,9 @@ RUN go run ./scripts/notices -platforms "${TARGETOS}/${TARGETARCH}" -ui ui \
 
 # Stage 4: Runtime
 FROM runtime-base
-LABEL org.opencontainers.image.licenses="BUSL-1.1"
+LABEL org.opencontainers.image.licenses="Apache-2.0 AND LicenseRef-VoidLLM-Enterprise"
 COPY --from=go-builder /voidllm /usr/local/bin/voidllm
-COPY LICENSE NOTICE /usr/share/doc/voidllm/
+COPY LICENSE LICENSE-ENTERPRISE NOTICE /usr/share/doc/voidllm/
 COPY --from=go-builder /THIRD_PARTY_NOTICES /usr/share/doc/voidllm/
 VOLUME ["/data"]
 ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db

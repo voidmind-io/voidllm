@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 // Package secretfile reads small secret files the way serve mode accepts
 // them: as mounted Kubernetes secrets, which belong to root, are reached
 // through symlinks and may be readable by the group or by everyone inside the

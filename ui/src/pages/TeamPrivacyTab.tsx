@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useParams } from 'react-router-dom'
 import {
   PrivacyManager,

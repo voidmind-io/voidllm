@@ -15,9 +15,9 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 
 | Question | Answer |
 |---|---|
-| Who publishes the product? | VoidMind. The licensor named in the [LICENSE](https://github.com/voidmind-io/voidllm/blob/main/LICENSE) is Christian Romeni (VoidMind) |
+| Who publishes the product? | VoidMind. The copyright holder named in the [NOTICE](https://github.com/voidmind-io/voidllm/blob/main/NOTICE) file is Christian Romeni (VoidMind) |
 | Deployment model | Self-hosted: Docker, Kubernetes (Helm chart) or a single binary. There is no VoidMind-hosted service for VoidLLM itself |
-| License | Business Source License 1.1. Self-hosting for internal production use is permitted. Each release converts to Apache License 2.0 four years after release |
+| License | Open core. The core is under the [Apache License 2.0](https://github.com/voidmind-io/voidllm/blob/main/LICENSE); the license check and code of the paid features are under the [VoidLLM Enterprise License](https://github.com/voidmind-io/voidllm/blob/main/LICENSE-ENTERPRISE), and using the features and limits that need a license key in production requires a subscription, a trial or another written agreement, and is also covered while VoidLLM still accepts a license key that was issued to you (section 3 of that license). Hosting VoidLLM for others with the features available without a key is allowed; offering those that need a key as a hosted or managed service needs the written agreement of VoidMind. Versions published under the Business Source License 1.1 stay under it |
 | Source code | Available at [github.com/voidmind-io/voidllm](https://github.com/voidmind-io/voidllm) |
 | Security contact | security@voidmind.io or GitHub private vulnerability reporting. See [SECURITY.md](https://github.com/voidmind-io/voidllm/blob/main/SECURITY.md) |
 

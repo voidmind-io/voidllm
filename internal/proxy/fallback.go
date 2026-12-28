@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package proxy
 
 import "github.com/voidmind-io/voidllm/internal/auth"

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { PIIScope, PIIStatsResponse } from '../../../hooks/usePIIPolicy'

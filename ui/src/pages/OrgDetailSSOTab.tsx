@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 import React, { useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Input } from '../components/ui/Input'

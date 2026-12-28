@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VoidLLM-Enterprise
+
 package db
 
 // Tests for QueryAuditLogs' From/To window handling (see audit.go). Both

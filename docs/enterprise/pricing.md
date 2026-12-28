@@ -12,7 +12,7 @@ Flat pricing - no per-user fees, no per-request charges, no per-token metering. 
 |---|---|---|---|---|
 | **Price** | Free | €99/mo | €399/mo | from about €1,000/mo, billed annually |
 | **Annual** | - | €990/yr | €3,990/yr | - |
-| **Use case** | Personal / evaluation | Teams & production | Organization-wide | Custom requirements (contact us) |
+| **Use case** | Personal use and small teams, also in production | Teams & production | Organization-wide | Custom requirements (contact us) |
 
 Want to try Pro or Enterprise features first? See [30-day trial](#30-day-trial).
 
@@ -33,7 +33,7 @@ Everything you need to run an LLM proxy in production:
 - MCP gateway + Code Mode
 - Prometheus metrics
 - Usage export (CSV / JSON)
-- BSL 1.1 - free to self-host
+- Free to self-host, core under the Apache License 2.0
 
 No feature is time-limited or artificially crippled.
 
@@ -45,6 +45,7 @@ Everything in Community, plus:
 - Cost reports + budget alerts (Slack, Teams, webhook) - [Setup guide](../guides/budget-alerts.md)
 - Cost budgets (daily / monthly spend limits per org, team, user and key)
 - Usage across all organizations
+- Per-user sign-in (OAuth) on shared MCP servers; personal servers are free
 - PII rules per organization and team - [PII filter](../security/pii.md#per-organization-and-per-team-policies-pro)
 - Priority email support (48h)
 
@@ -73,7 +74,7 @@ You can try the paid features for 30 days at no cost and without payment data.
 - Confirm your email address, copy the key from the email, and paste it into System -> License to activate it.
 - Your instance sends nothing for a trial request. The website form receives the email, optional company name, and consent choices you enter, plus the instance ID from the link. No prompts, responses, or usage data are included.
 - No payment details are collected.
-- The key stops working after 30 days. VoidLLM then reverts to Community mode and keeps proxying. If audit logs, SSO, or OpenTelemetry were enabled, a restart is needed to fully switch them off.
+- The key stops working after 30 days. VoidLLM then reverts to Community mode and keeps proxying. If audit logs, SSO, OpenTelemetry or Redis were enabled, a restart is needed to fully switch them off.
 
 ## License activation
 
