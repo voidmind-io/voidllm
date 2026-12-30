@@ -22,6 +22,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/proxy"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/internal/usage"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
@@ -718,7 +719,23 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 		transportClosedAsync = true
 	}
 
+	conn := listenConn(c)
+
 	return c.SendStreamWriter(func(w *bufio.Writer) {
+		// recorded is true once the outcome of the call is recorded. The
+		// recovery is deferred first, so that it also covers the two closes.
+		recorded := false
+		defer recovery.Handle(logger, "mcp.proxy_stream", func() {
+			if recorded {
+				return
+			}
+			// Without the end of the chunked body the caller cannot take a
+			// half answer for a complete one.
+			if conn != nil {
+				_ = conn.Close() // the stream is given up either way
+			}
+			h.recordMCPForwardOutcome(ki, alias, meta, time.Since(start), "transport_error", "stream")
+		})
 		defer respBody.Close() //nolint:errcheck // Close's own error carries no actionable information here
 		if adHoc {
 			defer transport.Close() //nolint:errcheck
@@ -761,9 +778,11 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 					slog.String("server", alias),
 					slog.String("error", mcp.TransportErrCategory(copyErr)))
 			}
+			recorded = true
 			h.recordMCPForwardOutcome(ki, alias, meta, duration, "transport_error", "stream")
 			return
 		}
+		recorded = true
 		h.recordMCPForwardOutcome(ki, alias, meta, duration, "success", "")
 	})
 }

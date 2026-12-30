@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/internal/storedtime"
 	"github.com/voidmind-io/voidllm/internal/transporterr"
 )
@@ -218,24 +219,44 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 		// the one this goroutine started with. It returns the pause until the
 		// next one.
 		beat := func(ctx context.Context) time.Duration {
-			holder.retryEnded(ctx, cfg.DB, cfg.InstanceID, cfg.IgnoreTrialBinding, log)
-			if !state.flush(ctx, holder, attempt) {
-				return cfg.jittered(retryDelay(1), retryDelay(1))
+			// A step that cannot be done is tried again after a short pause.
+			pause := func() time.Duration { return cfg.jittered(retryDelay(1), retryDelay(1)) }
+			flushed := false
+			if !recovery.Run(log, "license.heartbeat", func() {
+				holder.retryEnded(ctx, cfg.DB, cfg.InstanceID, cfg.IgnoreTrialBinding, log)
+				flushed = state.flush(ctx, holder, attempt)
+			}) || !flushed {
+				return pause()
 			}
 			if cfg.Sync != nil {
-				cfg.Sync(ctx)
+				// The beat goes on with the license that is in force.
+				recovery.Run(log, "license.sync", func() { cfg.Sync(ctx) })
 			}
 			key := holder.Key()
 			if key == "" {
 				return cfg.Interval
 			}
 			before := holder.Load()
-			_, wait := runHeartbeat(ctx, holder, key, attempt)
+			// A beat that ends this way counts as a failed attempt, once.
+			var wait time.Duration
+			state.counted = false
+			if !recovery.Run(log, "license.heartbeat", func() {
+				_, wait = runHeartbeat(ctx, holder, key, attempt)
+			}) && (state.counted || !recovery.Run(log, "license.heartbeat", func() {
+				wait = state.failed(ctx, attempt, true)
+			})) {
+				delay := retryDelay(state.failures)
+				wait = cfg.jittered(delay, delay)
+			}
 			ent, wasEnterprise := before.(*enterpriseLicense)
 			if _, nowCommunity := holder.Load().(communityLicense); wasEnterprise && ent.trial && nowCommunity {
-				cfg.State.record(ent)
-				if cfg.OnDowngrade != nil {
-					cfg.OnDowngrade(ctx)
+				if !recovery.Run(log, "license.heartbeat", func() {
+					cfg.State.record(ent)
+					if cfg.OnDowngrade != nil {
+						cfg.OnDowngrade(ctx)
+					}
+				}) {
+					return pause()
 				}
 			}
 			return wait

@@ -21,6 +21,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // errStopped is returned by Start after Stop.
@@ -166,6 +167,10 @@ func NewSupervisor(opts SupervisorOptions, log *slog.Logger) *Supervisor {
 // is ready. A helper that cannot start the first time is a configuration
 // error and is returned; afterwards the supervisor restarts a helper that
 // exits, with exponential backoff, until Stop is called.
+//
+// When the supervision of the first start itself fails (recovery.ErrRecovered),
+// Start returns nil although no helper is ready yet. The supervisor starts
+// another one, and detection reports unavailable until one is ready.
 func (s *Supervisor) Start(ctx context.Context) error {
 	if !supported {
 		return errUnsupported
@@ -334,14 +339,20 @@ func (s *Supervisor) loop(ctx context.Context) {
 	backoff := s.opts.BackoffMin
 	for attempt := 0; ; attempt++ {
 		started := time.Now()
-		err := s.runOnce(ctx)
+		_, err := recovery.Value(s.log, "pii.ner_supervisor", func() (struct{}, error) {
+			return struct{}{}, s.runOnce(ctx)
+		})
 		if ctx.Err() != nil {
 			s.setFirst(fmt.Errorf("start ner helper: %w", ctx.Err()))
 			return
 		}
 		if attempt == 0 {
 			// The first start failed: that is a configuration problem, not a
-			// transient one.
+			// transient one. A recovered failure says nothing about the
+			// configuration, so it is retried like a later one.
+			if errors.Is(err, recovery.ErrRecovered) {
+				err = nil
+			}
 			s.setFirst(err)
 			if err != nil {
 				return
@@ -539,6 +550,15 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 		}
 		return c
 	}
+	// Every ordinary return has ended the helper already. This ends it when the
+	// supervision of it fails, so that a restart finds the socket free.
+	defer func() {
+		select {
+		case <-exited:
+		default:
+			terminate()
+		}
+	}()
 
 	var sha string
 	select {
@@ -577,13 +597,13 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 	}
 	inst := &instance{client: client, sha: sha, suspect: make(chan struct{}, 1)}
 	s.cur.Store(inst)
-	metrics.PIINERUp.Set(1)
-	s.setFirst(nil)
-	s.log.LogAttrs(ctx, slog.LevelInfo, "ner helper ready", slog.String("model_sha256", sha))
 	defer func() {
 		s.cur.Store(nil)
 		metrics.PIINERUp.Set(0)
 	}()
+	metrics.PIINERUp.Set(1)
+	s.setFirst(nil)
+	s.log.LogAttrs(ctx, slog.LevelInfo, "ner helper ready", slog.String("model_sha256", sha))
 
 	ticker := time.NewTicker(s.opts.ProbeInterval)
 	defer ticker.Stop()
@@ -696,7 +716,8 @@ func eachLine(r io.Reader, fn func(line string)) {
 		if isPrefix {
 			continue
 		}
-		fn(string(buf))
+		// Reading goes on after a failed line, so the helper never blocks.
+		recovery.Run(nil, "pii.ner_helper_output", func() { fn(string(buf)) })
 		buf = buf[:0]
 	}
 }

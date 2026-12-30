@@ -1676,6 +1676,15 @@ func (a *Application) reloadForLicense(ctx context.Context) {
 	}
 }
 
+// ensureAfter returns a hook that runs reload and then ensure. ensure runs even
+// if reload panics; the panic goes on to the caller.
+func ensureAfter(reload func(context.Context), ensure func(context.Context)) func(context.Context) {
+	return func(ctx context.Context) {
+		defer ensure(ctx)
+		reload(ctx)
+	}
+}
+
 // licenseChangedHere applies a license change that started on this instance
 // (renewal, expiry, end of a trial) and tells the other instances to sync.
 func (a *Application) licenseChangedHere(ctx context.Context) {
@@ -1943,10 +1952,9 @@ func (a *Application) Start() error {
 
 		// Registered after the heartbeat so it stops first and cannot start a
 		// heartbeat again during shutdown.
-		syncCfg.OnAdopt = func(ctx context.Context) {
-			a.reloadForLicense(ctx)
+		syncCfg.OnAdopt = ensureAfter(a.reloadForLicense, func(ctx context.Context) {
 			hb.Ensure(ctx, a.licHolder.Key())
-		}
+		})
 		a.stopFuncs = append(a.stopFuncs, license.StartSync(a.licHolder, syncCfg))
 	}
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
@@ -243,7 +244,10 @@ func (s *Service) refresh(ctx context.Context, server *db.MCPServer, userID, rej
 	ch := s.refreshFlight.DoChan(key, func() (any, error) {
 		fctx, cancel := context.WithTimeout(flightCtx, s.leaseTTL+refreshWait)
 		defer cancel()
-		return s.doRefresh(fctx, server, userID, rejected, want, epoch)
+		// The callback runs on a goroutine of singleflight's own.
+		return recovery.Value(s.log, "mcp.oauth_refresh", func() (string, error) {
+			return s.doRefresh(fctx, server, userID, rejected, want, epoch)
+		})
 	})
 	select {
 	case <-ctx.Done():

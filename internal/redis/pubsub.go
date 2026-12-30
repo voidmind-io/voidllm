@@ -6,6 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // Channel name constants for cache invalidation pub/sub. These are the
@@ -98,6 +100,6 @@ func (c *Client) SubscribeInvalidations(ctx context.Context, log *slog.Logger, h
 		if len(ch) > len(c.keyPrefix) {
 			ch = ch[len(c.keyPrefix):]
 		}
-		handler(ch, msg.Payload)
+		recovery.Run(log, "redis.invalidation", func() { handler(ch, msg.Payload) })
 	}
 }

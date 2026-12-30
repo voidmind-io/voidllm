@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // CacheSettingKey is the settings table key holding the last refreshed
@@ -193,7 +195,12 @@ func (m *Manager) RefreshOnce(ctx context.Context) {
 	m.mu.Unlock()
 
 	now := m.opts.Now()
-	cat, newETag, err := m.client.Build(ctx, m.cur.Load(), etag, now)
+	// A recovered fetch is a failed refresh: the previous catalog stays.
+	var newETag string
+	cat, err := recovery.Value(m.opts.Log, "pricing.refresh", func() (cat *Catalog, err error) {
+		cat, newETag, err = m.client.Build(ctx, m.cur.Load(), etag, now)
+		return cat, err
+	})
 
 	m.mu.Lock()
 	m.lastAt = now.UTC()

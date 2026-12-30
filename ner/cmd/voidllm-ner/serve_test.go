@@ -32,6 +32,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/licensetest"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/ner/internal/labels"
 	"github.com/voidmind-io/voidllm/ner/internal/model"
 	"github.com/voidmind-io/voidllm/ner/internal/spans"
@@ -583,6 +584,24 @@ func TestPermanentModelFailureEndsServe(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 		})
+	}
+}
+
+// A model load that fails without a result ends the helper with an error.
+func TestModelLoadRecovers(t *testing.T) {
+	f := newFixture(t)
+	f.deps.open = func(context.Context, model.Config) (*model.Loaded, error) { panic("content") }
+	f.args = append(f.args, "-listen", "127.0.0.1:0")
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	logs := &safeBuffer{}
+	err := serve(ctx, f.args, f.deps, slog.New(slog.NewJSONHandler(logs, nil)))
+	if !errors.Is(err, recovery.ErrRecovered) {
+		t.Fatalf("err = %v, want ErrRecovered", err)
+	}
+	got := logs.String()
+	if !strings.Contains(got, `"place":"ner.model_load"`) || strings.Contains(got, "content") {
+		t.Errorf("logs = %s", got)
 	}
 }
 

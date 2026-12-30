@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // DefaultExpiryCheckInterval is how often the expiry watcher inspects the
@@ -131,13 +133,17 @@ func StartExpiryWatcher(holder *Holder, cfg ExpiryWatcherConfig) func() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		CheckExpiry(ctx, holder, cfg)
+		check := func() {
+			// A check that panics is logged, and the next one still comes.
+			recovery.Run(cfg.Log, "license.expiry", func() { CheckExpiry(ctx, holder, cfg) })
+		}
+		check()
 		ticker := time.NewTicker(cfg.Interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				CheckExpiry(ctx, holder, cfg)
+				check()
 			case <-ctx.Done():
 				return
 			}

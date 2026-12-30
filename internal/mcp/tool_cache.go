@@ -12,6 +12,8 @@ import (
 
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // ToolStore persists and retrieves tool schemas from a backing store (typically
@@ -700,6 +702,7 @@ func (tc *ToolCache) fetchAndPublish(ctx context.Context, serverID string) (*cac
 		// releasing storeMu in between is what makes the post-Save recheck
 		// safe from ever discarding a newer, legitimately-saved listing.
 		tc.storeMu.Lock()
+		defer tc.storeMu.Unlock()
 		tc.mu.RLock()
 		stillCurrent := tc.generations[serverID] == startGen
 		tc.mu.RUnlock()
@@ -744,7 +747,6 @@ func (tc *ToolCache) fetchAndPublish(ctx context.Context, serverID string) (*cac
 			slog.Default().LogAttrs(ctx, slog.LevelDebug, "mcp: skipping tool store write superseded by a concurrent invalidation",
 				slog.String("server_id", serverID))
 		}
-		tc.storeMu.Unlock()
 	}
 	return entry, nil
 }
@@ -894,7 +896,8 @@ const maxConcurrentToolsListFetches = 4
 // entry and error: fetched is a property of what the round itself did, not
 // of which caller happens to be asking.
 func (tc *ToolCache) sharedFetch(ctx context.Context, serverID string, force bool) (entry *cacheEntry, fetched bool, err error) {
-	ch := tc.sf.DoChan(serverID, func() (any, error) {
+	// The callback runs on a goroutine of singleflight's own.
+	ch := tc.sf.DoChan(serverID, recovery.Wrap(nil, "mcp.tool_list_fetch", func() (any, error) {
 		if !force {
 			tc.mu.RLock()
 			e, ok := tc.entries[serverID]
@@ -924,7 +927,7 @@ func (tc *ToolCache) sharedFetch(ctx context.Context, serverID string, force boo
 			return nil, err
 		}
 		return sharedFetchOutcome{entry: e, fetched: true}, nil
-	})
+	}))
 	if hook := sharedFetchJoinedHookForTest.Load(); hook != nil {
 		// Test-only synchronization point — see this hook's own doc. Never
 		// set outside a test; nil in every production build's actual

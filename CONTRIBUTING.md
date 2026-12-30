@@ -6,7 +6,7 @@ Thank you for your interest in contributing to VoidLLM! This guide will help you
 
 ### Prerequisites
 
-- Go 1.26.12+
+- Go 1.27.5+
 - Node.js 20.19+ or 22.12+ (for UI development)
 - Docker (optional, for Postgres/Redis)
 

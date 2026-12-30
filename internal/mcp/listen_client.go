@@ -196,6 +196,9 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 	// able to tear down THIS request specifically, without depending on — or
 	// affecting — whatever deadline or cancellation ctx itself carries.
 	streamCtx, streamCancel := context.WithCancel(ctx)
+	// Deferred, like the closes below, so that every way out of the attempt
+	// releases the request, a panic included.
+	defer streamCancel()
 	req = req.WithContext(streamCtx)
 
 	// idleFired distinguishes "the idle timer tore this stream down" from
@@ -205,8 +208,8 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 	// below as its onIdle argument ONLY, never as closeCancel — see that
 	// constructor's own doc — so this is now a STRUCTURAL guarantee, not one
 	// that merely happens to hold because of this function's own return
-	// order: idleTimeoutReader's Close (invoked for every return path via the
-	// deferred body.Close() below, or explicitly in the non-SSE branch) calls
+	// order: idleTimeoutReader's Close (run by the deferred close of the
+	// response below, on every return path) calls
 	// a separate, plain streamCancel instead, which never touches idleFired
 	// at all. An atomic.Bool, not a plain bool: cancelForIdle runs on the
 	// idle timer's own goroutine (time.AfterFunc — see newIdleTimeoutReader),
@@ -229,12 +232,15 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 
 	resp, err := t.streamClient.Do(req)
 	if err != nil {
-		streamCancel()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
 		return fmt.Errorf("subscriptions/listen: transport: %w", redactRequestError(t.postTarget(b), err))
 	}
+	// open releases the response: its body, or the reader wrapped around it,
+	// which closes the body.
+	var open io.Closer = resp.Body
+	defer func() { open.Close() }() //nolint:errcheck // nothing to do about a failing close of a finished attempt
 
 	// Checked before anything else about the response, exactly like
 	// Forward's identical call site (http_transport.go) — see
@@ -242,14 +248,10 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 	// to Listen too, even though Listen never relays bytes to a downstream
 	// client the way Forward does.
 	if hasUnsolicitedContentEncoding(resp.Header) {
-		resp.Body.Close() //nolint:errcheck // best-effort close; the body was never read
-		streamCancel()
 		return errUnsolicitedContentEncoding
 	}
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		resp.Body.Close() //nolint:errcheck // best-effort close; the body was never read
-		streamCancel()
 		return ErrListenUnsupported
 	}
 
@@ -263,18 +265,15 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 		// Content-Type and then stalls or drips could pin this goroutine open
 		// forever — ctx itself may carry no deadline at all here (see
 		// runListener's own context.Background()-derived ctx, listen_manager.go).
-		// closeCancel is streamCancel, not cancelForIdle: the body.Close()
-		// calls below (both the readErr and success paths) must never mark
-		// idleFired themselves — only the timer's own onIdle firing may (see
-		// idleFired's own doc above).
+		// closeCancel is streamCancel, not cancelForIdle: the deferred
+		// close must never mark idleFired itself; only the timer's own
+		// onIdle firing may (see idleFired's own doc above).
 		body := newIdleTimeoutReader(resp.Body, t.streamIdleTimeout, cancelForIdle, streamCancel)
+		open = body
 		raw, readErr := io.ReadAll(io.LimitReader(body, rawPostMaxBodyBytes+1))
 		if readErr != nil {
-			err := classifyErr(readErr)
-			body.Close() //nolint:errcheck // Close's own error carries no actionable information here; err above already reflects the read failure
-			return err
+			return classifyErr(readErr)
 		}
-		body.Close() //nolint:errcheck // Close's own error carries no actionable information here; the body has already been fully consumed
 		if int64(len(raw)) > rawPostMaxBodyBytes {
 			return fmt.Errorf("subscriptions/listen: response body exceeds %d byte limit", rawPostMaxBodyBytes)
 		}
@@ -283,8 +282,6 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 		}
 		return errListenUnexpectedResponse
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		resp.Body.Close() //nolint:errcheck // best-effort close; the body was never read
-		streamCancel()
 		return errListenUnexpectedResponse
 	}
 
@@ -292,12 +289,12 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 	// owns reading it to completion (or to idle/ctx/failure) before
 	// returning — unlike Forward, nothing is ever handed back to a caller to
 	// read incrementally itself. closeCancel is streamCancel, not
-	// cancelForIdle: the deferred body.Close() below runs on EVERY return
+	// cancelForIdle: the deferred close above runs on EVERY return
 	// path, including a perfectly ordinary one (a graceful end, an
 	// ErrListenNotHonored ack, ...), and must never mark idleFired itself —
 	// see idleFired's own doc above.
 	body := newIdleTimeoutReader(resp.Body, t.streamIdleTimeout, cancelForIdle, streamCancel)
-	defer body.Close() //nolint:errcheck // Close's own error carries no actionable information here
+	open = body
 
 	reader := newSSEEventReader(body)
 
