@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/internal/transporterr"
 	"github.com/voidmind-io/voidllm/ner/internal/harden"
 	"github.com/voidmind-io/voidllm/ner/internal/licensing"
@@ -363,7 +364,10 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 	loading := make(chan loadResult, 1)
 	go func() {
 		start := time.Now()
-		loaded, err := loadModel(ctx, o, catalog, deps, log)
+		// A load that fails this way ends the helper like any failed load.
+		loaded, err := recovery.Value(log, "ner.model_load", func() (*model.Loaded, error) {
+			return loadModel(ctx, o, catalog, deps, log)
+		})
 		if err == nil {
 			srv.SetModel(server.Model{Detector: loaded.Detector, ID: loaded.ID, SHA256: loaded.SHA256, Labels: loaded.Labels, Device: o.cfg.Device.Name()})
 			log.LogAttrs(ctx, slog.LevelInfo, "model loaded",

@@ -37,6 +37,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/internal/shutdown"
 	"github.com/voidmind-io/voidllm/internal/usage"
 	"github.com/voidmind-io/voidllm/pkg/sanitize"
@@ -1958,14 +1959,92 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 		defer trackDone()
 		defer cancelUpstream()
 
+		extractor := &streamUsageExtractor{}
+		// nat observes native Messages/Responses streams: usage and the
+		// format-specific terminal event. It is nil for every other format.
+		var nat *nativeStream
+		if format.native() {
+			nat = &nativeStream{format: format}
+		}
+
+		var ttftMS *int
+		// streamIncomplete is true when the streaming loop ended without a clean
+		// [DONE] sentinel (abort or truncation, not a client disconnect). The usage
+		// event for an incomplete stream is logged with http.StatusBadGateway so
+		// that the record accurately reflects the stream was not successful, while
+		// still capturing the partial token counts that the upstream consumed.
+		streamIncomplete := false
+		// terminalSeen is true once the terminal event of the stream has been
+		// delivered, abortSent once an error event has been written, and recorded
+		// once the usage event is handed to the logger.
+		terminalSeen, abortSent, recorded := false, false, false
+		// clientDisconnected is true when a write to the client failed.
+		clientDisconnected := false
+		// nativeKind is the terminal classification of a native stream once
+		// its terminal event has been fully written to the client.
+		nativeKind := termNone
+		// answered is true while the event being forwarded as it came is a
+		// terminal one: all content of the answer is with the client, although
+		// the event may still be open. rawEventOpen, rawEventDataLines and
+		// rawEventHasDoneLine describe that event.
+		answered := false
+		rawEventOpen := false
+		rawEventDataLines := 0
+		rawEventHasDoneLine := false
+
+		// streamUsage returns the token counts of the stream. The counts seen
+		// on the lines stand in for an adapter that reports none or fails.
+		streamUsage := func() UsageInfo {
+			if nat != nil {
+				return nat.usage()
+			}
+			var ui UsageInfo
+			if adapter != nil {
+				recovery.Run(p.Log, "proxy.stream_usage", func() { ui = adapter.StreamUsage() })
+			}
+			// AzureAdapter.StreamUsage always returns zero because Azure uses
+			// the OpenAI SSE format and the extractor handles usage directly.
+			return mergeStreamUsage(ui, extractor.lastUsage)
+		}
+
+		// A panic while the stream is handled ends it like any other aborted
+		// stream: an error event unless one was written, a breaker failure and
+		// a usage event without success. Once the answer is complete it is not
+		// an abort. It is deferred before the body is opened, so that it also
+		// covers closing it. breaker is nil once an outcome has been recorded.
+		defer recovery.Handle(p.Log, "proxy.stream", func() {
+			if recorded {
+				return
+			}
+			complete := terminalSeen || answered
+			status := respStatusCode
+			piiCounts := filter.Counts()
+			if !complete || streamIncomplete || nativeKind == termFailed || nativeKind == termIncomplete {
+				status, piiCounts = http.StatusBadGateway, pii.TypeCounts{}
+			}
+			end := streamEnd{
+				format: format, complete: complete, terminalSeen: terminalSeen,
+				abortSent: abortSent, clientDisconnected: clientDisconnected,
+				rawEventOpen: rawEventOpen, rawEventData: rawEventDataLines > 0,
+				nativeKind: nativeKind, breaker: breaker,
+			}
+			if p.UsageLogger != nil {
+				end.logUsage = func() {
+					p.logUsageEvent(keyInfo, servedModel(model, usedDep), normalizeRerankScoreUsage(upstreamPath, streamUsage()),
+						int(time.Since(startTime).Milliseconds()), ttftMS, status, requestID, requestedModelName, piiCounts)
+				}
+			}
+			end.finish(p.Log, w)
+		})
+
 		// Adapters whose upstream is not SSE decode the wire format here so the
 		// scanner below always reads "data: ...\n\n" lines. The deferred Close
 		// targets the wrapper, which closes the underlying response body.
 		body := resp.Body
+		defer func() { body.Close() }() //nolint:errcheck // the stream is over either way
 		if bs, ok := adapter.(binaryStreamAdapter); ok {
 			body = bs.WrapStreamBody(body)
 		}
-		defer body.Close()
 
 		// Stream timeout: after maxStreamDuration, cancel the upstream
 		// request context. This causes the transport to tear down the
@@ -1980,13 +2059,6 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 		})
 		defer streamTimer.Stop()
 
-		extractor := &streamUsageExtractor{}
-		// nat observes native Messages/Responses streams: usage and the
-		// format-specific terminal event. It is nil for every other format.
-		var nat *nativeStream
-		if format.native() {
-			nat = &nativeStream{format: format}
-		}
 		scanner := bufio.NewScanner(body)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024) // up to 4MB per SSE line
 
@@ -2019,14 +2091,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			nativeRestorer = pii.NewNativeStreamRestorer(filter, nativePIIFormat(format))
 		}
 
-		var ttftMS *int
 		firstChunk := true
-		// streamIncomplete is true when the streaming loop ended without a clean
-		// [DONE] sentinel (abort or truncation — not a client disconnect). The usage
-		// event for an incomplete stream is logged with http.StatusBadGateway so
-		// that the record accurately reflects the stream was not successful, while
-		// still capturing the partial token counts that the upstream consumed.
-		streamIncomplete := false
 		// nativeOK is true when a native stream ended on its clean terminal event.
 		nativeOK := false
 
@@ -2066,10 +2131,9 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// and the abort event has already been emitted to the client. The
 			// post-loop error-event block must not emit a second event in this case.
 			adapterAborted := false
-			// clientDisconnected is true when a write to the client failed (the
-			// client hung up mid-stream). This is not an upstream fault and must
-			// NOT be recorded as a circuit-breaker failure.
-			clientDisconnected := false
+			// clientDisconnected (declared above) marks a client that hung up
+			// mid-stream. This is not an upstream fault and must NOT be recorded
+			// as a circuit-breaker failure.
 			// piiTotalInputBytes tracks the total raw bytes read from the upstream
 			// on the PII path. This guards against a malicious or malfunctioning
 			// upstream that sends an unbounded stream, exhausting proxy heap.
@@ -2098,11 +2162,10 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				return true
 			}
 
-			// terminalSeen is true when Push returns terminal=true (clean [DONE]
-			// received from the upstream). A stream that ends via EOF without
-			// ever seeing [DONE] is a truncated/incomplete response and must NOT
-			// be recorded as a circuit-breaker success.
-			terminalSeen := false
+			// terminalSeen becomes true when Push returns terminal=true (clean
+			// [DONE] received from the upstream). A stream that ends via EOF
+			// without ever seeing [DONE] is a truncated/incomplete response and
+			// must NOT be recorded as a circuit-breaker success.
 
 		piiScanLoop:
 			for scanner.Scan() {
@@ -2137,6 +2200,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 						adapterAborted = true
 						if !clientDisconnected {
 							writeStreamAbortEvent(w, "stream_transform_aborted")
+							abortSent = true
 						}
 						break piiScanLoop
 					}
@@ -2250,6 +2314,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				_ = w.WriteByte('\n')
 				_ = w.WriteByte('\n')
 				_ = w.Flush()
+				abortSent = true
 			}
 
 			if breaker != nil {
@@ -2272,6 +2337,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				default:
 					breaker.RecordSuccess()
 				}
+				breaker = nil
 			}
 			_ = w.Flush()
 		} else {
@@ -2303,14 +2369,6 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// not a completion. The loop then stops so later upstream activity
 			// cannot downgrade an already-completed stream.
 			plainAborted := false
-			clientDisconnected := false
-			terminalSeen := false
-			rawEventOpen := false
-			rawEventDataLines := 0
-			rawEventHasDoneLine := false
-			// nativeKind is the terminal classification of a native stream once
-			// its terminal event has been fully written to the client.
-			nativeKind := termNone
 			// policyAborted is true when nativeRestorer rejected the stream
 			// (protocol violation, pseudonym that cannot be restored safely, size
 			// cap). A content-free error event is written and nothing more.
@@ -2340,10 +2398,11 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 						p.Log.LogAttrs(context.Background(), slog.LevelWarn,
 							"streaming: adapter stream transform error; stream aborted fail-closed")
 						if writeStreamAbortEvent(w, "stream_transform_aborted") {
-							plainAborted = true
+							plainAborted, abortSent = true, true
 							streamIncomplete = true
 							if breaker != nil {
 								breaker.RecordFailure()
+								breaker = nil
 							}
 						} else {
 							// The abort event itself failed to reach the client —
@@ -2465,6 +2524,14 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 						clientDisconnected = true
 						break plainScanLoop
 					}
+					terminal := rawEventDataLines == 1 && rawEventHasDoneLine
+					if nat != nil {
+						terminal = nat.pending != termNone
+						if terminal {
+							nativeKind = nat.pending
+						}
+					}
+					answered = terminal
 				}
 
 				if len(line) == 0 {
@@ -2602,7 +2669,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				// content-free error event ends it; the breaker records it as
 				// neutral below.
 				if writeFormatPIIAbortEvent(w, format) {
-					streamIncomplete = true
+					streamIncomplete, abortSent = true, true
 				} else {
 					clientDisconnected = true
 				}
@@ -2638,7 +2705,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				// an event still open at EOF/error is explicitly closed above. The
 				// abort event therefore always starts at a fresh SSE event boundary.
 				if writeFormatAbortEvent(w, format, "stream_incomplete") {
-					streamIncomplete = true
+					streamIncomplete, abortSent = true, true
 				} else {
 					// The client turned out to already be gone by the time we
 					// tried to deliver the abort event — e.g. it disconnected
@@ -2692,22 +2759,12 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 					// reached [DONE] — treat as an upstream failure.
 					breaker.RecordFailure()
 				}
+				breaker = nil
 			}
 		}
 
 		if p.UsageLogger != nil {
-			var streamUI UsageInfo
-			if nat != nil {
-				streamUI = nat.usage()
-			} else if adapter != nil {
-				streamUI = adapter.StreamUsage()
-			}
-			// Fall back to the extractor when the adapter reports zero tokens.
-			// AzureAdapter.StreamUsage always returns zero because Azure uses
-			// the OpenAI SSE format and the extractor handles usage directly.
-			if nat == nil {
-				streamUI = mergeStreamUsage(streamUI, extractor.lastUsage)
-			}
+			streamUI := streamUsage()
 			if rep, ok := adapter.(usageAnomalyReporter); ok {
 				if zero, present := rep.ZeroInputUsageReported(); zero {
 					p.Log.LogAttrs(context.Background(), slog.LevelWarn, "upstream reported zero input tokens",
@@ -2741,6 +2798,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			if streamIncomplete || respStatusCode < 200 || respStatusCode >= 300 {
 				piiCounts = pii.TypeCounts{}
 			}
+			recorded = true
 			p.logUsageEvent(keyInfo, servedModel(model, usedDep), streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName, piiCounts)
 		}
 

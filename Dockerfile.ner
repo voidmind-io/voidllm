@@ -26,7 +26,7 @@ COPY ui/ ./
 RUN npm run build
 
 # Stage 2: Build the CGO-free Go binary (cross-compiles on build platform)
-FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:e48d0fb2a2d1aa6959b08cc4424ac6ec0f166af3812b6beec13b56dfc401c674 AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
 RUN apk add --no-cache git
@@ -76,6 +76,7 @@ COPY go.mod go.sum ./
 COPY ner/go.mod ner/go.sum ./ner/
 RUN cd ner && go mod download
 COPY internal/license/ ./internal/license/
+COPY internal/recovery/ ./internal/recovery/
 COPY internal/storedtime/ ./internal/storedtime/
 COPY internal/transporterr/ ./internal/transporterr/
 COPY internal/pii/ner/modelstore/ ./internal/pii/ner/modelstore/

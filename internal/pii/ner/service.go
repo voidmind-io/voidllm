@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/metrics"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // Limits of one helper call. Larger batches are split into several calls that
@@ -356,7 +357,10 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, m
 				<-sem
 				wg.Done()
 			}()
-			spans, err := s.callWaiting(ctx, client, sha, minScore, texts[r.from:r.to])
+			// A recovered call counts as failed: its texts were not checked.
+			spans, err := recovery.Value(nil, "pii.ner_detect", func() ([][]Span, error) {
+				return s.callWaiting(ctx, client, sha, minScore, texts[r.from:r.to])
+			})
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {

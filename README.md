@@ -318,7 +318,7 @@ For production deployments, connect the chart to a PostgreSQL and a Redis that y
 ### From Source
 
 ```bash
-# Prerequisites: Go 1.26.12+, Node 20.19+ (or 22.12+)
+# Prerequisites: Go 1.27.5+, Node 20.19+ (or 22.12+)
 cd ui && npm ci && npm run build && cd ..
 go run ./cmd/voidllm --config voidllm.yaml
 ```

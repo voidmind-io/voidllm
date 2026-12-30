@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // listenMinBackoff, listenMaxBackoff, listenUnsupportedRetry, and
@@ -461,7 +463,7 @@ func (m *ListenManager) spawnToolsChangedRefresh(listenerCtx context.Context, se
 func runOneToolsChangedRound(listenerCtx context.Context, serverID string, onToolsChanged func(ctx context.Context, serverID string)) {
 	ctx, cancel := context.WithTimeout(listenerCtx, listenToolsChangedRefreshTimeout)
 	defer cancel()
-	onToolsChanged(ctx, serverID)
+	recovery.Run(nil, "mcp.tools_changed_refresh", func() { onToolsChanged(ctx, serverID) })
 }
 
 // Stop cancels every currently running listener goroutine and blocks until
@@ -599,7 +601,10 @@ func runListener(ctx context.Context, serverID string, transport *HTTPTransport,
 
 		logger.LogAttrs(ctx, slog.LevelDebug, "mcp listen: connecting",
 			slog.String("server_id", serverID))
-		err := transport.Listen(ctx, onAck, notifyToolsChanged)
+		// A failed round is retried with backoff like any transport error.
+		_, err := recovery.Value(logger, "mcp.listen_stream", func() (struct{}, error) {
+			return struct{}{}, transport.Listen(ctx, onAck, notifyToolsChanged)
+		})
 
 		if exitIfCtxDone() {
 			return

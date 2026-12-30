@@ -11,6 +11,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // reloadTimeout bounds a single background key cache load.
@@ -190,7 +191,11 @@ func (r *Reloader) run(call *reloadCall) {
 
 	for call != nil {
 		ctx, cancel := context.WithTimeout(r.ctx, reloadTimeout)
-		call.err = r.load(ctx)
+		// A load that panics ends like a failed one: its waiters are released
+		// and the next trigger loads again.
+		_, call.err = recovery.Value(r.log, "auth.key_reload", func() (struct{}, error) {
+			return struct{}{}, r.load(ctx)
+		})
 		cancel()
 		if call.err != nil {
 			// A load cut short by Stop is expected and not worth an error.

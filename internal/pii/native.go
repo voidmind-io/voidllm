@@ -243,9 +243,7 @@ func anonymizeNativeFields(format NativeFormat, body []byte, detectors []Detecto
 		return nil, err
 	}
 	if !touched {
-		out := make([]byte, len(body))
-		copy(out, body)
-		return out, nil
+		return unchanged(body), nil
 	}
 	out, err := doc.encode()
 	if err != nil {

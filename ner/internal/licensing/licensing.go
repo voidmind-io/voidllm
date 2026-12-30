@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 const (
@@ -279,21 +280,26 @@ func (l *License) watch(ctx context.Context, cfg Config, was bool) {
 		case <-ctx.Done():
 			return
 		case <-check.C:
-			if cfg.Reload != nil {
-				l.reload(ctx, cfg, &file)
-			}
-			if now := l.Entitled(); now != was {
-				was = now
-				if now {
-					cfg.Log.LogAttrs(ctx, slog.LevelInfo, "license is valid, name detection is served")
-				} else {
-					cfg.Log.LogAttrs(ctx, slog.LevelWarn, "license no longer covers this service, detect requests are refused")
+			// A failed check leaves the next one to try again.
+			recovery.Run(cfg.Log, "ner.license_check", func() {
+				if cfg.Reload != nil {
+					l.reload(ctx, cfg, &file)
 				}
-			}
+				if now := l.Entitled(); now != was {
+					was = now
+					if now {
+						cfg.Log.LogAttrs(ctx, slog.LevelInfo, "license is valid, name detection is served")
+					} else {
+						cfg.Log.LogAttrs(ctx, slog.LevelWarn, "license no longer covers this service, detect requests are refused")
+					}
+				}
+			})
 		case <-retry.C:
-			if key := l.holder.Key(); key != "" && !l.Entitled() {
-				l.heartbeat.Activated(ctx, key)
-			}
+			recovery.Run(cfg.Log, "ner.license_retry", func() {
+				if key := l.holder.Key(); key != "" && !l.Entitled() {
+					l.heartbeat.Activated(ctx, key)
+				}
+			})
 		}
 	}
 }

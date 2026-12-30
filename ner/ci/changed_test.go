@@ -118,7 +118,7 @@ func TestGate(t *testing.T) {
 		}
 	})
 	t.Run("the packages the helper links run", func(t *testing.T) {
-		for _, path := range []string{"go.mod", "go.sum", "internal/license/verify.go", "internal/licensetest/licensetest.go", "internal/storedtime/storedtime.go", "internal/transporterr/transporterr.go", "internal/pii/ner/modelstore/fetch.go"} {
+		for _, path := range []string{"go.mod", "go.sum", "internal/license/verify.go", "internal/licensetest/licensetest.go", "internal/recovery/recovery.go", "internal/storedtime/storedtime.go", "internal/transporterr/transporterr.go", "internal/pii/ner/modelstore/fetch.go"} {
 			work, base := repo(t)
 			write(t, work, path, "x\n")
 			commit(t, work)

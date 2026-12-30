@@ -30,6 +30,8 @@ const jitterShare = 0.1
 type beatState struct {
 	// failures counts the attempts without success.
 	failures int
+	// counted is set once the running attempt is among the failures.
+	counted bool
 	// slot is the retry slot this instance claimed for the running attempt,
 	// empty when it claimed none.
 	slot string
@@ -125,6 +127,7 @@ func (s *beatState) failed(ctx context.Context, cfg HeartbeatConfig, retryable b
 	if !retryable {
 		s.failures = max(s.failures, len(retrySchedule))
 	}
+	s.counted = true
 	delay := retryDelay(s.failures)
 	// Only the slot this instance claimed is moved: one that changed meanwhile
 	// belongs to another instance or was cleared for a new key.

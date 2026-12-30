@@ -20,6 +20,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/proxy"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // probeLevel identifies which probe produced a result so that the correct
@@ -439,6 +440,9 @@ func routingLatency(mh *ModelHealth) int64 {
 // atomically replaces the stored ModelHealth using copy-on-write. A target
 // that left the registry is neither probed nor stored.
 func (c *Checker) runOne(t probeTarget, level probeLevel) {
+	// The other targets of the round are still probed.
+	defer recovery.Handle(c.log, "health.model_probe", func() { c.markProbeFailed(t, level) })
+
 	if !c.registered(t) {
 		return
 	}
@@ -544,6 +548,36 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	updated.Status = deriveStatus(&updated)
 	c.results.Store(t.key, &updated)
 
+	updateMetrics(t.key, &updated)
+}
+
+// markProbeFailed stores t as unhealthy, checked now, after a probe at level
+// failed without a result. A target that left the registry is not stored.
+func (c *Checker) markProbeFailed(t probeTarget, level probeLevel) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if !c.registered(t) {
+		return
+	}
+
+	updated := ModelHealth{ModelName: t.key}
+	if old, ok := c.results.Load(t.key); ok {
+		updated = *old.(*ModelHealth)
+	}
+	failed, reason := false, "health probe failed"
+	switch level {
+	case levelHealth:
+		updated.HealthOK, updated.HealthError = &failed, reason
+	case levelModels:
+		updated.ModelsOK, updated.ModelsError = &failed, reason
+	case levelFunctional:
+		updated.FunctionalOK, updated.FunctionalError = &failed, reason
+	}
+	updated.LastCheck = time.Now().UTC().Truncate(time.Second)
+	updated.LastError = deriveLastError(&updated)
+	updated.Status = deriveStatus(&updated)
+	c.results.Store(t.key, &updated)
 	updateMetrics(t.key, &updated)
 }
 

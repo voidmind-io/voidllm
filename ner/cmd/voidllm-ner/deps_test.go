@@ -16,6 +16,7 @@ func TestOnlyLeafPackagesOfVoidLLM(t *testing.T) {
 	allowed := []string{
 		module + "internal/license",
 		module + "internal/pii/ner/modelstore",
+		module + "internal/recovery",
 		module + "internal/storedtime",
 		module + "internal/transporterr",
 	}
