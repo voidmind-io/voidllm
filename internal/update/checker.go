@@ -16,13 +16,16 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 const (
 	githubReleasesURL = "https://api.github.com/repos/voidmind-io/voidllm/releases/latest"
 	defaultInterval   = 24 * time.Hour
-	initialDelay      = 5 * time.Minute
 )
+
+// initialDelay is how long after the start the first check runs.
+var initialDelay = 5 * time.Minute
 
 // SettingsReadWriter provides read/write access to the settings table.
 type SettingsReadWriter interface {
@@ -78,14 +81,15 @@ func (c *Checker) Start() func() {
 			return
 		}
 
-		c.check()
+		check := func() { recovery.Run(c.log, "update.check", c.check) }
+		check()
 
 		ticker := time.NewTicker(defaultInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				c.check()
+				check()
 			case <-done:
 				return
 			}

@@ -28,6 +28,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/proxy"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 const (
@@ -228,7 +229,10 @@ func (r *Refresher) stale(name string, fp fingerprint) bool {
 // the entry changed.
 func (r *Refresher) refreshEntry(ctx context.Context, m proxy.Model, fp fingerprint) {
 	targets := probeTargets(m)
-	ids, err := r.fetchAll(ctx, targets, m.Type)
+	// A recovered fetch is handled like any failed one.
+	ids, err := recovery.Value(r.log, "upstreammodels.fetch", func() ([]string, error) {
+		return r.fetchAll(ctx, targets, m.Type)
+	})
 	if ctx.Err() != nil {
 		return
 	}

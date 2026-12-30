@@ -19,6 +19,7 @@ import (
 	"github.com/fastschema/qjs"
 
 	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // sandboxScript removes dangerous global objects exposed by QuickJS's std and
@@ -406,7 +407,8 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		if params.OnToolResult != nil && len(unwrapped) <= maxCaptureSize {
 			captured := make(jsonx.RawMessage, len(unwrapped))
 			copy(captured, unwrapped)
-			go params.OnToolResult(entry.alias, entry.tool, captured)
+			alias, tool := entry.alias, entry.tool
+			go recovery.Run(nil, "mcp.tool_result_hook", func() { params.OnToolResult(alias, tool, captured) })
 		}
 		rec := make([]byte, 0, len(unwrapped)+24)
 		rec = append(rec, `{"ok":true,"value":`...)

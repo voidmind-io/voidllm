@@ -19,6 +19,7 @@ func TestDependencyAllowList(t *testing.T) {
 		"github.com/golang-jwt/jwt/v5",
 		"github.com/google/uuid",
 		"github.com/voidmind-io/voidllm/internal/license",
+		"github.com/voidmind-io/voidllm/internal/recovery",
 		"github.com/voidmind-io/voidllm/internal/storedtime",
 		"github.com/voidmind-io/voidllm/internal/transporterr",
 	}

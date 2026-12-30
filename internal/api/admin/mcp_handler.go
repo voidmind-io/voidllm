@@ -12,6 +12,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // metaProtocolVersionKey is the params._meta key the 2026-07-28 revision
@@ -254,6 +255,13 @@ func (h *Handler) handleMCPListenStream(c fiber.Ctx, server *mcp.Server, listen 
 	writeDeadline := mcpListenWriteDeadline
 
 	return c.SendStreamWriter(func(w *bufio.Writer) {
+		defer recovery.Handle(h.Log, "mcp.listen_response", func() {
+			// Without the end of the chunked body the caller cannot take the
+			// stream for one that ended on purpose.
+			if conn != nil {
+				_ = conn.Close() // the stream is given up either way
+			}
+		})
 		defer listen.Sub.Unregister()
 
 		setListenWriteDeadline(conn, writeDeadline)

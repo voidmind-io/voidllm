@@ -34,9 +34,7 @@ func requestDocument(body []byte) (jsonx.RawMessage, bool) {
 	if !stdjson.Valid(body) {
 		return nil, false
 	}
-	if !utf8.Valid(body) {
-		body = correctUTF8(body)
-	}
+	body = jsonx.ValidUTF8(body)
 	// Member positions are 32 bit, with one bit spare.
 	if len(body) > math.MaxInt32 {
 		return nil, false
@@ -55,22 +53,6 @@ func requestDocument(body []byte) (jsonx.RawMessage, bool) {
 	start := skipSpace(body, 0)
 	end := skipValue(body, start)
 	return body[start:end:end], true
-}
-
-// correctUTF8 returns a copy of b with each byte that is not part of a valid
-// UTF-8 sequence replaced by U+FFFD.
-func correctUTF8(b []byte) []byte {
-	out := make([]byte, 0, len(b))
-	for i := 0; i < len(b); {
-		r, n := utf8.DecodeRune(b[i:])
-		if r == utf8.RuneError && n == 1 {
-			out = utf8.AppendRune(out, utf8.RuneError)
-		} else {
-			out = append(out, b[i:i+n]...)
-		}
-		i += n
-	}
-	return out
 }
 
 // isSpace reports whether c is JSON whitespace.

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 const (
@@ -356,7 +358,8 @@ func StartSync(holder *Holder, cfg SyncConfig) func() {
 			case <-ctx.Done():
 				return
 			}
-			Sync(ctx, holder, cfg)
+			// A failed round leaves the next one to try again.
+			recovery.Run(cfg.Log, "license.sync", func() { Sync(ctx, holder, cfg) })
 		}
 	}()
 	return func() {

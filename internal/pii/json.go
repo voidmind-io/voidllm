@@ -1,6 +1,7 @@
 package pii
 
 import (
+	"bytes"
 	"errors"
 	"regexp"
 	"sort"
@@ -598,12 +599,9 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	}
 
 	if !touched {
-		// No modifications: return a fresh copy of the original (not the
-		// re-serialized doc) to preserve byte-for-byte fidelity and avoid
-		// a pointless round-trip.
-		out := make([]byte, len(body))
-		copy(out, body)
-		return out, nil
+		// No modifications: a copy of the original, not the re-serialized
+		// doc, keeps a valid body byte-identical.
+		return unchanged(body), nil
 	}
 
 	out, err := doc.encode()
@@ -611,6 +609,13 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 		return nil, errors.New("pii: request body could not be processed for anonymization")
 	}
 	return out, nil
+}
+
+// unchanged returns a copy of a body in which nothing was replaced, as the
+// filter read it: invalid UTF-8 is corrected like it was for reading, so that
+// the upstream gets the text that was scanned. A valid body is copied as it is.
+func unchanged(body []byte) []byte {
+	return bytes.Clone(jsonx.ValidUTF8(body))
 }
 
 // errNotScannable is the error of the chat request walkers below. It never

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/metrics"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
@@ -389,7 +390,7 @@ func (r *remoteBackend) loop(ctx context.Context) {
 					"pii ner service needs an enterprise license; requests that need detection are refused")
 			}
 		}
-		r.probe(ctx, history)
+		r.probeOnce(ctx, history)
 		wait := r.opts.ProbeInterval
 		if _, _, ready := r.current(); ready {
 			delay = r.opts.BackoffMin
@@ -494,6 +495,20 @@ func (r *remoteBackend) probe(ctx context.Context, h *probeHistory) {
 		return
 	}
 	r.publish(ctx, since, &instance{client: &client, sha: info.sha}, "", "")
+}
+
+// probeOnce runs one probe. A probe that fails without a result takes the
+// service down: detection is refused until a later probe succeeds. As for any
+// result of a probe, a refusal that came in meanwhile stands.
+func (r *remoteBackend) probeOnce(ctx context.Context, h *probeHistory) {
+	r.mu.RLock()
+	since := r.refusals
+	r.mu.RUnlock()
+	if !recovery.Run(r.log, "pii.ner_service_probe", func() { r.probe(ctx, h) }) {
+		recovery.Run(r.log, "pii.ner_service_probe", func() {
+			r.publish(ctx, since, nil, reasonInvalidResponse, "")
+		})
+	}
 }
 
 // fail records a failed probe under its fixed reason.

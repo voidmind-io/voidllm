@@ -8,6 +8,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/metrics"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // MCPServerHealth holds the most recent health state for a single registered
@@ -231,6 +232,24 @@ func (c *MCPHealthChecker) runAll() {
 	})
 }
 
+// markProbeFailed records t as unhealthy after a probe that could not finish,
+// so that an older healthy result does not stay in place.
+func (c *MCPHealthChecker) markProbeFailed(t MCPServerTarget) {
+	h := MCPServerHealth{ServerID: t.ID, ServerName: t.Name, Alias: t.Alias, Personal: t.Personal, RequiresSignIn: t.PerUserAuth}
+	// The server is described as it is now; what earlier probes measured stays.
+	if old, ok := c.results.Load(t.ID); ok {
+		prev := old.(*MCPServerHealth)
+		h.LatencyMs, h.ToolCount = prev.LatencyMs, prev.ToolCount
+	}
+	h.Status = "unhealthy"
+	h.LastError = "health probe failed"
+	h.LastCheck = time.Now().UTC().Truncate(time.Second)
+	c.results.Store(t.ID, &h)
+	if !t.Personal {
+		updateMCPMetrics(t.Name, t.Alias, &h)
+	}
+}
+
 // runOne resolves t's transport via transportFor and, when found, probes it
 // with ListTools, storing the result using copy-on-write to avoid data races
 // with concurrent readers.
@@ -245,6 +264,8 @@ func (c *MCPHealthChecker) runAll() {
 // it broken. The next probe cycle tries again once the transport cache has
 // caught up.
 func (c *MCPHealthChecker) runOne(t MCPServerTarget) {
+	defer recovery.Handle(c.log, "health.mcp_probe", func() { c.markProbeFailed(t) })
+
 	transport, ok := c.transportFor(t.ID)
 	if !ok {
 		c.log.LogAttrs(context.Background(), slog.LevelDebug, "mcp health probe skipped: transport not cached yet",

@@ -20,6 +20,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
@@ -48,6 +49,8 @@ const (
 	codeAttemptsExhausted = "attempts_exhausted"
 	// codeChannelLoad is recorded when the channel could not be loaded.
 	codeChannelLoad = "channel_load"
+	// codeDeliveryFailed is recorded when the delivery itself failed.
+	codeDeliveryFailed = "delivery_failed"
 )
 
 // defaultBackoff are the waits before the second and third attempt.
@@ -419,7 +422,15 @@ func (s *Service) worker() {
 			case s.wake <- struct{}{}:
 			default:
 			}
-			s.deliver(ev, token)
+			// A delivery that fails this way counts as an attempt, also when it
+			// failed before the request, so it cannot repeat without end. The
+			// count never passes the maximum, and an outcome that was recorded
+			// already stays as it is.
+			if !recovery.Run(s.log, "alerts.delivery", func() { s.deliver(ev, token) }) {
+				recovery.Run(s.log, "alerts.delivery", func() {
+					s.failAttempt(ev, token, min(ev.Attempts+1, maxAttempts), codeDeliveryFailed)
+				})
+			}
 		}
 		select {
 		case <-s.pickCtx.Done():

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
+	"github.com/voidmind-io/voidllm/internal/recovery"
 )
 
 // Backoff of the background model resolution after a registry error.
@@ -55,7 +56,7 @@ func (l *deferredLoader) run(ctx context.Context, sup *Supervisor, resolve Model
 	}
 	delay := backoff
 	for {
-		m, err := resolve(ctx)
+		m, err := recovery.Value(log, "pii.ner_model_resolve", func() (modelstore.ResolvedModel, error) { return resolve(ctx) })
 		if err == nil {
 			sup.opts.ModelDir = m.Dir
 			sup.opts.ModelFile = m.ONNXFile
@@ -74,7 +75,7 @@ func (l *deferredLoader) run(ctx context.Context, sup *Supervisor, resolve Model
 			return
 		}
 		reason := resolveReason(err)
-		if !errors.Is(err, modelstore.ErrRegistry) {
+		if !errors.Is(err, modelstore.ErrRegistry) && !errors.Is(err, recovery.ErrRecovered) {
 			log.LogAttrs(ctx, slog.LevelError, "ner model unavailable; pii detection stays unavailable",
 				slog.String("reason", reason))
 			return
