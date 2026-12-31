@@ -2,6 +2,97 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [1.0.0] - 2027-01-01
+
+### Features
+- Open core: the core is licensed under Apache 2.0, the license check and code of the paid features under the VoidLLM Enterprise License (#529)
+- From 1.0 VoidLLM follows semantic versioning, with a written stability promise and a complete upgrade guide (#507, #530)
+- PII name detection (beta) with a model that runs on your own hardware: the `voidllm-ner` helper, models loaded as signed OCI artifacts and the `-ner` image; free in every edition (#427, #428, #429, #430, #431)
+- Name detection on an NVIDIA GPU (#465)
+- Name detection as a service of its own, as a sidecar or on another host (Enterprise, beta), with image and Helm chart support (#462, #463, #464)
+- Calls wait for a busy name detection helper instead of being refused; new metric `voidllm_pii_ner_wait_total` (#468)
+- PII policies per organization and team, statistics with counts only, Privacy tabs in the UI (from Pro on) (#446, #447, #449)
+- PII data protection report with CSV export, in English and German (from Pro on) (#450, #454)
+- Audit entries and trace spans for the PII filter (Enterprise) (#456)
+- Playground preview of what the provider receives (#433)
+- The PII rules need about a third less time than in 0.0.39 (benchmark with 2 KB and 20 KB texts) and half the memory on text with many findings, use less memory for large bodies and recognize more email addresses (#455, #509)
+- Own pages for models, MCP servers and API keys, with a question before unsaved changes are left (#474, #476, #477, #479)
+- Dashboard usable on phones and tablets (#457)
+- Complete MCP server list with scope and team; members see the servers they can use (#480, #481)
+- Team members connect their own account to team MCP servers with sign-in per user (#484)
+- New user keys belong to the chosen team (#482)
+- License page shows every feature with its plan and state; `GET /api/v1/license` returns `feature_catalog` and `trial_used` (#483, #487)
+- Pre-release channels alpha, beta and rc (#432)
+- All amounts are US dollars; `settings.currency` and the Helm value `config.settings.currency` are removed (#524)
+- Helm chart with a `values.schema.json`: Helm reports obvious mistakes in the values (#522)
+
+### Fixes
+- Saved models are tested with their stored API key, and the Playground sends no token limit unless one is typed (#519)
+- Databases created by 0.0.6 are repaired on upgrade and start again (#523)
+- A deployment that recovered after a streamed error is used again when the circuit breaker and a fallback model are on (#525)
+- The connection test no longer reports a redirect as success, and works for saved Vertex AI models and Gemini wildcard entries (#526)
+- Thinking tokens of Gemini and Vertex AI count as output tokens, so costs and budgets include them (#526)
+- Price suggestions check the deployments that serve a wildcard entry, and no list price is offered where there is none (#526)
+- Empty or blank model and deployment names are refused (#526)
+- Dashboard, cost and usage pages show a load error instead of $0.00 when statistics cannot be loaded (#526)
+- SQLite keeps its settings, such as foreign keys and the busy timeout, when a database connection is replaced (#527)
+- SSO: the new setting `settings.sso.allow_missing_email_verified` accepts providers that send no `email_verified` claim, and the Helm value `config.settings.sso.defaultOrg` takes effect (#528)
+- License changes apply at once to fallback, Redis budgets and the trial offer; fallbacks from `voidllm.yaml` take effect (#487)
+- All instances follow the current license, failed heartbeats are retried, a clock error no longer loses a license, and a paid key from the configuration replaces a stored trial (#466, #515)
+- A stored provider key stays with its provider and whole address (#485, #488, #514)
+- Deleted, renamed and deactivated models disappear on all instances without a restart; deactivated YAML models stay off (#514)
+- Requests and tokens are counted correctly when a rate limit window starts and after clock corrections (#486, #489)
+- MCP servers and stored secrets are removed with their organization, team or user, and deployment changes appear in the audit log (#461, #470)
+- Team admin rights come from the team membership (#448)
+- The proxy stays ready when a central name detection service is down, and a hung helper is restarted (#508)
+- UI: license plan, hourly 24h charts, copying and notifications over plain HTTP, the new key after rotation, focus, complete lists (#434, #435, #469, #475, #478, #500, #515)
+- Trace spans carry known endpoint names (#458)
+- Background work, such as the license check, alerts and Redis, continues after an error (#537)
+- Admin TLS startup reworked, documentation of streaming time limits corrected (#505)
+- Input and cache tokens of Anthropic streams are counted completely; costs of such requests can be higher than before (#521)
+
+### Security
+- Security hardening (#452, #459, #467, #499, #501, #502, #513, #514, #534, #537)
+
+### Dependencies
+- Go 1.27.5 (#537), OpenTelemetry 1.48.0 (#534)
+- aws-sdk-go-v2 1.51.1 (config 1.34.2, credentials 1.22.2, sts 1.57.2), go-oidc 3.22.0, go-redis 9.24.1, golang.org/x/crypto 0.62.0, golang.org/x/net 0.65.0, golang.org/x/oauth2 0.38.0, golang.org/x/text 0.45.0 (#436, #437, #490)
+- react-query 5.108.9, react-router-dom 7.18.8, es-toolkit, Node 26 build image (#438, #440, #453, #490)
+- Development and CI tools (#439, #441, #491, #493, #494, #496, #497, #498, #536)
+
+### License
+- The core is licensed under the Apache License 2.0, files marked `LicenseRef-VoidLLM-Enterprise` under the VoidLLM Enterprise License. Releases published under the Business Source License 1.1 stay under it; license keys keep working (#529)
+- Long-term license keys for installations without internet access (Enterprise Plus) are documented (#518)
+- Images and release archives ship LICENSE, NOTICE and the license texts of third-party code (#510, #517)
+
+### Upgrade notes
+Read [Upgrading to 1.0](docs/deployment/upgrading.md) before you upgrade.
+
+- **Back up first.** Migration `0038_deletion_cleanup` removes for good what earlier versions left behind after deletions, including stored credentials (#470).
+- **New database migrations** run at start. Downgrades are not supported.
+- **Docker volumes from 0.0.33 or older** need `chown -R 101:102` (#507).
+- **Currency:** if you had set another one than `USD`, check prices and cost limits. Recorded usage is not converted and counts as dollars; Helm drops the old value without a warning (#524).
+- **Changing the address or provider of a model** needs `api_key` in the same request. A `voidllm.yaml` entry without `api_key` loses the stored key when its address differs (#485, #488, #514).
+- **Organization role `team_admin` is gone**, and existing team admin entries on team memberships take effect (#448).
+- **Team keys and team service accounts** can no longer delete, activate, deactivate or move MCP servers (#513).
+- **Licensed installations** with a `fallback` in `voidllm.yaml` and `fallback_max_depth` above 0 start to fall back (#487).
+- **Deactivated YAML models** stay off after a restart (#514).
+- **Health probes** send no API key (#514).
+- **Costs** of Anthropic streams can be higher than before, because input and cache tokens are counted completely (#521).
+- **Costs** of Gemini and Vertex AI thinking models are higher, because thinking tokens count as output tokens (#526).
+- **Helm switches given as the string `"false"`** are off now; `persistence.enabled` and `postgresql.enabled` stop the rendering instead (#526).
+- **Helm with `config.settings.sso.defaultOrg`:** the value was ignored before. It must be the slug of an existing organization, or the first sign-in of new users fails (#528).
+- **Helm:** check your values file with `helm template` before the upgrade. The schema reports obvious mistakes, and unknown keys only under `pii` and `networkPolicy.egress.ner` (#522).
+- **Invites** of people who can no longer issue them have to be sent again (#502).
+- **Last system admin:** demoting or deleting the last one who can sign in, or removing their only membership, is refused with `409` (#502).
+- **Passwords:** when an admin sets a user's password, that user's sessions end; API keys keep working (#502).
+- **Audit log:** an entry carries the `org_id` of the organization that was changed; older entries are not rewritten (#502).
+- **License API:** `plan` is `pro` for Pro keys, and `custom_roles`, which was never a feature, is no longer listed (#435, #483).
+- **Several instances:** an old instance running next to new ones can write an older license key back; check System -> License afterwards (#466).
+- **PII filter:** more values are replaced and more requests refused, and the startup log line is now `pii filter enabled` (#499, #509).
+
+---
+
 ## [0.0.39] - 2026-12-20
 
 ### Features

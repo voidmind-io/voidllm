@@ -123,7 +123,7 @@ docker rm -v voidllm-doc
 
 ```bash
 curl http://localhost:8080/healthz
-# {"status":"ok","uptime_seconds":42,"version":"0.0.39"}
+# {"status":"ok","uptime_seconds":42,"version":"1.0.0"}
 ```
 
 Both images declare a Docker `HEALTHCHECK` that runs `voidllm healthcheck`. It sends `GET /healthz` to `127.0.0.1` on the proxy port with a 3 second timeout, does not follow redirects, prints one status line and exits 0 (healthy) or 1. It does not load or validate the configuration, so a missing encryption key or license file cannot make it fail. The port is, in this order: `-port`, else `server.proxy.port` read from the config file given with `-config`, `VOIDLLM_CONFIG`, `./voidllm.yaml` or `/etc/voidllm/voidllm.yaml` (a `${VAR}` reference in the port is expanded), else 8080. You can run it yourself: `docker exec voidllm voidllm healthcheck`.
