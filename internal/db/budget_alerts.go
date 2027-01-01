@@ -197,6 +197,7 @@ func (d *DB) CreateBudgetAlertChannel(ctx context.Context, orgID string, p Budge
 		return nil, fmt.Errorf("CreateBudgetAlertChannel: %w", err)
 	}
 	now := FormatTimestamp(time.Now())
+	var stored *BudgetAlertChannel
 	err = d.WithTx(ctx, func(tx Querier) error {
 		lock := d.newQueryArgs()
 		res, err := tx.ExecContext(ctx, "UPDATE organizations SET updated_at = updated_at WHERE id = "+lock.bind(orgID)+" AND deleted_at IS NULL", lock.args...)
@@ -226,20 +227,27 @@ func (d *DB) CreateBudgetAlertChannel(ctx context.Context, orgID string, p Budge
 		if _, err := tx.ExecContext(ctx, query, q.args...); err != nil {
 			return translateError(err)
 		}
-		return nil
+		// Read before the commit: a deletion of the org can run right after it.
+		stored, err = d.getBudgetAlertChannel(ctx, tx, orgID, p.ID)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("CreateBudgetAlertChannel: %w", err)
 	}
-	return d.GetBudgetAlertChannel(ctx, orgID, p.ID)
+	return stored, nil
 }
 
 // GetBudgetAlertChannel returns an active channel of the org, or ErrNotFound.
 func (d *DB) GetBudgetAlertChannel(ctx context.Context, orgID, id string) (*BudgetAlertChannel, error) {
+	return d.getBudgetAlertChannel(ctx, d.sql, orgID, id)
+}
+
+// getBudgetAlertChannel is GetBudgetAlertChannel on a pool or a transaction.
+func (d *DB) getBudgetAlertChannel(ctx context.Context, querier Querier, orgID, id string) (*BudgetAlertChannel, error) {
 	q := d.newQueryArgs()
 	query := "SELECT " + budgetAlertChannelColumns + " FROM budget_alert_channels" +
 		" WHERE id = " + q.bind(id) + " AND org_id = " + q.bind(orgID) + " AND deleted_at IS NULL"
-	ch, err := scanBudgetAlertChannel(d.sql.QueryRowContext(ctx, query, q.args...))
+	ch, err := scanBudgetAlertChannel(querier.QueryRowContext(ctx, query, q.args...))
 	if err != nil {
 		return nil, fmt.Errorf("GetBudgetAlertChannel %s: %w", id, translateError(err))
 	}
@@ -336,18 +344,27 @@ func (d *DB) UpdateBudgetAlertChannel(ctx context.Context, orgID, id string, u B
 		query += ", enabled = " + q.bind(boolToInt(*u.Enabled))
 	}
 	query += " WHERE id = " + q.bind(id) + " AND org_id = " + q.bind(orgID) + " AND deleted_at IS NULL"
-	res, err := d.sql.ExecContext(ctx, query, q.args...)
+	var stored *BudgetAlertChannel
+	err := d.WithTx(ctx, func(tx Querier) error {
+		res, err := tx.ExecContext(ctx, query, q.args...)
+		if err != nil {
+			return translateError(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		// Read before the commit: a deletion can run right after it.
+		stored, err = d.getBudgetAlertChannel(ctx, tx, orgID, id)
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("UpdateBudgetAlertChannel %s: %w", id, translateError(err))
+		return nil, fmt.Errorf("UpdateBudgetAlertChannel %s: %w", id, err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("UpdateBudgetAlertChannel %s rows affected: %w", id, err)
-	}
-	if n == 0 {
-		return nil, fmt.Errorf("UpdateBudgetAlertChannel %s: %w", id, ErrNotFound)
-	}
-	return d.GetBudgetAlertChannel(ctx, orgID, id)
+	return stored, nil
 }
 
 // DeleteBudgetAlertChannel soft-deletes an active channel, or returns
