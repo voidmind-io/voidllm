@@ -146,6 +146,8 @@ export default function MCPAccessTab() {
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => toggleServer(server.id)}
+                      // A change made during the save would be dropped when it succeeds.
+                      disabled={setAccess.isPending}
                       className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
                     />
                     <span className="text-sm text-text-primary flex-1 font-medium">

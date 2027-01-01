@@ -192,6 +192,8 @@ export default function ModelsAccessTab() {
                 stored={serverSet}
                 selected={selectedModels}
                 onToggle={toggleModel}
+                // A change made during the save would be dropped when it succeeds.
+                disabled={setAccess.isPending}
                 className="first:rounded-t-xl last:rounded-b-xl"
               />
             )}

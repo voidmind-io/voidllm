@@ -332,6 +332,48 @@ describe('saving an allowlist', () => {
   })
 
   it.each([
+    ['organization models', <ModelsAccessTab />, '/orgs/org-1/model-access', [/model-one/, /model-two/]],
+    ['team models', <TeamModelsTab />, '/orgs/org-1/teams/t1/model-access', [/model-one/, /model-two/]],
+    ['organization MCP servers', <MCPAccessTab />, '/orgs/org-1/mcp-access', [/Docs server/, /Search server/]],
+    ['team MCP servers', <TeamMCPAccessTab />, '/orgs/org-1/teams/t1/mcp-access', [/Docs server/, /Search server/]],
+  ])('%s: takes no change during a save and keeps the edits when it fails', async (_, element, path, names) => {
+    const [first, second] = names
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[path] = []
+    showTab(element)
+    const box = (name: RegExp) => screen.findByRole('checkbox', { name })
+    await userEvent.click(await box(first))
+
+    const server = globalThis.fetch
+    let fail = () => {}
+    const waiting = new Promise<void>((resolve) => (fail = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method !== 'PUT') return server(input, init)
+        await waiting
+        return { ok: false, status: 500, json: () => Promise.resolve({ error: { message: 'not saved' } }) }
+      }),
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await vi.waitFor(async () => expect(await box(second)).toBeDisabled())
+    expect(await box(first)).toBeDisabled()
+    await userEvent.click(await box(second))
+    await userEvent.click(await box(first))
+    expect(await box(first)).toBeChecked()
+    expect(await box(second)).not.toBeChecked()
+
+    await act(async () => fail())
+    expect(await screen.findByText('not saved')).toBeInTheDocument()
+    expect(await box(first)).toBeChecked()
+    expect(await box(second)).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    await userEvent.click(await box(second))
+    expect(await box(second)).toBeChecked()
+  })
+
+  it.each([
     ['models', useSetTeamModelAccess, ['team-model-access', 'org-1']],
     ['MCP servers', useSetTeamMCPAccess, ['mcp-access', 'team', 'org-1']],
   ])('of %s keeps the answer with the team it was sent for', async (_, useSave, key) => {

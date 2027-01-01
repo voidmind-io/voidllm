@@ -201,7 +201,8 @@ export default function TeamModelsTab() {
                 stored={serverSet}
                 selected={selectedModels}
                 onToggle={toggleModel}
-                disabled={!canEdit}
+                // A change made during the save would be dropped when it succeeds.
+                disabled={!canEdit || setAccess.isPending}
                 className="first:rounded-t-lg last:rounded-b-lg"
               />
             )}

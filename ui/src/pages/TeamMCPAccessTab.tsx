@@ -181,7 +181,8 @@ export default function TeamMCPAccessTab() {
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => toggleServer(server.id)}
-                        disabled={!canEdit}
+                        // A change made during the save would be dropped when it succeeds.
+                        disabled={!canEdit || setAccess.isPending}
                         className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
                       />
                       <span className="text-sm text-text-primary flex-1 font-medium">
