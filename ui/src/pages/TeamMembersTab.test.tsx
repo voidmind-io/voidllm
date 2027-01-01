@@ -101,6 +101,16 @@ describe('TeamMembersTab edit controls', () => {
     expect(within(dialog).getByRole('combobox', { name: 'Role' })).toBeInTheDocument()
   })
 
+  it('names the role picker of a row after its person', async () => {
+    stubFetch({ role: 'org_admin', teams: [] })
+    renderTab()
+    const picker = await screen.findByRole('combobox', { name: 'Role of Other' })
+    // The name is for screen readers only.
+    expect(screen.getByText('Role of Other')).not.toBeVisible()
+    await userEvent.click(picker)
+    expect(screen.getByRole('listbox', { name: 'Role of Other' })).toBeInTheDocument()
+  })
+
   it('shows edit controls for org admins', async () => {
     stubFetch({ role: 'org_admin', teams: [] })
     renderTab()

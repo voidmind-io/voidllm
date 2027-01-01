@@ -256,6 +256,36 @@ describe('OrgUsersPage — Limits column', () => {
   })
 })
 
+describe('OrgUsersPage — role pickers', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('names each picker after the person of its row, without asking for more', async () => {
+    setupFetchMock(defaultEntries(MOCK_ME_ADMIN, [MEMBER_UNLIMITED, MEMBER_WITH_LIMITS]))
+    renderOrgUsersPage()
+
+    expect(await screen.findByRole('combobox', { name: 'Role of Alice' })).toBeInTheDocument()
+    expect(await screen.findByRole('combobox', { name: 'Role of Bob' })).toBeInTheDocument()
+    const asked = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/v1/users/'))
+    expect(asked).toHaveLength(2)
+  })
+
+  it('has a name while the person is being read', async () => {
+    setupFetchMock(defaultEntries(MOCK_ME_ADMIN, [MEMBER_UNLIMITED]))
+    const server = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).includes('/api/v1/users/') ? new Promise<never>(() => {}) : server(input, init),
+      ),
+    )
+    renderOrgUsersPage()
+
+    expect(await screen.findByRole('combobox', { name: 'Role of this member' })).toBeInTheDocument()
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Tests: Edit limits visibility
 // ---------------------------------------------------------------------------

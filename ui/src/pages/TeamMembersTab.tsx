@@ -1,12 +1,13 @@
 import React, { useId, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Table } from '../components/ui/Table'
 import type { Column } from '../components/ui/Table'
 import { Dialog, ConfirmDialog } from '../components/ui/Dialog'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Select } from '../components/ui/Select'
+import { MemberRoleSelect } from '../components/features/MemberRoleSelect'
 import { StatCard } from '../components/ui/StatCard'
 import { TimeAgo } from '../components/ui/TimeAgo'
 import { useMe } from '../hooks/useMe'
@@ -197,6 +198,7 @@ function AddMemberDialog({
   const [role, setRole] = useState('member')
   const [userIdError, setUserIdError] = useState<string | undefined>()
 
+  const queryClient = useQueryClient()
   const addMember = useAddTeamMember(orgId, teamId)
   const { toast } = useToast()
   const optionList = useOrgMemberOptions(orgId, open)
@@ -224,6 +226,8 @@ function AddMemberDialog({
     }))
 
   function handleClose() {
+    // One request per member of the organization: none is wanted any more.
+    void queryClient.cancelQueries({ queryKey: ['org-member-options', orgId] })
     setUserId('')
     setRole('member')
     setUserIdError(undefined)
@@ -346,7 +350,8 @@ export default function TeamMembersTab() {
       render: (row) => {
         if (canManage && row.user_id !== me?.id) {
           return (
-            <Select
+            <MemberRoleSelect
+              userId={row.user_id}
               options={TEAM_ROLE_OPTIONS}
               value={row.role === 'team_admin' ? 'team_admin' : 'member'}
               onChange={(newRole) => {

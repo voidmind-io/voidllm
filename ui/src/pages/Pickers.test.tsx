@@ -407,6 +407,46 @@ describe('team member picker', () => {
     expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
   })
 
+  it('cancels the running requests when the dialog closes, and loads again when it opens', async () => {
+    const server = globalThis.fetch
+    const signals: AbortSignal[] = []
+    let holding = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string, init?: RequestInit) => {
+        if (!holding || !input.includes('/users/u2') || !init?.signal) return server(input, init)
+        const { signal } = init
+        signals.push(signal)
+        // Like fetch: no answer, and a rejection once the request is aborted.
+        return new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+      }),
+    )
+    show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+    const dialogPicker = () => within(screen.getByRole('dialog')).getByRole('combobox', { name: 'User' })
+    await userEvent.click(await button('Add Member'))
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    expect(signals[0].aborted).toBe(false)
+
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    expect(signals[0].aborted).toBe(true)
+
+    holding = false
+    await userEvent.click(await button('Add Member'))
+    await vi.waitFor(() => expect(dialogPicker()).toBeEnabled())
+    await open(dialogPicker())
+    expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}{Escape}')
+
+    // The complete list stays: the next opening offers it without reading it again.
+    const asked = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/users/u2')).length
+    const before = asked()
+    await userEvent.click(await button('Add Member'))
+    await vi.waitFor(() => expect(dialogPicker()).toBeEnabled())
+    await open(dialogPicker())
+    expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+    expect(asked()).toBe(before)
+  })
+
   it('leaves out someone who is on another page of the member table', async () => {
     const path = '/orgs/org-1/teams/t1/members'
     const before = LISTS[path]
