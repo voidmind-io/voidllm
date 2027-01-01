@@ -133,6 +133,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  onlineManager.setOnline(true)
   vi.unstubAllGlobals()
   localStorage.clear()
 })
@@ -493,8 +494,6 @@ describe('an edit accepted before the checkboxes are disabled', () => {
 })
 
 describe('a save paused offline, sent after another allowlist is shown', () => {
-  afterEach(() => onlineManager.setOnline(true))
-
   type Shown = ReturnType<typeof show>
   const toOrg = async ({ client }: Shown) => {
     callerOrg = 'org-2'
@@ -565,6 +564,41 @@ describe('a save paused offline, sent after another allowlist is shown', () => {
     expect(shown.client.getQueryData(keys[0])).toEqual(sent)
     expect(shown.client.getQueryData(keys[1])).toBeUndefined()
     expect(stored[second]).toBeUndefined()
+  })
+})
+
+describe('a team model save that is answered after another team is shown', () => {
+  it('writes and refreshes what belongs to the team it was sent for', async () => {
+    const server = globalThis.fetch
+    let answer = () => {}
+    const waiting = new Promise<void>((resolve) => (answer = resolve))
+    let started = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          started = true
+          await waiting
+        }
+        return server(input, init)
+      }),
+    )
+    const { client, router } = showTab(<TeamModelsTab />)
+    const options = (team: string) => client.getQueryState(['model-options', 'team', 'org-1', team])
+    await userEvent.click(await screen.findByRole('checkbox', { name: /model-one/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await vi.waitFor(() => expect(started).toBe(true))
+
+    await act(() => router.navigate('/teams/t2'))
+    await vi.waitFor(() => expect(options('t2')?.data).toBeDefined())
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+    await act(async () => answer())
+    await vi.waitFor(() => expect(client.isMutating() + client.isFetching()).toBe(0))
+
+    expect(client.getQueryData(['team-model-access', 'org-1', 't1'])).toEqual({ models: ['model-one'] })
+    expect(client.getQueryData(['team-model-access', 'org-1', 't2'])).toEqual({ models: [] })
+    expect(options('t1')?.isInvalidated).toBe(true)
+    expect(options('t2')?.isInvalidated).toBe(false)
   })
 })
 
@@ -647,39 +681,102 @@ describe('team member picker', () => {
     expect(asked()).toBe(before)
   })
 
-  it('stays open on Escape, X and backdrop while the member is being added', async () => {
-    const server = globalThis.fetch
-    let answer = () => {}
-    const waiting = new Promise<void>((resolve) => (answer = resolve))
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string, init?: RequestInit) => {
-        if (init?.method !== 'POST') return server(input, init)
-        await waiting
-        return { ok: true, status: 201, json: () => Promise.resolve({}) }
-      }),
-    )
-    show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
-    await userEvent.click(await button('Add Member'))
+  describe('adding a member', () => {
     const dialog = () => screen.getByRole('dialog', { name: 'Add Team Member' })
     const picker = () => within(dialog()).getByRole('combobox', { name: 'User' })
-    await vi.waitFor(() => expect(picker()).toBeEnabled())
-    await open(picker())
-    await choose('User u1')
-    await userEvent.click(within(dialog()).getByRole('button', { name: 'Add Member' }))
-    await vi.waitFor(() => expect(within(dialog()).getByRole('button', { name: 'Cancel' })).toBeDisabled())
+    const posts = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
 
-    await userEvent.keyboard('{Escape}')
-    expect(dialog()).toBeInTheDocument()
-    const close = within(dialog()).getByRole('button', { name: 'Close' })
-    expect(close).toBeDisabled()
-    await userEvent.click(close)
-    expect(dialog()).toBeInTheDocument()
-    fireEvent.mouseDown(dialog().parentElement as HTMLElement)
-    expect(dialog()).toBeInTheDocument()
+    async function pick(name: string) {
+      await vi.waitFor(() => expect(picker()).toBeEnabled())
+      await open(picker())
+      await choose(name)
+    }
+    async function submit() {
+      await userEvent.click(await button('Add Member'))
+      await pick('User u1')
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Add Member' }))
+    }
+    const added = () => ({ ok: true, status: 201, json: () => Promise.resolve({}) })
 
-    await act(async () => answer())
-    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    it('closes the dialog on success', async () => {
+      const server = globalThis.fetch
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string, init?: RequestInit) => (init?.method === 'POST' ? added() : server(input, init))),
+      )
+      show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await submit()
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.getByText('Member added to team')).toBeInTheDocument()
+    })
+
+    it('leaves a dialog opened anew alone when the answer of the dismissed one arrives', async () => {
+      const server = globalThis.fetch
+      let answer = () => {}
+      const waiting = new Promise<void>((resolve) => (answer = resolve))
+      let holdOptions = false
+      const optionSignals: AbortSignal[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string, init?: RequestInit) => {
+          if (init?.method === 'POST') {
+            await waiting
+            return added()
+          }
+          if (holdOptions && input.includes('/users/u2') && init?.signal) {
+            const { signal } = init
+            optionSignals.push(signal)
+            return new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+          }
+          return server(input, init)
+        }),
+      )
+      const { client } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await submit()
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      await userEvent.click(await button('Add Member'))
+      await pick('User u2')
+      // A renewal of the options is under way when the first answer arrives.
+      holdOptions = true
+      act(() => void client.invalidateQueries({ queryKey: ['org-member-options'] }))
+      await vi.waitFor(() => expect(optionSignals).toHaveLength(1))
+
+      await act(async () => answer())
+      expect(await screen.findByText('Member added to team')).toBeInTheDocument()
+      await vi.waitFor(() => expect(picker()).toBeEnabled())
+      expect(picker()).toHaveTextContent('User u2')
+      expect(within(dialog()).getByRole('button', { name: 'Add Member' })).toBeEnabled()
+      expect(optionSignals[0].aborted).toBe(false)
+    })
+
+    it('fails at once offline and sends nothing later', async () => {
+      const server = globalThis.fetch
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string, init?: RequestInit) => {
+          if (init?.method !== 'POST') return server(input, init)
+          if (!onlineManager.isOnline()) throw new TypeError('Failed to fetch')
+          return added()
+        }),
+      )
+      const { client } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await userEvent.click(await button('Add Member'))
+      await pick('User u1')
+      act(() => onlineManager.setOnline(false))
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Add Member' }))
+
+      expect(await screen.findByText('Failed to fetch')).toBeInTheDocument()
+      expect(client.getMutationCache().getAll().some((m) => m.state.isPaused)).toBe(false)
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      const before = posts().length
+      await act(async () => onlineManager.setOnline(true))
+      await vi.waitFor(() => expect(client.isMutating() + client.isFetching()).toBe(0))
+      expect(posts()).toHaveLength(before)
+    })
   })
 
   it('leaves out someone who is on another page of the member table', async () => {

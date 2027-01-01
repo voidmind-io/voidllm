@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react'
+import React, { useId, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Table } from '../components/ui/Table'
@@ -197,6 +197,8 @@ function AddMemberDialog({
   const roleLabelId = useId()
   const [role, setRole] = useState('member')
   const [userIdError, setUserIdError] = useState<string | undefined>()
+  // Counts the closings, so that a late answer can tell whether its dialog is still open.
+  const closings = useRef(0)
 
   const queryClient = useQueryClient()
   const addMember = useAddTeamMember(orgId, teamId)
@@ -226,18 +228,15 @@ function AddMemberDialog({
     }))
 
   function handleClose() {
+    closings.current += 1
+    // A request still running belongs to the dialog being closed, not to the next one.
+    addMember.reset()
     // One request per member of the organization: none is wanted any more.
     void queryClient.cancelQueries({ queryKey: ['org-member-options', orgId] })
     setUserId('')
     setRole('member')
     setUserIdError(undefined)
     onClose()
-  }
-
-  // While the member is being added only the answer closes the dialog: a late one
-  // would close a dialog opened anew and cancel its requests.
-  function handleDismiss() {
-    if (!addMember.isPending) handleClose()
   }
 
   function validate(): boolean {
@@ -253,30 +252,25 @@ function AddMemberDialog({
     e.preventDefault()
     if (!validate()) return
 
-    addMember.mutate(
-      { user_id: userId, role },
-      {
-        onSuccess: () => {
-          toast({ variant: 'success', message: 'Member added to team' })
-          handleClose()
-        },
-        onError: (err) => {
-          toast({
-            variant: 'error',
-            message: membershipErrorMessage(err, 'Failed to add member'),
-          })
-        },
+    const sentFrom = closings.current
+    // Not the callbacks of mutate: those are dropped by the reset on closing, and
+    // the outcome is reported even after that.
+    void addMember.mutateAsync({ user_id: userId, role }).then(
+      () => {
+        toast({ variant: 'success', message: 'Member added to team' })
+        if (closings.current === sentFrom) handleClose()
+      },
+      (err: unknown) => {
+        toast({
+          variant: 'error',
+          message: membershipErrorMessage(err, 'Failed to add member'),
+        })
       },
     )
   }
 
   return (
-    <Dialog
-      open={open}
-      onClose={handleDismiss}
-      closeDisabled={addMember.isPending}
-      title="Add Team Member"
-    >
+    <Dialog open={open} onClose={handleClose} title="Add Team Member">
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <div>
           <p id={userLabelId} className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
