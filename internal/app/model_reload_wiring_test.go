@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -32,7 +33,7 @@ const reloadScenarioEnv = "VOIDLLM_TEST_MODEL_RELOAD"
 
 // A rename, deletion or deactivation made on one instance reaches a second
 // instance on the same database: through Redis, or without it through the
-// periodic reload.
+// periodic reload. Both instances report which models are in their file.
 func TestNew_ModelChangesReachSecondInstance(t *testing.T) {
 	t.Parallel()
 
@@ -76,6 +77,10 @@ settings:
   encryption_key: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
 cache:
   model_ttl: 20ms
+models:
+  - name: from-file
+    provider: openai
+    base_url: https://api.openai.com/v1
 database:
   driver: sqlite
   dsn: ` + filepath.Join(dir, "v.db") + "\n" + redisYAML
@@ -137,7 +142,7 @@ database:
 		auth.KeyInfo{ID: "reload-admin", KeyType: keygen.KeyTypeSession, Role: auth.RoleSystemAdmin})
 	api := fiber.New()
 	admin.RegisterRoutes(api, first.adminHandler, first.keyCache, first.hmacSecret, nil)
-	call := func(method, url, body string) {
+	call := func(method, url, body string) []byte {
 		t.Helper()
 		req := httptest.NewRequest(method, url, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -147,10 +152,14 @@ database:
 			t.Fatalf("app.Test: %v", err)
 		}
 		defer func() { _ = resp.Body.Close() }()
+		out, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("%s %s: read body: %v", method, url, err)
+		}
 		if resp.StatusCode >= 300 {
-			out, _ := io.ReadAll(resp.Body)
 			t.Fatalf("%s %s: status = %d, body = %s", method, url, resp.StatusCode, out)
 		}
+		return out
 	}
 	has := func(name string) bool {
 		_, ok := second.registry.Entry(name)
@@ -183,6 +192,16 @@ database:
 		call("POST", "/api/v1/models",
 			`{"name":"`+name+`","provider":"openai","base_url":"https://api.openai.com/v1"}`)
 		reaches("the new model "+name, func() bool { return has(name) })
+	}
+
+	var fromFile struct {
+		InConfigFile bool `json:"in_config_file"`
+	}
+	if err := json.Unmarshal(call("GET", urlOf("from-file"), ""), &fromFile); err != nil {
+		t.Fatalf("decode model: %v", err)
+	}
+	if !fromFile.InConfigFile {
+		t.Error("in_config_file = false for a model of the file")
 	}
 
 	call("PATCH", urlOf("renamed"), `{"name":"new-name"}`)

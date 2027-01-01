@@ -74,8 +74,12 @@ type Handler struct {
 	// the cache directly with auth.LoadKeysIntoCache.
 	KeyReloader *auth.Reloader
 	Registry    *proxy.Registry
-	AccessCache *proxy.ModelAccessCache // in-memory model access cache; nil disables refresh
-	AliasCache  *proxy.AliasCache       // in-memory model alias cache; nil disables refresh
+	// ConfigFileModels holds the names of the models in the voidllm.yaml this
+	// instance was started with, reported as in_config_file on model
+	// responses. Nil means no model is in the file.
+	ConfigFileModels map[string]struct{}
+	AccessCache      *proxy.ModelAccessCache // in-memory model access cache; nil disables refresh
+	AliasCache       *proxy.AliasCache       // in-memory model alias cache; nil disables refresh
 	// OnPIIPolicyRefresh, when set, runs at the start of every PII policy
 	// cache refresh. It is a test seam, like AfterMCPCacheRefresh.
 	OnPIIPolicyRefresh func()

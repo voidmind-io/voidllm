@@ -63,7 +63,7 @@ describe('loading one model', () => {
     renderModels('/models/m1')
     expect(await loaded()).toBeDisabled()
     expect(screen.getByText(/comes from the configuration file/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^delete$/i })).toBeNull()
+    expect(screen.getByRole('button', { name: /^delete$/i })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('button', { name: /duplicate/i })).toBeEnabled()
   })
 })

@@ -50,6 +50,8 @@ export interface ModelResponse {
   is_active: boolean
   has_api_key: boolean
   source: string
+  /** True when a yaml model is still in voidllm.yaml. Older servers omit it. */
+  in_config_file?: boolean
   aliases: string[]
   created_at: string
   updated_at: string

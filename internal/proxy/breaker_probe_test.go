@@ -1,9 +1,11 @@
 package proxy
 
 // breaker_probe_test.go pins that a breaker probe is settled when the request
-// leaves a deployment for the fallback model. Threshold 1 and a one nanosecond
-// timeout make every request after a failure the half-open probe, so no test
-// here has to wait. Tests that count failures use a threshold of 2.
+// leaves a deployment for the fallback model, and that a 5xx event stream sent
+// to the client is a failure however it ends, except for count_tokens, which
+// stays neutral. Threshold 1 and a one nanosecond timeout make every request
+// after a failure the half-open probe, so no test here has to wait. Tests that
+// count failures use a threshold of 2.
 
 import (
 	"errors"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -291,5 +294,175 @@ func TestHandle_BreakerProbe_Panic(t *testing.T) {
 	}
 	if got := breaker.CurrentState(); got != circuitbreaker.HalfOpen || !breaker.Permits() {
 		t.Errorf("state = %v, permits = %v, want half_open with a free slot", got, breaker.Permits())
+	}
+}
+
+const (
+	// streamContent is one chunk of a stream that has not ended yet.
+	streamContent = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\n"
+	streamDone    = streamContent + "data: [DONE]\n\n"
+	// streamMessageStop is a finished Messages stream.
+	streamMessageStop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	// streamTwoData holds two data lines in one event, which the PII restorer
+	// refuses to forward.
+	streamTwoData = "data: {\"choices\":[]}\ndata: {\"choices\":[]}\n\n"
+)
+
+// streamUpstream answers every request with status and body as an event stream.
+func streamUpstream(t *testing.T, status int, body string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestHandle_BreakerStream_ServerError verifies the verdict on an event stream
+// that is sent to the client: a 5xx is a failure however the stream ends, and
+// token counting stays neutral. The request is the half-open probe.
+func TestHandle_BreakerStream_ServerError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		path     string
+		provider string
+		status   int
+		body     string
+		want     circuitbreaker.State
+	}{
+		{"500 with DONE", "/v1/chat/completions", "openai", http.StatusInternalServerError, streamDone, circuitbreaker.Open},
+		{"501 with DONE", "/v1/chat/completions", "openai", http.StatusNotImplemented, streamDone, circuitbreaker.Open},
+		{"503 with DONE", "/v1/chat/completions", "openai", http.StatusServiceUnavailable, streamDone, circuitbreaker.Open},
+		{"messages 500 with message_stop", "/v1/messages", "anthropic", http.StatusInternalServerError, streamMessageStop, circuitbreaker.Open},
+		{"count_tokens 503", "/v1/messages/count_tokens", "anthropic", http.StatusServiceUnavailable, streamContent, circuitbreaker.HalfOpen},
+		// Guards behaviour that was already correct.
+		{"200 with DONE", "/v1/chat/completions", "openai", http.StatusOK, streamDone, circuitbreaker.Closed},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			url := streamUpstream(t, tc.status, tc.body)
+			h, breaker := probeHandler(t, url, url)
+			h.FallbackMaxDepth = 0
+			h.Registry.models["model-a"].Provider = tc.provider
+			breaker.RecordFailure()
+
+			if got := probeRequest(t, testApp(t, h), tc.path); got != tc.status {
+				t.Fatalf("status = %d, want %d from the upstream", got, tc.status)
+			}
+			if got := breaker.CurrentState(); got != tc.want || !breaker.Permits() {
+				t.Errorf("state = %v, permits = %v, want %v with a free slot", got, breaker.Permits(), tc.want)
+			}
+		})
+	}
+}
+
+// TestHandle_BreakerStream_PIIPolicyAbort verifies that a 5xx stream the PII
+// filter aborts still counts as a failure.
+func TestHandle_BreakerStream_PIIPolicyAbort(t *testing.T) {
+	t.Parallel()
+	url := streamUpstream(t, http.StatusInternalServerError, streamTwoData)
+	h := piiHandler(t, piiRegistryExternal(t, url))
+	h.CircuitBreakers = probeBreakers(1)
+	breaker := h.CircuitBreakers.Get("ext-model")
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(chatBody("ext-model", "hello "+piiTestEmail)))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := testApp(t, h).Test(req, testTimeout)
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if !strings.Contains(string(body), "pii_restore_aborted") {
+		t.Fatal("the filter did not abort the stream")
+	}
+	if got := breaker.CurrentState(); got != circuitbreaker.Open {
+		t.Errorf("state = %v, want open", got)
+	}
+}
+
+// TestHandle_BreakerStream_SettledBeforeStreamEnds verifies that the probe
+// answered with a 500 stream is settled while the stream is still running.
+func TestHandle_BreakerStream_SettledBeforeStreamEnds(t *testing.T) {
+	t.Parallel()
+	finish := make(chan struct{})
+	var once sync.Once
+	closeFinish := func() { once.Do(func() { close(finish) }) }
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, streamContent)
+		w.(http.Flusher).Flush()
+		select {
+		case <-finish:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	h, breaker := probeHandler(t, upstream.URL, upstream.URL)
+	h.FallbackMaxDepth = 0
+	breaker.RecordFailure()
+	baseURL := startTestServer(t, h)
+	// Runs before the server shutdown and upstream.Close (LIFO).
+	t.Cleanup(closeFinish)
+
+	client := &http.Client{Timeout: testTimeout.Timeout}
+	resp, err := client.Post(baseURL+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"model-a","messages":[],"stream":true}`))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "text/event-stream" {
+		t.Fatalf("content type = %q, want text/event-stream", got)
+	}
+	first := make([]byte, len(streamContent))
+	if _, err := io.ReadFull(resp.Body, first); err != nil {
+		t.Fatalf("read first event: %v", err)
+	}
+	if string(first) != streamContent {
+		t.Fatalf("first event = %q, want %q", first, streamContent)
+	}
+
+	if got := breaker.CurrentState(); got != circuitbreaker.Open || !breaker.Permits() {
+		t.Errorf("state while streaming = %v, permits = %v, want open with a free slot", got, breaker.Permits())
+	}
+	closeFinish()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Fatalf("read rest: %v", err)
+	}
+}
+
+// TestHandle_BreakerStream_CountedOnce verifies that a truncated 500 stream
+// sent to the client counts as one failure, not two.
+func TestHandle_BreakerStream_CountedOnce(t *testing.T) {
+	t.Parallel()
+	url := streamUpstream(t, http.StatusInternalServerError, streamContent)
+	h, _ := probeHandler(t, url, url)
+	h.FallbackMaxDepth = 0
+	h.CircuitBreakers = probeBreakers(2)
+	breaker := h.CircuitBreakers.Get(deploymentKey("model-a", "model-a"))
+	app := testApp(t, h)
+
+	for i, want := range []circuitbreaker.State{circuitbreaker.Closed, circuitbreaker.Open} {
+		if got := probeRequest(t, app, "/v1/chat/completions"); got != http.StatusInternalServerError {
+			t.Fatalf("request %d status = %d, want 500 from the upstream", i+1, got)
+		}
+		if got := breaker.CurrentState(); got != want {
+			t.Fatalf("state after request %d = %v, want %v", i+1, got, want)
+		}
 	}
 }
