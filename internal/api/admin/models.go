@@ -228,10 +228,14 @@ type modelResponse struct {
 	// BedrockAuth is the Bedrock auth mode. Non-empty only for provider "bedrock".
 	BedrockAuth string `json:"bedrock_auth,omitempty"`
 	// BedrockRoleARN is the optional IAM role. Non-empty only for provider "bedrock" with iam auth.
-	BedrockRoleARN string   `json:"bedrock_role_arn,omitempty"`
-	IsActive       bool     `json:"is_active"`
-	Source         string   `json:"source"`
-	Aliases        []string `json:"aliases"`
+	BedrockRoleARN string `json:"bedrock_role_arn,omitempty"`
+	IsActive       bool   `json:"is_active"`
+	Source         string `json:"source"`
+	// InConfigFile is true for a model with source "yaml" whose name is in the
+	// voidllm.yaml this instance was started with. Such a model is created
+	// again at the next start when it is deleted.
+	InConfigFile bool     `json:"in_config_file"`
+	Aliases      []string `json:"aliases"`
 	// Timeout is the per-model upstream timeout (e.g. "30s", "2m").
 	// An empty string means the global default is used.
 	Timeout string `json:"timeout,omitempty"`
@@ -302,7 +306,7 @@ var testClient = &http.Client{
 // modelToResponse converts a db.Model to its API wire representation.
 // fallbackName is the resolved canonical name of the fallback model; pass an
 // empty string when the model has no fallback or the caller has not resolved it.
-func modelToResponse(m *db.Model, fallbackName string) modelResponse {
+func (h *Handler) modelToResponse(m *db.Model, fallbackName string) modelResponse {
 	aliases := []string{}
 	if m.Aliases != "" {
 		aliases = strings.Split(m.Aliases, ",")
@@ -315,7 +319,9 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 	if dropParams == nil {
 		dropParams = []string{}
 	}
+	_, named := h.ConfigFileModels[m.Name]
 	return modelResponse{
+		InConfigFile:          named && m.Source == "yaml",
 		ID:                    m.ID,
 		Name:                  m.Name,
 		Provider:              m.Provider,
@@ -955,7 +961,7 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 		}
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(modelToResponse(m, req.FallbackModelName))
+	return c.Status(fiber.StatusCreated).JSON(h.modelToResponse(m, req.FallbackModelName))
 }
 
 // ListModels handles GET /api/v1/models.
@@ -1025,7 +1031,7 @@ func (h *Handler) ListModels(c fiber.Ctx) error {
 		if models[i].FallbackModelID != nil && *models[i].FallbackModelID != "" {
 			fallbackName = idToName[*models[i].FallbackModelID]
 		}
-		resp.Data[i] = modelToResponse(&models[i], fallbackName)
+		resp.Data[i] = h.modelToResponse(&models[i], fallbackName)
 		if deps := depsByModel[models[i].ID]; len(deps) > 0 {
 			resp.Data[i].Deployments = make([]deploymentResponse, len(deps))
 			for j := range deps {
@@ -1068,7 +1074,7 @@ func (h *Handler) GetModel(c fiber.Ctx) error {
 	}
 
 	fallbackName := h.resolveFallbackName(ctx, m.FallbackModelID)
-	resp := modelToResponse(m, fallbackName)
+	resp := h.modelToResponse(m, fallbackName)
 
 	deps, err := h.DB.ListDeployments(ctx, modelID)
 	if err != nil {
@@ -1486,14 +1492,14 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		}
 	}
 
-	return c.JSON(modelToResponse(updated, newFallbackName))
+	return c.JSON(h.modelToResponse(updated, newFallbackName))
 }
 
 // DeleteModel handles DELETE /api/v1/models/:model_id.
 // The model is soft-deleted in the database and removed from the registry.
 //
 // @Summary      Delete a model
-// @Description  Soft-deletes the model and removes it from the live registry. Requires system admin.
+// @Description  Soft-deletes the model and removes it from the live registry. A model with in_config_file true is created again at the next start. Requires system admin.
 // @Tags         models
 // @Produce      json
 // @Param        model_id  path  string  true  "Model ID"
@@ -1605,7 +1611,7 @@ func (h *Handler) ActivateModel(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to retrieve model after activation")
 	}
 
-	return c.JSON(modelToResponse(m, fallbackName))
+	return c.JSON(h.modelToResponse(m, fallbackName))
 }
 
 // DeactivateModel handles PATCH /api/v1/models/:model_id/deactivate.
@@ -1655,7 +1661,7 @@ func (h *Handler) DeactivateModel(c fiber.Ctx) error {
 
 	m.IsActive = false
 	fallbackName := h.resolveFallbackName(ctx, m.FallbackModelID)
-	return c.JSON(modelToResponse(m, fallbackName))
+	return c.JSON(h.modelToResponse(m, fallbackName))
 }
 
 // GetModelHealth handles GET /api/v1/models/health.

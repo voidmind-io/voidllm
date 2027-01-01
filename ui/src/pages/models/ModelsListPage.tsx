@@ -8,6 +8,7 @@ import { ModelsLoadError } from '../../components/features/ModelsLoadError'
 import { ConfirmDialog } from '../../components/ui/Dialog'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { PatternBadge } from '../../components/ui/PatternBadge'
+import { ReasonTooltip } from '../../components/ui/ReasonTooltip'
 import { StatCard } from '../../components/ui/StatCard'
 import { Table } from '../../components/ui/Table'
 import type { Column } from '../../components/ui/Table'
@@ -19,6 +20,7 @@ import { usePriceSuggestions, usePricingCatalogInfo } from '../../hooks/usePrici
 import { useToast } from '../../hooks/useToast'
 import { isPatternName } from '../../lib/modelPattern'
 import { isKnownProvider, providerBadgeVariant } from '../../lib/providers'
+import { deleteBlockedReason } from './deleteRule'
 import { HealthBadge } from './HealthBadge'
 import { modelHealth } from './health'
 import { IconActivity, IconLayers, IconPauseCircle, IconPencil, IconTrash } from './icons'
@@ -206,10 +208,11 @@ export default function ModelsListPage() {
       header: '',
       align: 'right',
       render: (row) => {
-        if (row.source !== 'api') return null
+        const isApi = row.source === 'api'
+        const blocked = deleteBlockedReason(row)
         return (
           <div className="flex items-center justify-end gap-1">
-            {!row.deployments?.length && row.strategy && (
+            {isApi && !row.deployments?.length && row.strategy && (
               <Link
                 to={`/models/${row.id}#deployments`}
                 state={{ addDeployment: true }}
@@ -222,24 +225,42 @@ export default function ModelsListPage() {
                 </svg>
               </Link>
             )}
-            <Link
-              to={`/models/${row.id}`}
-              title="Edit model"
-              aria-label="Edit model"
-              className="p-1.5 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-            >
-              <IconPencil />
-            </Link>
-            <button
-              type="button"
-              onClick={() => setDeleteModelId(row.id)}
-              disabled={deleteModel.isPending && deleteModelId === row.id}
-              title="Delete model"
-              aria-label="Delete model"
-              className="p-1.5 rounded-md text-text-tertiary hover:text-error hover:bg-error/10 transition-colors disabled:opacity-40"
-            >
-              <IconTrash />
-            </button>
+            {isApi && (
+              <Link
+                to={`/models/${row.id}`}
+                title="Edit model"
+                aria-label="Edit model"
+                className="p-1.5 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
+              >
+                <IconPencil />
+              </Link>
+            )}
+            {blocked ? (
+              <ReasonTooltip reason={blocked}>
+                {(describedBy) => (
+                  <button
+                    type="button"
+                    aria-disabled="true"
+                    aria-describedby={describedBy}
+                    aria-label="Delete model"
+                    className="p-1.5 rounded-md text-text-tertiary opacity-40 cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <IconTrash />
+                  </button>
+                )}
+              </ReasonTooltip>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDeleteModelId(row.id)}
+                disabled={deleteModel.isPending && deleteModelId === row.id}
+                title="Delete model"
+                aria-label="Delete model"
+                className="p-1.5 rounded-md text-text-tertiary hover:text-error hover:bg-error/10 transition-colors disabled:opacity-40"
+              >
+                <IconTrash />
+              </button>
+            )}
           </div>
         )
       },
@@ -248,6 +269,12 @@ export default function ModelsListPage() {
 
   function handleDelete() {
     if (!deleteModelId) return
+    // A refetch while the dialog was open may have locked the model.
+    const target = allModels.find((m) => m.id === deleteModelId)
+    if (target && deleteBlockedReason(target)) {
+      setDeleteModelId(null)
+      return
+    }
     deleteModel.mutate(deleteModelId, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Model deleted' })
@@ -451,7 +478,7 @@ export default function ModelsListPage() {
         onClose={() => setDeleteModelId(null)}
         onConfirm={handleDelete}
         title="Delete Model"
-        description="Are you sure you want to delete this model? This action cannot be undone. YAML-sourced models must be removed from the config file."
+        description="Are you sure you want to delete this model? This action cannot be undone."
         confirmLabel="Delete"
         loading={deleteModel.isPending}
       />
