@@ -32,6 +32,15 @@ const testConflictModelName = "claude-3-5-sonnet"
 func setupTestAppWithRegistry(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cache[string, auth.KeyInfo]) {
 	t.Helper()
 
+	app, database, keyCache, _ := setupTestAppExposingRegistry(t, dsn)
+	return app, database, keyCache
+}
+
+// setupTestAppExposingRegistry is setupTestAppWithRegistry that also returns
+// the registry, for tests that add further entries.
+func setupTestAppExposingRegistry(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cache[string, auth.KeyInfo], *proxy.Registry) {
+	t.Helper()
+
 	ctx := context.Background()
 	database, err := db.Open(ctx, config.DatabaseConfig{
 		Driver:          "sqlite",
@@ -80,7 +89,7 @@ func setupTestAppWithRegistry(t *testing.T, dsn string) (*fiber.App, *db.DB, *ca
 	app := fiber.New()
 	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
 
-	return app, database, keyCache
+	return app, database, keyCache, registry
 }
 
 // addRegistryTestKey generates a user key owned by userID. The key ID is

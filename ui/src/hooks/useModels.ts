@@ -167,7 +167,7 @@ interface MutationOpts {
 }
 
 function invalidateModelQueries(queryClient: QueryClient): void {
-  for (const key of ['models', 'available-models', 'model-health', 'model-access', 'team-model-access', 'pricing-suggestions']) {
+  for (const key of ['models', 'available-models', 'model-health', 'model-access', 'team-model-access', 'model-options', 'pricing-suggestions']) {
     queryClient.invalidateQueries({ queryKey: [key] })
   }
 }

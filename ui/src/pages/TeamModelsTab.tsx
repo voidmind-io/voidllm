@@ -1,19 +1,16 @@
 import { useState, useMemo } from 'react'
 import { useParams } from 'react-router-dom'
+import { ModelAllowlistRows } from '../components/features/ModelAllowlistRows'
 import { ModelsLoadError } from '../components/features/ModelsLoadError'
 import { LoadError } from '../components/features/privacy/LoadError'
 import { useMe } from '../hooks/useMe'
 import { isTeamAdminOf } from '../lib/roles'
-import { useModels } from '../hooks/useModels'
+import { useTeamModelOptions } from '../hooks/useModelOptions'
 import { useTeamModelAccess, useSetTeamModelAccess } from '../hooks/useTeamModelAccess'
-import { Badge } from '../components/ui/Badge'
-import { PatternBadge } from '../components/ui/PatternBadge'
-import { isPatternName } from '../lib/modelPattern'
 import { Button } from '../components/ui/Button'
+import { ConfirmDialog } from '../components/ui/Dialog'
 import { StatCard } from '../components/ui/StatCard'
 import { useToast } from '../hooks/useToast'
-import { cn } from '../lib/utils'
-import { providerBadgeVariant, isKnownProvider } from '../lib/providers'
 
 export default function TeamModelsTab() {
   const { teamId = '' } = useParams<{ teamId: string }>()
@@ -21,7 +18,7 @@ export default function TeamModelsTab() {
   const orgId = me?.org_id ?? ''
   const canEdit = isTeamAdminOf(me, teamId)
 
-  const { data: models, isLoading: modelsLoading, isError: modelsFailed, error: modelsError, refetch: refetchModels } = useModels()
+  const { data: options, isError: optionsFailed, error: optionsError, refetch: refetchOptions } = useTeamModelOptions(orgId, teamId)
   const { data: access, isError: accessFailedNow, refetch: refetchAccess } = useTeamModelAccess(orgId, teamId)
   const setAccess = useSetTeamModelAccess(orgId, teamId)
   const { toast } = useToast()
@@ -29,7 +26,14 @@ export default function TeamModelsTab() {
   // null means "no unsaved edits — derive from server data".
   // Once the user makes a change this is populated with a copy of the server
   // set and subsequent toggles update it. On save success it resets to null.
-  const [pendingModels, setPendingModels] = useState<Set<string> | null>(null)
+  // The edits belong to one allowlist and are never shown for another.
+  const scope = `${orgId}/${teamId}`
+  const [pending, setPending] = useState<{ scope: string; models: Set<string> } | null>(null)
+  const pendingModels = pending?.scope === scope ? pending.models : null
+
+  // The allowlist whose emptying waits for a confirmation.
+  const [confirmScope, setConfirmScope] = useState<string | null>(null)
+  if (confirmScope !== null && confirmScope !== scope) setConfirmScope(null)
 
   // The displayed selection: pending edits take priority over server data.
   const serverSet = useMemo(() => new Set(access?.models ?? []), [access?.models])
@@ -37,25 +41,35 @@ export default function TeamModelsTab() {
   const isDirty = pendingModels !== null
 
   function toggleModel(name: string) {
-    setPendingModels((prev) => {
+    setPending((prev) => {
       // First toggle: copy server baseline into local state
-      const base = prev ?? new Set(access?.models ?? [])
-      const next = new Set(base)
+      const next = new Set(prev?.scope === scope ? prev.models : access?.models)
       if (next.has(name)) {
         next.delete(name)
       } else {
         next.add(name)
       }
-      return next
+      return { scope, models: next }
     })
   }
 
   function handleSave() {
     if (!pendingModels) return
+    // An empty list lifts the restriction, which unchecking alone does not say.
+    if (pendingModels.size === 0 && serverSet.size > 0) {
+      setConfirmScope(scope)
+      return
+    }
+    save()
+  }
+
+  function save() {
+    setConfirmScope(null)
+    if (!pendingModels) return
     setAccess.mutate(Array.from(pendingModels), {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Team model access updated' })
-        setPendingModels(null)
+        setPending((prev) => (prev?.scope === scope ? null : prev))
       },
       onError: (err) => {
         toast({
@@ -69,10 +83,12 @@ export default function TeamModelsTab() {
   // Until the stored list was read, nothing is said about it and nothing can be
   // selected: a save would replace restrictions nobody has seen.
   const accessFailed = accessFailedNow && !access
-  const isLoading = modelsLoading || (!access && !accessFailed)
-  const listFailed = modelsFailed && !models
-  const allModels = models?.data ?? []
-  const allowedValue = selectedModels.size === 0 ? 'All' : String(selectedModels.size)
+  const listFailed = optionsFailed && !options
+  const isLoading = (!options && !listFailed) || (!access && !accessFailed)
+  const allModels = options?.models ?? []
+  // Every checked name counts: a pattern that is no longer offered can still grant models.
+  const allowedValue = selectedModels.size === 0 ? 'All' : selectedModels.size
+  const hasRows = allModels.length > 0 || serverSet.size > 0 || selectedModels.size > 0
 
   return (
     <div className="space-y-4">
@@ -101,7 +117,7 @@ export default function TeamModelsTab() {
         />
         <StatCard
           label="Available Models"
-          value={listFailed ? '-' : allModels.length}
+          value={isLoading || listFailed ? '-' : allModels.length}
           iconColor="blue"
           icon={
             <svg
@@ -134,7 +150,9 @@ export default function TeamModelsTab() {
       {selectedModels.size === 0 && !isLoading && !accessFailed && (
         <div className="rounded-lg border border-border bg-bg-secondary px-4 py-3">
           <p className="text-sm text-text-tertiary">
-            All org-accessible models are available (no team restrictions).
+            {serverSet.size === 0
+              ? 'All org-accessible models are available (no team restrictions).'
+              : 'After saving, all org-accessible models will be available (no team restrictions).'}
           </p>
         </div>
       )}
@@ -150,8 +168,12 @@ export default function TeamModelsTab() {
           : accessFailed
             ? <LoadError message="Failed to load the model access." onRetry={() => void refetchAccess()} />
             : listFailed
-            ? <ModelsLoadError error={modelsError} onRetry={() => void refetchModels()} />
-            : allModels.length === 0
+            ? <ModelsLoadError
+                error={optionsError}
+                forbiddenMessage="You are not allowed to read the list of models."
+                onRetry={() => void refetchOptions()}
+              />
+            : !hasRows
             ? (
               <div className="py-12 flex flex-col items-center justify-center gap-3">
                 <div className="w-10 h-10 rounded-full bg-bg-tertiary flex items-center justify-center">
@@ -173,35 +195,16 @@ export default function TeamModelsTab() {
                 <p className="text-sm text-text-tertiary">No models configured.</p>
               </div>
             )
-            : allModels.map((model) => {
-                const providerKey = isKnownProvider(model.provider) ? model.provider : 'custom'
-                const isSelected = selectedModels.has(model.name)
-                return (
-                  <label
-                    key={model.id}
-                    className={cn(
-                      'flex items-center gap-3 py-3 px-4 cursor-pointer transition-colors duration-150',
-                      'hover:bg-bg-tertiary first:rounded-t-lg last:rounded-b-lg',
-                      isSelected && 'bg-accent/5',
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={() => toggleModel(model.name)}
-                      disabled={!canEdit}
-                      className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
-                    />
-                    <span className="font-mono text-sm text-text-primary flex-1">
-                      {model.name}
-                    </span>
-                    {(model.is_pattern || isPatternName(model.name)) && <PatternBadge withAccessHint />}
-                    <Badge variant={providerBadgeVariant[providerKey]}>
-                      {model.provider}
-                    </Badge>
-                  </label>
-                )
-              })}
+            : (
+              <ModelAllowlistRows
+                options={allModels}
+                stored={serverSet}
+                selected={selectedModels}
+                onToggle={toggleModel}
+                disabled={!canEdit}
+                className="first:rounded-t-lg last:rounded-b-lg"
+              />
+            )}
       </div>
 
       <div className="flex justify-end">
@@ -213,6 +216,15 @@ export default function TeamModelsTab() {
           Save Changes
         </Button>
       </div>
+
+      <ConfirmDialog
+        open={confirmScope === scope}
+        onClose={() => setConfirmScope(null)}
+        onConfirm={save}
+        title="Allow all models?"
+        description="The list is empty, so this team can use every model its organization allows, including models added later."
+        confirmLabel="Allow all"
+      />
     </div>
   )
 }
