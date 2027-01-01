@@ -180,6 +180,7 @@ export default function TeamMCPAccessTab() {
                         'flex items-center gap-3 py-3 px-4 cursor-pointer transition-colors duration-150',
                         'hover:bg-bg-tertiary first:rounded-t-xl last:rounded-b-xl',
                         isSelected && 'bg-accent/5',
+                        (!canEdit || setAccess.isPending) && 'cursor-not-allowed',
                       )}
                     >
                       <input
@@ -188,7 +189,7 @@ export default function TeamMCPAccessTab() {
                         onChange={() => toggleServer(server.id)}
                         // A change made during the save would be dropped when it succeeds.
                         disabled={!canEdit || setAccess.isPending}
-                        className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
+                        className="accent-accent h-4 w-4 shrink-0 cursor-pointer disabled:cursor-not-allowed"
                       />
                       <span className="text-sm text-text-primary flex-1 font-medium">
                         {server.name}
