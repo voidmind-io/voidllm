@@ -8,6 +8,9 @@
 # spans fails the test. A second phase pulls the catalog model into the volume
 # (this needs the registry) and starts the image again with no network at all,
 # so the cache path with its verification at start is exercised.
+# With NER_REAL_DOWNLOAD=false the second phase first copies the files of
+# <model-dir> into the volume, so that the pull only verifies them; if that does
+# not work out, it warns and downloads.
 # Usage: smoke-image.sh <image> <model-dir>
 set -euo pipefail
 
@@ -17,13 +20,16 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
 name="voidllm-ner-smoke-$$"
 volume="$name-data"
+fresh_volume="$name-fresh"
+seeder="$name-seed"
 upstream_port=18999
 upstream_pid=""
 
 cleanup() {
   docker logs "$name" 2>&1 | tail -n 40 || true
-  docker rm -f "$name" >/dev/null 2>&1 || true
-  docker volume rm "$volume" >/dev/null 2>&1 || true
+  docker rm -f "$name" "$seeder" >/dev/null 2>&1 || true
+  docker volume rm "$name-data" >/dev/null 2>&1 || true
+  docker volume rm "$fresh_volume" >/dev/null 2>&1 || true
   if [ -n "$upstream_pid" ]; then kill "$upstream_pid" 2>/dev/null || true; fi
   rm -rf "$work"
 }
@@ -127,8 +133,68 @@ docker exec "$name" /usr/local/bin/voidllm-ner -check-runtime 2>/dev/null | grep
 # Phase 2: catalog model from the cache, no network.
 model_id=distilbert-multilingual-ner-int8
 docker rm -f "$name" >/dev/null
-docker run --rm --read-only -v "$volume:/data" "$image" \
-  ner pull --model "$model_id" --dir /data/ner-models >/dev/null
+
+pull_model() {
+  local rc=0
+  docker run --rm --read-only -v "$volume:/data" "$image" \
+    ner pull --model "$model_id" --dir /data/ner-models >/dev/null 2>"$work/pull.log" || rc=$?
+  cat "$work/pull.log"
+  return "$rc"
+}
+
+# Lays the files of model_dir and the NOTICE out as the model store keeps them
+# and copies them into the volume, owned by the user of the image. Every command
+# is chained because set -e does not apply inside a condition.
+seed_model() {
+  local dir list file
+  list="$(python3 -I - "$here/../../internal/pii/ner/modelstore/catalog.json" "$model_id" <<'PY'
+import json, sys
+model = next(m for m in json.load(open(sys.argv[1]))["models"] if m["id"] == sys.argv[2])
+print(model["id"] + "@" + model["digest"].replace(":", "-", 1))
+for f in model["files"]:
+    if f["name"] != "NOTICE.txt":
+        print(f["name"])
+PY
+)" || return 1
+  dir="$work/seed/ner-models/${list%%$'\n'*}"
+  mkdir -p "$dir" || return 1
+  while read -r file; do
+    mkdir -p "$(dirname "$dir/$file")" && cp "$model_dir/$file" "$dir/$file" || return 1
+  done <<<"${list#*$'\n'}"
+  cp "$here/../../models/$model_id.NOTICE.txt" "$dir/NOTICE.txt" &&
+    docker create --name "$seeder" -v "$volume:/data" "$image" >/dev/null &&
+    tar -C "$work/seed" --owner=101 --group=102 --numeric-owner --mode=u=rwX,go= -cf - ner-models |
+    docker cp - "$seeder:/data"
+}
+
+pulled=false
+if [ "${NER_REAL_DOWNLOAD:-}" = false ]; then
+  seeded=true
+  seed_model || seeded=false
+  docker rm -f "$seeder" >/dev/null 2>&1 || true
+  if [ "$seeded" = true ] && pull_model; then
+    pulled=true
+    if grep -q 'ner model verified from cache' "$work/pull.log"; then
+      echo "the prepared model files were used, nothing was downloaded"
+    elif grep -q 'ner model downloaded and verified' "$work/pull.log"; then
+      echo "::warning::the prepared model files did not pass the check, the model was downloaded"
+    else
+      echo "::error::cache phase: the pull reported neither a verified cache nor a download"
+      exit 1
+    fi
+  else
+    echo "::warning::the prepared model files could not be used, downloading the model"
+    volume="$fresh_volume"
+    docker volume create "$volume" >/dev/null
+  fi
+fi
+if [ "$pulled" = false ]; then
+  pull_model
+  if ! grep -q 'ner model downloaded and verified' "$work/pull.log"; then
+    echo "::error::cache phase: the model was not downloaded"
+    exit 1
+  fi
+fi
 cat > "$work/catalog.yaml" <<YAML
 database:
   dsn: /data/voidllm.db
