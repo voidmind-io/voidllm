@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -646,34 +647,42 @@ func TestListenManager_Unsupported_NoRetryWithinWindow_ThenRetryAfter(t *testing
 
 // ---- Backoff: grows without ack, resets after ack --------------------------
 
-// TestListenManager_BackoffGrowsWithoutAck_ResetsAfterAck asserts the EXACT
-// reconnect-gap sequence across a run of consecutive, never-acknowledged
-// failures (each gap's underlying bound doubles per runListener's own
-// policy, capped at listenMaxBackoff), then forces one acknowledgement and
-// checks the very next gap collapses back down to listenMinBackoff — the
-// reset property. This is made deterministic — rather than only asserting a
-// looser "grows, then shrinks" trend — via SetListenJitterFuncForTest, which
-// replaces randDuration's own random draw with a fixed function returning
-// its input unchanged: every wait then equals its own underlying bound
-// exactly (mod scheduling delay, absorbed by wantGap's own tolerance), so
-// this test can assert precise expected values instead of only relative
-// ordering.
+// TestListenManager_BackoffGrowsWithoutAck_ResetsAfterAck asserts the exact
+// sequence of waits runListener computes across a run of consecutive,
+// never-acknowledged failures (each doubles, capped at listenMaxBackoff), then
+// forces one acknowledgement and checks that the very next wait is
+// listenMinBackoff again. The sequence is read from the bounds randDuration is
+// called with, through SetListenJitterFuncForTest, which also makes each wait
+// equal its bound. Measured gaps are only held to their lower end: a timer
+// never fires early, while how late it fires depends on the machine.
 func TestListenManager_BackoffGrowsWithoutAck_ResetsAfterAck(t *testing.T) {
 	const (
 		minBackoff = 20 * time.Millisecond
 		maxBackoff = 200 * time.Millisecond
+		// reconnectJitter differs from every backoff value, so a wait taken
+		// from the reconnect branch shows in the recorded sequence.
+		reconnectJitter = 30 * time.Millisecond
 	)
 	mcp.SetListenMinBackoffForTest(minBackoff)
 	mcp.SetListenMaxBackoffForTest(maxBackoff)
 	mcp.SetListenUnsupportedRetryForTest(80 * time.Millisecond)
-	mcp.SetListenReconnectJitterMaxForTest(20 * time.Millisecond)
+	mcp.SetListenReconnectJitterMaxForTest(reconnectJitter)
 	t.Cleanup(func() {
 		mcp.SetListenMinBackoffForTest(1 * time.Second)
 		mcp.SetListenMaxBackoffForTest(5 * time.Minute)
 		mcp.SetListenUnsupportedRetryForTest(1 * time.Hour)
 		mcp.SetListenReconnectJitterMaxForTest(1 * time.Second)
 	})
-	mcp.SetListenJitterFuncForTest(func(max time.Duration) time.Duration { return max })
+	var (
+		boundsMu sync.Mutex
+		bounds   []time.Duration
+	)
+	mcp.SetListenJitterFuncForTest(func(max time.Duration) time.Duration {
+		boundsMu.Lock()
+		defer boundsMu.Unlock()
+		bounds = append(bounds, max)
+		return max
+	})
 	t.Cleanup(func() { mcp.SetListenJitterFuncForTest(nil) })
 
 	const preAckFailures = 6 // enough doublings for maxBackoff to be reached well before the ack
@@ -707,32 +716,26 @@ func TestListenManager_BackoffGrowsWithoutAck_ResetsAfterAck(t *testing.T) {
 		timestamps = append(timestamps, recvWithin(t, connected, 3*time.Second, "the next connection attempt"))
 	}
 
-	gap := func(i int) time.Duration { return timestamps[i].Sub(timestamps[i-1]) }
+	// The last attempt received stays open, so the waits before it are all
+	// that have been computed. The last of them follows the ack.
+	want := []time.Duration{
+		minBackoff, 2 * minBackoff, 4 * minBackoff, 8 * minBackoff,
+		maxBackoff, maxBackoff,
+		minBackoff,
+	}
+	boundsMu.Lock()
+	got := slices.Clone(bounds)
+	boundsMu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("wait bounds = %v, want %v", got, want)
+	}
 
-	// wantGap asserts got is at least want (a timer can never fire early) and
-	// no more than want plus a generous absolute allowance for scheduling
-	// delay under -race/test-parallelism — far tighter than an unbounded
-	// upper end would be, while still tolerant of a slow CI runner.
-	wantGap := func(i int, want time.Duration) {
-		t.Helper()
-		got := gap(i)
-		const tolerance = 150 * time.Millisecond
-		if got < want || got > want+tolerance {
-			t.Errorf("gap(%d) = %v, want in [%v, %v]", i, got, want, want+tolerance)
+	// Each computed wait is also slept.
+	for i, w := range want {
+		if gap := timestamps[i+1].Sub(timestamps[i]); gap < w {
+			t.Errorf("gap(%d) = %v, want at least %v", i+1, gap, w)
 		}
 	}
-
-	// Pre-ack: exponential doubling from minBackoff, capped at maxBackoff.
-	expected := minBackoff
-	for i := 1; i <= preAckFailures; i++ {
-		wantGap(i, expected)
-		expected = min(expected*2, maxBackoff)
-	}
-
-	// Reset check: the gap immediately after the ack (index preAckFailures+1)
-	// must be exactly minBackoff again — onAck resets backoff synchronously,
-	// before this attempt's own failure computes its wait.
-	wantGap(preAckFailures+1, minBackoff)
 }
 
 // ---- Refresh dedup: a signal arriving while a refresh is already running --
