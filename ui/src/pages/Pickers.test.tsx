@@ -60,6 +60,8 @@ let failing = ''
 let held = ''
 /** Allowlists by path. A save replaces one. */
 let stored: Record<string, string[]> = {}
+/** The organization of the caller. */
+let callerOrg = 'org-1'
 /** Set to make every read of an allowlist fail once it has been saved. */
 let failAfterSave = false
 
@@ -77,6 +79,7 @@ beforeEach(() => {
   held = ''
   stored = {}
   failAfterSave = false
+  callerOrg = 'org-1'
   caller = systemAdmin
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_invented')
   localStorage.setItem(SESSION_EXPIRY_KEY, '2099-01-01T00:00:00Z')
@@ -102,7 +105,7 @@ beforeEach(() => {
         status = 500
         body = { error: { message: 'no answer' } }
       } else if (path === '/me') {
-        body = { ...caller, org_id: 'org-1', mcp_personal_servers_enabled: false }
+        body = { ...caller, org_id: callerOrg, mcp_personal_servers_enabled: false }
       } else if (path === '/license') {
         body = { features: ['sso_oidc', 'fallback_chains'] }
       } else if (path.startsWith('/users/')) {
@@ -407,6 +410,94 @@ describe('saving an allowlist', () => {
     })
     expect(client.getQueryData([...key, 't1'])).toBeDefined()
     expect(client.getQueryData([...key, 't2'])).toBeUndefined()
+  })
+})
+
+describe('unsaved MCP edits and another allowlist on the same page', () => {
+  const docs = () => screen.findByRole('checkbox', { name: /Docs server/ })
+  const search = () => screen.findByRole('checkbox', { name: /Search server/ })
+  const save = () => screen.getByRole('button', { name: 'Save Changes' })
+
+  type Shown = ReturnType<typeof show>
+  const tabs = [
+    {
+      name: 'organization tab',
+      element: <MCPAccessTab />,
+      first: '/orgs/org-1/mcp-access',
+      second: '/orgs/org-2/mcp-access',
+      secondKey: ['mcp-access', 'org', 'org-2'],
+      toSecond: async ({ client }: Shown) => {
+        callerOrg = 'org-2'
+        await act(() => client.refetchQueries({ queryKey: ['me'] }))
+      },
+    },
+    {
+      name: 'team tab',
+      element: <TeamMCPAccessTab />,
+      first: '/orgs/org-1/teams/t1/mcp-access',
+      second: '/orgs/org-1/teams/t2/mcp-access',
+      secondKey: ['mcp-access', 'team', 'org-1', 't2'],
+      toSecond: async ({ router }: Shown) => {
+        await act(() => router.navigate('/teams/t2'))
+      },
+    },
+  ]
+
+  /** Both lists offer both servers; the first grants none, the second only Search. */
+  async function editFirst({ element, first, second }: (typeof tabs)[number]) {
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[first] = []
+    stored[second] = ['mcp-2']
+    const shown = showTab(element)
+    await userEvent.click(await docs())
+    expect(await docs()).toBeChecked()
+    return shown
+  }
+
+  async function expectSecondAsStored() {
+    await vi.waitFor(async () => expect(await search()).toBeChecked())
+    expect(await docs()).not.toBeChecked()
+    expect(save()).toBeDisabled()
+  }
+
+  it.each(tabs)('$name: shows the stored list of the other one, with nothing to save', async (tab) => {
+    const shown = await editFirst(tab)
+    await tab.toSecond(shown)
+    await expectSecondAsStored()
+    await userEvent.click(save())
+    expect(saved()).toHaveLength(0)
+  })
+
+  it.each(tabs)('$name: a save that ends after the switch leaves the other one alone', async (tab) => {
+    const shown = await editFirst(tab)
+    const server = globalThis.fetch
+    let answer = () => {}
+    const waiting = new Promise<void>((resolve) => (answer = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method === 'PUT' && input.endsWith(tab.first)) await waiting
+        return server(input, init)
+      }),
+    )
+    await userEvent.click(save())
+    await tab.toSecond(shown)
+    await vi.waitFor(async () => expect(await search()).toBeChecked())
+    expect(await docs()).not.toBeChecked()
+
+    // No new read of the other list, so what the save writes to its cache stays visible.
+    failing = tab.second
+    await act(async () => answer())
+    await vi.waitFor(() => expect(shown.client.isMutating() + shown.client.isFetching()).toBe(0))
+    expect(shown.client.getQueryData(tab.secondKey)).toEqual({ servers: ['mcp-2'] })
+    await expectSecondAsStored()
+
+    // Edits made now start from the list shown and are sent for it.
+    failing = ''
+    await userEvent.click(await docs())
+    await userEvent.click(save())
+    await vi.waitFor(() => expect(stored[tab.second]).toEqual(['mcp-2', 'mcp-1']))
+    expect(stored[tab.first]).toEqual(['mcp-1'])
   })
 })
 

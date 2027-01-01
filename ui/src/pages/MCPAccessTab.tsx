@@ -23,7 +23,10 @@ export default function MCPAccessTab() {
   // null means "no unsaved edits — derive from server data".
   // Once the user makes a change this is populated with a copy of the server
   // set and subsequent toggles update it. On save success it resets to null.
-  const [pendingServers, setPendingServers] = useState<Set<string> | null>(null)
+  // The edits belong to one allowlist and are never shown for another.
+  const scope = orgId
+  const [pending, setPending] = useState<{ scope: string; servers: Set<string> } | null>(null)
+  const pendingServers = pending?.scope === scope ? pending.servers : null
 
   // The displayed selection: pending edits take priority over server data.
   const serverSet = useMemo(() => new Set(access?.servers ?? []), [access?.servers])
@@ -31,15 +34,15 @@ export default function MCPAccessTab() {
   const isDirty = pendingServers !== null
 
   function toggleServer(id: string) {
-    setPendingServers((prev) => {
-      const base = prev ?? new Set(access?.servers ?? [])
-      const next = new Set(base)
+    setPending((prev) => {
+      // First toggle: copy server baseline into local state
+      const next = new Set(prev?.scope === scope ? prev.servers : access?.servers)
       if (next.has(id)) {
         next.delete(id)
       } else {
         next.add(id)
       }
-      return next
+      return { scope, servers: next }
     })
   }
 
@@ -48,7 +51,7 @@ export default function MCPAccessTab() {
     setAccess.mutate(Array.from(pendingServers), {
       onSuccess: () => {
         toast({ variant: 'success', message: 'MCP access updated' })
-        setPendingServers(null)
+        setPending((prev) => (prev?.scope === scope ? null : prev))
       },
       onError: (err) => {
         toast({

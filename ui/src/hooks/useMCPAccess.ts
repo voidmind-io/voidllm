@@ -34,17 +34,17 @@ export function useOrgMCPAccess(orgId: string) {
 export function useSetOrgMCPAccess(orgId: string) {
   const queryClient = useQueryClient()
   return useMutation({
+    // The organization at the start of the save: the hook may show another one when it ends.
+    onMutate: () => ({ key: ['mcp-access', 'org', orgId] }),
     mutationFn: (servers: string[]) =>
       apiClient<{ servers: string[] }>(`/orgs/${orgId}/mcp-access`, {
         method: 'PUT',
         body: JSON.stringify({ servers }),
       }),
-    onSuccess: (saved) => {
+    onSuccess: (saved, _sent, { key }) => {
       // Shown also when the refresh fails: the next save starts from this list.
-      queryClient.setQueryData(['mcp-access', 'org', orgId], saved)
-      queryClient.invalidateQueries({
-        queryKey: ['mcp-access', 'org', orgId],
-      })
+      queryClient.setQueryData(key, saved)
+      queryClient.invalidateQueries({ queryKey: key })
       invalidateGrantedUse(queryClient)
     },
   })
