@@ -272,6 +272,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	database.WarnIfNotWAL(ctx, log)
 
 	if err := db.RunMigrations(ctx, database.SQL(), database.Dialect(), log); err != nil {
 		database.Close() //nolint:errcheck // best-effort on error path

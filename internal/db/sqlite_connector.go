@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 )
 
 // sqliteConnector applies the connection settings of VoidLLM to every SQLite
@@ -50,4 +51,27 @@ func applySQLiteSettings(ctx context.Context, conn driver.Conn) error {
 		}
 	}
 	return nil
+}
+
+// WarnIfNotWAL logs a warning when the database is a SQLite file that is not in
+// WAL mode. SQLite reports no error when it cannot switch to WAL, for example
+// with nolock=1 in the DSN: it keeps the mode it had. Nothing is logged for
+// in-memory databases, which have no WAL, and for other drivers.
+func (db *DB) WarnIfNotWAL(ctx context.Context, log *slog.Logger) {
+	if _, ok := db.dialect.(SQLiteDialect); !ok {
+		return
+	}
+	var file, mode string
+	err := db.sql.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file)
+	if err == nil && file != "" {
+		err = db.sql.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode)
+	}
+	switch {
+	case err != nil:
+		log.LogAttrs(ctx, slog.LevelWarn, "sqlite: failed to read the journal mode",
+			slog.String("error", err.Error()))
+	case file != "" && mode != "wal":
+		log.LogAttrs(ctx, slog.LevelWarn, "sqlite: the database could not be switched to WAL mode, check the options in database.dsn and the file system",
+			slog.String("journal_mode", mode))
+	}
 }
