@@ -27,9 +27,8 @@ var unauditedRoutes = map[string]string{
 	"POST /api/v1/invites/redeem": "no authenticated actor yet",
 
 	// Session and own-account actions without a resource mapping.
-	"POST /api/v1/auth/logout":     "ends the caller's own session",
-	"POST /api/v1/me/password":     "own password change, no resource type defined",
-	"PATCH /api/v1/me/preferences": "cosmetic per-user theme preference, no security impact",
+	"POST /api/v1/auth/logout": "ends the caller's own session",
+	"POST /api/v1/me/password": "own password change, no resource type defined",
 
 	// Checks that change no configuration.
 	"POST /api/v1/models/test-connection":              "connectivity test",
