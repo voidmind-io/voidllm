@@ -5,8 +5,6 @@ import { useTheme } from '../../lib/theme'
 import type { ThemePreference } from '../../lib/theme'
 
 export interface ThemeSwitcherProps {
-  /** Renders only the compact segmented control, for the sidebar. */
-  compact?: boolean
   className?: string
 }
 
@@ -61,7 +59,7 @@ const ORDER: ThemePreference[] = ['dark', 'light', 'system']
  * explicitly so the behaviour is the same in every browser and test runner.
  * The active state comes from ThemeProvider; nothing is stored locally here.
  */
-export function ThemeSwitcher({ compact = false, className }: ThemeSwitcherProps) {
+export function ThemeSwitcher({ className }: ThemeSwitcherProps) {
   const { preference, setPreference } = useTheme()
   const id = useId()
   const legendId = `${id}-legend`
@@ -105,14 +103,7 @@ export function ThemeSwitcher({ compact = false, className }: ThemeSwitcherProps
 
   return (
     <fieldset className={cn('m-0 min-w-0 border-0 p-0', className)}>
-      <legend
-        id={legendId}
-        className={
-          compact
-            ? 'sr-only'
-            : 'mb-2 text-xs font-semibold uppercase tracking-wider text-text-tertiary'
-        }
-      >
+      <legend id={legendId} className="mb-2 text-xs font-semibold uppercase tracking-wider text-text-tertiary">
         Theme
       </legend>
       <div

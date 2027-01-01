@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThemeSwitcher } from './ThemeSwitcher'
 import { THEME_STORAGE_KEY, ThemeProvider } from '../../lib/theme'
 
-function renderSwitcher(opts: { compact?: boolean; initial?: 'dark' | 'light' | 'system' } = {}) {
+function renderSwitcher(opts: { initial?: 'dark' | 'light' | 'system' } = {}) {
   return render(
     <ThemeProvider initialPreference={opts.initial ?? 'dark'}>
-      <ThemeSwitcher compact={opts.compact} />
+      <ThemeSwitcher />
     </ThemeProvider>,
   )
 }
@@ -97,16 +97,8 @@ describe('ThemeSwitcher', () => {
     expect(dark).toBeChecked()
   })
 
-  it('compact hides the legend visually but keeps the group named', () => {
-    renderSwitcher({ compact: true })
-    const group = screen.getByRole('radiogroup', { name: 'Theme' })
-    expect(group).toBeInTheDocument()
-    const legend = group.closest('fieldset')?.querySelector('legend')
-    expect(legend).toHaveClass('sr-only')
-  })
-
-  it('full shows a visible legend', () => {
-    renderSwitcher({ compact: false })
+  it('shows a visible legend', () => {
+    renderSwitcher()
     const legend = screen.getByRole('radiogroup', { name: 'Theme' })
       .closest('fieldset')
       ?.querySelector('legend')

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { NavLink, Link } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useMe } from '../../hooks/useMe'
@@ -8,7 +8,6 @@ import { useUpdateCheck } from '../../hooks/useUpdateCheck'
 import { announceSessionChange, clearSession, sessionToken } from '../../lib/session'
 import { logoutRequest } from '../../api/auth'
 import { CostIcon } from '../ui/CostIcon'
-import { ThemeSwitcher } from '../ui/ThemeSwitcher'
 
 function formatRole(role?: string): string {
   if (!role) return '...'
@@ -266,8 +265,6 @@ export function Sidebar({ onClose }: SidebarProps) {
   const { data: license } = useLicense()
   const { data: updateInfo } = useUpdateCheck()
   const queryClient = useQueryClient()
-  const [appearanceOpen, setAppearanceOpen] = useState(false)
-  const appearanceId = useId()
 
   const userRole = data?.role ?? 'member'
   const teamAdmin = adminsAnyTeam(data)
@@ -392,32 +389,6 @@ export function Sidebar({ onClose }: SidebarProps) {
             )}
           </div>
         )}
-        <div className="mb-2 rounded-md border border-border">
-          <button
-            type="button"
-            onClick={() => setAppearanceOpen((open) => !open)}
-            aria-expanded={appearanceOpen}
-            aria-controls={appearanceId}
-            className="flex w-full items-center justify-between rounded-md px-3 py-2 text-xs text-text-secondary transition-colors hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent max-lg:min-h-11"
-          >
-            <span>Appearance</span>
-            <svg
-              aria-hidden="true"
-              className={`h-3.5 w-3.5 transition-transform ${appearanceOpen ? 'rotate-180' : ''}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
-          <div id={appearanceId} hidden={!appearanceOpen} className="border-t border-border px-3 py-2">
-            <ThemeSwitcher compact />
-          </div>
-        </div>
         <div className="flex gap-2">
           <Link
             to="/profile"
