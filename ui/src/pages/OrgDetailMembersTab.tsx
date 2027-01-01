@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useId, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Table } from '../components/ui/Table'
 import type { Column } from '../components/ui/Table'
@@ -104,6 +104,7 @@ interface InviteUserDialogProps {
 
 function InviteUserDialog({ open, onClose, orgId }: InviteUserDialogProps) {
   const [email, setEmail] = useState('')
+  const roleLabelId = useId()
   const [role, setRole] = useState('member')
   const [emailError, setEmailError] = useState<string | undefined>()
   const [inviteLink, setInviteLink] = useState<string | null>(null)
@@ -206,10 +207,11 @@ function InviteUserDialog({ open, onClose, orgId }: InviteUserDialogProps) {
           />
         </div>
         <div>
-          <p className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
+          <p id={roleLabelId} className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
             Role
           </p>
           <Select
+            labelledBy={roleLabelId}
             options={ROLE_OPTIONS}
             value={role}
             onChange={setRole}

@@ -193,6 +193,7 @@ function AddMemberDialog({
 }: AddMemberDialogProps) {
   const userLabelId = useId()
   const [userId, setUserId] = useState('')
+  const roleLabelId = useId()
   const [role, setRole] = useState('member')
   const [userIdError, setUserIdError] = useState<string | undefined>()
 
@@ -281,10 +282,11 @@ function AddMemberDialog({
           />
         </div>
         <div>
-          <p className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
+          <p id={roleLabelId} className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">
             Role
           </p>
           <Select
+            labelledBy={roleLabelId}
             options={TEAM_ROLE_OPTIONS}
             value={role}
             onChange={setRole}
