@@ -2135,6 +2135,72 @@ const docTemplate = `{
                 }
             }
         },
+        "/me/preferences": {
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Sets the authenticated user's UI theme preference to dark, light or system. Requires a user-scoped key. Theme changes are not audited.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Update own preferences",
+                "parameters": [
+                    {
+                        "description": "Preferences update",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.updatePreferencesRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/models": {
             "get": {
                 "security": [
@@ -11524,6 +11590,10 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/internal_api_admin.meTeam"
                     }
+                },
+                "theme": {
+                    "description": "Theme is the caller's UI theme preference. Null until the user picks one.",
+                    "type": "string"
                 }
             }
         },
@@ -13886,6 +13956,15 @@ const docTemplate = `{
                 "tokens_per_minute": {
                     "description": "TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.",
                     "type": "integer"
+                }
+            }
+        },
+        "internal_api_admin.updatePreferencesRequest": {
+            "type": "object",
+            "properties": {
+                "theme": {
+                    "description": "Theme is the requested UI theme: dark, light or system. It is required.",
+                    "type": "string"
                 }
             }
         },
