@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -90,6 +91,14 @@ describe('TeamMembersTab edit controls', () => {
     renderTab()
     await screen.findByText('Other')
     expect(screen.queryByRole('button', { name: /add member/i })).not.toBeInTheDocument()
+  })
+
+  it('labels the role picker in the add member dialog', async () => {
+    stubFetch({ role: 'org_admin', teams: [] })
+    renderTab()
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Member' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add Team Member' })
+    expect(within(dialog).getByRole('combobox', { name: 'Role' })).toBeInTheDocument()
   })
 
   it('shows edit controls for org admins', async () => {

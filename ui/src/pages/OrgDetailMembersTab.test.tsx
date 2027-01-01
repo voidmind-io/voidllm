@@ -33,6 +33,7 @@ describe('OrgDetailMembersTab - the invite link that is shown once', () => {
 
     await userEvent.click((await screen.findAllByRole('button', { name: 'Invite Member' }))[0])
     const dialog = screen.getByRole('dialog', { name: 'Invite Member' })
+    expect(within(dialog).getByRole('combobox', { name: 'Role' })).toBeInTheDocument()
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus())
     await userEvent.type(within(dialog).getByPlaceholderText('user@example.com'), 'new@example.com')
     await userEvent.click(within(dialog).getByRole('button', { name: /send invite|invite/i }))
