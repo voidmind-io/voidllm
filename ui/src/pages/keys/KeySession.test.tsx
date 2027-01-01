@@ -13,6 +13,11 @@ import { PLAINTEXT, serve } from './testServer'
 
 vi.mock('../../components/layout/Shell', () => ({ Shell: () => <Outlet /> }))
 
+// The theme sync's own /me query is noise here.
+vi.mock('../../hooks/themeSync', () => ({
+  ThemeSync: () => null,
+}))
+
 afterEach(() => {
   vi.unstubAllGlobals()
   localStorage.clear()
