@@ -11,6 +11,11 @@ vi.mock('./components/layout/Shell', () => ({
   Shell: () => <div>shell</div>,
 }))
 
+// These tests count timers and fetches; the theme sync's own /me query is noise here.
+vi.mock('./hooks/themeSync', () => ({
+  ThemeSync: () => null,
+}))
+
 function LoginProbe() {
   const loc = useLocation()
   return <div>login page {loc.search}</div>
