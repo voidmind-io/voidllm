@@ -109,10 +109,14 @@ async function openMenu() {
 }
 
 async function expectClosed() {
-  await waitFor(() => expect(drawer()).not.toBeInTheDocument())
+  // After back and forward the drawer leaves the DOM before the effects that
+  // return the focus and unlock the scrolling have run.
+  await waitFor(() => {
+    expect(drawer()).not.toBeInTheDocument()
+    expect(menuButton()).toHaveFocus()
+    expect(document.body.style.overflow).toBe('')
+  })
   expect(menuButton()).toHaveAttribute('aria-expanded', 'false')
-  expect(menuButton()).toHaveFocus()
-  expect(document.body.style.overflow).toBe('')
   expect(main()).not.toHaveAttribute('inert')
 }
 
