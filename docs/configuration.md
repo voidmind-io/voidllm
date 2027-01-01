@@ -627,7 +627,7 @@ Independent of TTL, VoidLLM also listens for change notifications on upstreams t
 
 Every MCP endpoint (`/api/v1/mcp`, `/api/v1/mcp/voidllm`, `/api/v1/mcp/:alias`, both `POST` and `GET`) validates the `Origin` header when a caller sends one, per the MCP Streamable HTTP spec's mandatory DNS-rebinding protection. Requests with no `Origin` header (the normal case for CLIs, SDKs, and service-to-service integrations) are never affected.
 
-This check is explicit-allow, the same principle VoidLLM applies to model access (an empty allowlist grants nothing):
+This check is explicit-allow:
 
 - `allowed_origins` set: an `Origin` header must exactly match one of the listed values (e.g. `https://app.example.com`); anything else is rejected with HTTP 403. The request's own `Host` header plays no role.
 - `allowed_origins` empty (default): only a built-in localhost allowlist is accepted, `http` or `https` on `localhost`, `127.0.0.1`, or `[::1]`, each with or without a port; anything else is rejected with HTTP 403.

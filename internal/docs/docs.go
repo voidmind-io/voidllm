@@ -5459,6 +5459,58 @@ const docTemplate = `{
                 }
             }
         },
+        "/orgs/{org_id}/model-access/options": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the active models that can be put on the org's allowlist, sorted by name: all model entries, and the concrete ids on the org's allowlist that a pattern entry serves.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "model-access"
+                ],
+                "summary": "List org model access options",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.modelOptionsResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/orgs/{org_id}/model-aliases": {
             "get": {
                 "security": [
@@ -7902,6 +7954,71 @@ const docTemplate = `{
                         "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/orgs/{org_id}/teams/{team_id}/model-access/options": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the active models that can be put on the team's allowlist, sorted by name: model entries, and the concrete ids on the org's or team's allowlist that a pattern entry serves. Limited to what the org allows.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "model-access"
+                ],
+                "summary": "List team model access options",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Team ID",
+                        "name": "team_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.modelOptionsResponse"
                         }
                     },
                     "401": {
@@ -11592,6 +11709,31 @@ const docTemplate = `{
                 },
                 "team_id": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.modelOptionResponse": {
+            "type": "object",
+            "properties": {
+                "is_pattern": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.modelOptionsResponse": {
+            "type": "object",
+            "properties": {
+                "models": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.modelOptionResponse"
+                    }
                 }
             }
         },

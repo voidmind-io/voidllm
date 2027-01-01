@@ -114,6 +114,8 @@ beforeEach(() => {
         ]
       } else if (path.endsWith('/mcp-access')) {
         body = { servers: stored[path] ?? ['mcp-1'] }
+      } else if (path.endsWith('/model-access/options')) {
+        body = { models: ['model-one', 'model-two'].map((name) => ({ name, provider: 'openai', is_pattern: false })) }
       } else if (path.endsWith('/model-access')) {
         body = { models: stored[path] ?? [] }
       } else if (list && cursor && path === broken) {
@@ -216,16 +218,6 @@ describe('picker names', () => {
 })
 
 describe('model lists', () => {
-  it('offers a model from the second page for the organization', async () => {
-    show(<ModelsAccessTab />)
-    expect(await screen.findByRole('checkbox', { name: /model-two/ })).toBeInTheDocument()
-  })
-
-  it('offers a model from the second page for a team', async () => {
-    show(<TeamModelsTab />, '/teams/:teamId', '/teams/t1')
-    expect(await screen.findByRole('checkbox', { name: /model-two/ })).toBeInTheDocument()
-  })
-
   it('lists a model from the second page', async () => {
     show(<ModelsListPage />)
     expect(await screen.findByRole('link', { name: 'model-two' })).toBeInTheDocument()
@@ -239,13 +231,9 @@ describe('model lists', () => {
     expect(await screen.findByRole('option', { name: 'model-two' })).toBeInTheDocument()
   })
 
-  it.each([
-    ['the model list', <ModelsListPage />],
-    ['the organization allowlist', <ModelsAccessTab />],
-    ['the team allowlist', <TeamModelsTab />],
-  ])('%s shows a failure instead of a part of the models', async (_, element) => {
+  it('the model list shows a failure instead of a part of the models', async () => {
     broken = '/models'
-    showTab(element)
+    showTab(<ModelsListPage />)
     expect(await screen.findByText('Failed to load the models.')).toBeInTheDocument()
     expect(screen.queryByText('model-one')).not.toBeInTheDocument()
     broken = ''
@@ -255,13 +243,9 @@ describe('model lists', () => {
 })
 
 describe('a caller who may not read the models', () => {
-  it.each([
-    ['the organization allowlist', <ModelsAccessTab />],
-    ['the team allowlist', <TeamModelsTab />],
-    ['the model list', <ModelsListPage />],
-  ])('%s says so and offers no retry', async (_, element) => {
+  it('is told so by the model list, without a retry', async () => {
     forbidden = ['/models']
-    showTab(element)
+    showTab(<ModelsListPage />)
     expect(await screen.findByText('Only system admins can read the list of models.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
     expect(screen.queryByText('No models configured.')).not.toBeInTheDocument()
@@ -388,7 +372,7 @@ describe('the team allowlist while it is being read', () => {
   it('does not say that all models are allowed', async () => {
     held = '/orgs/org-1/teams/t1/model-access'
     const { client } = showTab(<TeamModelsTab />)
-    await vi.waitFor(() => expect(client.getQueryData(['models', 'all'])).toBeDefined())
+    await vi.waitFor(() => expect(client.getQueryData(['model-options', 'team', 'org-1', 't1'])).toBeDefined())
     // The card holds the value and its label, nothing else.
     expect(screen.getByText('Allowed Models').parentElement).toHaveTextContent(/^-Allowed Models$/)
   })

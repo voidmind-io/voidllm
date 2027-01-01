@@ -222,6 +222,15 @@ describe('Models page - pattern entries', () => {
 describe('ModelsAccessTab - pattern entries', () => {
   it('shows a pattern badge with the access tooltip', async () => {
     setupFetch([
+      {
+        matcher: (u) => u.includes('/model-access/options'),
+        response: {
+          models: [
+            { name: 'claude-*', provider: 'anthropic', is_pattern: true },
+            { name: 'gpt-4o', provider: 'openai', is_pattern: false },
+          ],
+        },
+      },
       { matcher: (u) => u.includes('/model-access'), response: { models: [] } },
       { matcher: (u) => u.includes('/api/v1/me'), response: { org_id: 'org-1' } },
       ...modelEntries(),

@@ -146,8 +146,10 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Model Access Control
 	api.Get("/orgs/:org_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgModelAccess)
 	api.Put("/orgs/:org_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.SetOrgModelAccess)
+	api.Get("/orgs/:org_id/model-access/options", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgModelAccessOptions)
 	api.Get("/orgs/:org_id/teams/:team_id/model-access", auth.RequireRole(auth.RoleMember), handler.GetTeamModelAccess)
 	api.Put("/orgs/:org_id/teams/:team_id/model-access", auth.RequireRole(auth.RoleMember), handler.SetTeamModelAccess)
+	api.Get("/orgs/:org_id/teams/:team_id/model-access/options", auth.RequireRole(auth.RoleMember), handler.GetTeamModelAccessOptions)
 	api.Get("/orgs/:org_id/keys/:key_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.GetKeyModelAccess)
 	api.Put("/orgs/:org_id/keys/:key_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.SetKeyModelAccess)
 
