@@ -6,22 +6,46 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 )
 
 // sqliteConnector applies the connection settings of VoidLLM to every SQLite
 // connection the wrapped connector makes. The settings belong to a connection,
 // not to the database or the pool, and database/sql replaces a connection at
 // any time, for example after a running query was canceled.
+//
+// database/sql opens such a replacement on a goroutine that sql.DB.Close does
+// not wait for. Close of the connector, which sql.DB.Close calls, waits for it,
+// so that no connection touches the database files after the database is closed.
 type sqliteConnector struct {
 	driver.Connector
+
+	mu     sync.Mutex
+	closed bool
+	// connecting counts the calls of Connect that are still running.
+	connecting sync.WaitGroup
 }
 
+// errConnectorClosed is returned for a connection asked for, or finished, after
+// the database was closed.
+var errConnectorClosed = errors.New("sqlite: database is closed")
+
 // Connect returns a connection with all settings applied. If one of them
-// cannot be applied, also because ctx ends meanwhile, the connection is closed
-// and the error is returned. The settings run after those of the DSN and win
-// over them. The driver's connection is returned as it is, so database/sql
-// keeps seeing every optional interface it implements.
-func (c sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
+// cannot be applied, also because ctx ends meanwhile, or if the connector is
+// closed meanwhile, the connection is closed and the error is returned. The
+// settings run after those of the DSN and win over them. The driver's
+// connection is returned as it is, so database/sql keeps seeing every optional
+// interface it implements.
+func (c *sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, errConnectorClosed
+	}
+	c.connecting.Add(1)
+	c.mu.Unlock()
+	defer c.connecting.Done()
+
 	conn, err := c.Connector.Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -29,7 +53,22 @@ func (c sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := applySQLiteSettings(ctx, conn); err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, errors.Join(errConnectorClosed, conn.Close())
+	}
 	return conn, nil
+}
+
+// Close makes later calls of Connect fail and waits for the running ones.
+func (c *sqliteConnector) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	c.connecting.Wait()
+	return nil
 }
 
 // applySQLiteSettings runs the connection pragmas on conn. busy_timeout comes

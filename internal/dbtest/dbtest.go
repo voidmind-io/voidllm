@@ -43,11 +43,8 @@ func Write(tb testing.TB, path string) {
 // tb.TempDir and closed when the test ends. db.Open fixes the pool settings of
 // SQLite (one connection), so there is nothing to configure.
 //
-// The database is opened with mode=rw, so that no connection ever creates the
-// file. The driver drops a connection whose query was canceled, and database/sql
-// opens the replacement in the background, even after Close. Without the mode
-// that late connection could recreate the file while the temporary directory of
-// the test was being removed, which failed the test.
+// The database is opened with mode=rw, so that a test whose file is gone fails
+// instead of working on an empty database.
 func Open(tb testing.TB) *db.DB {
 	tb.Helper()
 	path := filepath.Join(tb.TempDir(), "voidllm.db")

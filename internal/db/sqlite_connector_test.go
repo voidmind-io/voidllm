@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"modernc.org/sqlite"
 
@@ -369,7 +370,7 @@ func TestSQLiteConnector_ClosesConnectionThatIsNotSetUp(t *testing.T) {
 				return nil
 			}}
 
-			conn, err := sqliteConnector{rec}.Connect(ctx)
+			conn, err := (&sqliteConnector{Connector: rec}).Connect(ctx)
 			if conn != nil || err == nil {
 				t.Fatalf("Connect() = %v, %v, want no connection and an error", conn, err)
 			}
@@ -402,7 +403,7 @@ func TestSQLiteConnector_PoolRecoversAfterFailedSetup(t *testing.T) {
 		}
 		return nil
 	}}
-	sqlDB := sql.OpenDB(sqliteConnector{rec})
+	sqlDB := sql.OpenDB(&sqliteConnector{Connector: rec})
 	t.Cleanup(func() {
 		if err := sqlDB.Close(); err != nil {
 			t.Errorf("Close(): %v", err)
@@ -441,5 +442,86 @@ func TestSQLiteConnector_PoolRecoversAfterFailedSetup(t *testing.T) {
 	}
 	if len(rec.made) != 4 || closed != 3 {
 		t.Errorf("connections made = %d, closed = %d, want 4 and 3", len(rec.made), closed)
+	}
+}
+
+// gatedConnector holds every Connect until gate is closed.
+type gatedConnector struct {
+	driver.Connector
+	gate <-chan struct{}
+}
+
+func (c gatedConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	<-c.gate
+	return c.Connector.Connect(ctx)
+}
+
+// database/sql does not wait for a connection it is still opening when the
+// database is closed. The connector must, or that connection creates the -wal
+// and -shm files after Close returned.
+func TestSQLiteConnector_CloseWaitsForRunningConnect(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "voidllm.db")
+	synctest.Test(t, func(t *testing.T) {
+		base, err := sqlite.NewConnector(path)
+		if err != nil {
+			t.Fatalf("NewConnector(): %v", err)
+		}
+		rec := &recordingConnector{Connector: base}
+		gate := make(chan struct{})
+		connector := &sqliteConnector{Connector: gatedConnector{Connector: rec, gate: gate}}
+
+		var (
+			conn       driver.Conn
+			connectErr error
+			closeErr   error
+			closed     bool
+		)
+		go func() { conn, connectErr = connector.Connect(context.Background()) }()
+		synctest.Wait()
+		go func() {
+			closeErr = connector.Close()
+			closed = true
+		}()
+		synctest.Wait()
+		if closed {
+			t.Error("Close() returned while a Connect was running")
+		}
+
+		close(gate)
+		synctest.Wait()
+		if !closed || closeErr != nil {
+			t.Errorf("Close() returned = %t, error = %v, want it to return without error", closed, closeErr)
+		}
+		if conn != nil || !errors.Is(connectErr, errConnectorClosed) {
+			t.Errorf("Connect() = %v, %v, want no connection and %v", conn, connectErr, errConnectorClosed)
+		}
+		if len(rec.made) != 1 || rec.made[0].closed != 1 {
+			t.Errorf("want one connection, closed once; made %d", len(rec.made))
+		}
+	})
+}
+
+// sql.DB.Close must close the connector, so that nothing is opened afterwards.
+func TestSQLiteConnector_ClosedWithTheDatabase(t *testing.T) {
+	t.Parallel()
+
+	base, err := sqlite.NewConnector(filepath.Join(t.TempDir(), "voidllm.db"))
+	if err != nil {
+		t.Fatalf("NewConnector(): %v", err)
+	}
+	rec := &recordingConnector{Connector: base}
+	connector := &sqliteConnector{Connector: rec}
+	if err := sql.OpenDB(connector).Close(); err != nil {
+		t.Fatalf("Close(): %v", err)
+	}
+
+	conn, err := connector.Connect(context.Background())
+	if conn != nil || !errors.Is(err, errConnectorClosed) {
+		t.Errorf("Connect() = %v, %v, want no connection and %v", conn, err, errConnectorClosed)
+	}
+	if len(rec.made) != 0 {
+		t.Errorf("connections made after Close = %d, want 0", len(rec.made))
 	}
 }
