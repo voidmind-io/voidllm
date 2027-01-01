@@ -1,4 +1,6 @@
 import { requestToken } from '../lib/session'
+import apiClient from './client'
+import type { ThemePreference } from '../lib/theme'
 
 const LOGOUT_TIMEOUT_MS = 3000
 
@@ -22,4 +24,13 @@ export async function logoutRequest(): Promise<void> {
   } catch {
     // Ignored on purpose: the client clears its session regardless.
   }
+}
+
+/** Persists the caller's UI theme preference on the server. */
+export async function updateThemePreference(theme: ThemePreference, signal?: AbortSignal): Promise<void> {
+  await apiClient<{ theme: ThemePreference }>('/me/preferences', {
+    method: 'PATCH',
+    body: JSON.stringify({ theme }),
+    signal: signal ?? undefined,
+  })
 }

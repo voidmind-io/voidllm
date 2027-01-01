@@ -35,13 +35,14 @@ function installMatchMedia(matches: boolean) {
 }
 
 function Probe() {
-  const { preference, resolvedTheme, setPreference } = useTheme()
+  const { preference, resolvedTheme, setPreference, applyPreference } = useTheme()
   return (
     <>
       <span data-testid="pref">{preference}</span>
       <span data-testid="resolved">{resolvedTheme}</span>
       <button type="button" onClick={() => setPreference('light')}>set-light</button>
       <button type="button" onClick={() => setPreference('system')}>set-system</button>
+      <button type="button" onClick={() => applyPreference('dark')}>apply-dark</button>
     </>
   )
 }
@@ -170,5 +171,21 @@ describe('ThemeProvider', () => {
     const view = render(<ThemeProvider><Probe /></ThemeProvider>)
     expect(() => view.unmount()).not.toThrow()
     expect(document.documentElement.dataset.theme).toBe('dark')
+  })
+
+  it('notifies on user changes only, never on server-applied preferences', () => {
+    installMatchMedia(false)
+    const onPreferenceChange = vi.fn()
+    render(
+      <ThemeProvider onPreferenceChange={onPreferenceChange}>
+        <Probe />
+      </ThemeProvider>,
+    )
+
+    act(() => screen.getByRole('button', { name: 'apply-dark' }).click())
+    expect(onPreferenceChange).not.toHaveBeenCalled()
+
+    act(() => screen.getByRole('button', { name: 'set-light' }).click())
+    expect(onPreferenceChange).toHaveBeenCalledWith('light')
   })
 })

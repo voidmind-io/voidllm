@@ -73,6 +73,8 @@ export interface ThemeContextValue {
   setPreference: (pref: ThemePreference) => void
   /** Applies a preference from an external source (such as the server) without notifying sync. */
   applyPreference: (pref: ThemePreference) => void
+  /** Registers the callback invoked for user-initiated changes; returns an unregister function. */
+  setOnPreferenceChange: (handler: ((pref: ThemePreference) => void) | undefined) => () => void
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
@@ -100,14 +102,15 @@ export function ThemeProvider({
   )
   const [systemDark, setSystemDark] = useState<boolean>(() => systemPrefersDark())
   const preferenceRef = useRef(preference)
-  const onPreferenceChangeRef = useRef(onPreferenceChange)
+  const propCallbackRef = useRef(onPreferenceChange)
+  const registeredCallbackRef = useRef<((pref: ThemePreference) => void) | undefined>(undefined)
 
   useEffect(() => {
     preferenceRef.current = preference
   }, [preference])
 
   useEffect(() => {
-    onPreferenceChangeRef.current = onPreferenceChange
+    propCallbackRef.current = onPreferenceChange
   }, [onPreferenceChange])
 
   useEffect(() => {
@@ -136,7 +139,7 @@ export function ThemeProvider({
     writeStoredTheme(pref)
     preferenceRef.current = pref
     applyThemeWithSystem(pref, systemPrefersDark())
-    onPreferenceChangeRef.current?.(pref)
+    ;(registeredCallbackRef.current ?? propCallbackRef.current)?.(pref)
   }, [])
 
   const applyPreference = useCallback((pref: ThemePreference) => {
@@ -146,10 +149,17 @@ export function ThemeProvider({
     applyThemeWithSystem(pref, systemPrefersDark())
   }, [])
 
+  const setOnPreferenceChange = useCallback((handler: ((pref: ThemePreference) => void) | undefined) => {
+    registeredCallbackRef.current = handler
+    return () => {
+      if (registeredCallbackRef.current === handler) registeredCallbackRef.current = undefined
+    }
+  }, [])
+
   const resolvedTheme = resolveTheme(preference, systemDark)
   const value = useMemo<ThemeContextValue>(
-    () => ({ preference, resolvedTheme, setPreference, applyPreference }),
-    [preference, resolvedTheme, setPreference, applyPreference],
+    () => ({ preference, resolvedTheme, setPreference, applyPreference, setOnPreferenceChange }),
+    [preference, resolvedTheme, setPreference, applyPreference, setOnPreferenceChange],
   )
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
