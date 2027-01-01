@@ -9,6 +9,7 @@ import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { LOCAL_STORAGE_KEY } from '../../lib/constants'
 import { queryClient } from '../../lib/queryClient'
 import { clearSession } from '../../lib/session'
+import { ThemeProvider } from '../../lib/theme'
 import { UnsavedChangesGuard } from './UnsavedChangesGuard'
 
 // A real browser router with the real layout: history entries, the skip link,
@@ -97,9 +98,11 @@ async function renderForm() {
     { path: '/login', element: <div>login page</div> },
   ])
   render(
-    <ToastProvider>
-      <RouterProvider router={router} />
-    </ToastProvider>,
+    <ThemeProvider>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </ThemeProvider>,
   )
   await go('/form')
 }

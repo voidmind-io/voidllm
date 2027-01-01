@@ -240,7 +240,7 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
         'inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium transition-colors',
         'focus:outline-none focus:ring-2 focus:ring-accent/40',
         variant === 'primary'
-          ? 'bg-accent text-white hover:bg-accent/90'
+          ? 'bg-accent text-white hover:bg-accent/90' // white on brand fill: WCAG AA in both themes; allow-listed
           : 'border border-border bg-bg-tertiary text-text-primary hover:border-accent/50',
       ].join(' ')}
     >

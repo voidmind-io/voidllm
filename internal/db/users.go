@@ -15,7 +15,7 @@ import (
 // password_hash and external_id are intentionally excluded — they are never
 // returned to the API layer.
 const userSelectColumns = "id, email, display_name, auth_provider, is_system_admin, " +
-	"created_at, updated_at, deleted_at"
+	"theme, created_at, updated_at, deleted_at"
 
 // User represents a user record in the database.
 // PasswordHash and ExternalID are not included; they are internal fields
@@ -26,9 +26,12 @@ type User struct {
 	DisplayName   string
 	AuthProvider  string
 	IsSystemAdmin bool
-	CreatedAt     string
-	UpdatedAt     string
-	DeletedAt     *string
+	// Theme is the user's UI theme preference: dark, light or system. Nil
+	// means the user has never chosen one.
+	Theme     *string
+	CreatedAt string
+	UpdatedAt string
+	DeletedAt *string
 }
 
 // CreateUserParams holds the input for creating a user.
@@ -279,6 +282,7 @@ func (d *DB) ListUsers(ctx context.Context, cursor string, limit int, includeDel
 		if err := rows.Scan(
 			&u.ID, &u.Email, &u.DisplayName, &u.AuthProvider,
 			&isSystemAdminInt,
+			&u.Theme,
 			&u.CreatedAt, &u.UpdatedAt, &u.DeletedAt,
 		); err != nil {
 			return nil, fmt.Errorf("ListUsers scan: %w", err)
@@ -306,6 +310,29 @@ func (d *DB) ListUsers(ctx context.Context, cursor string, limit int, includeDel
 func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams) (*User, error) {
 	update, err := d.ApplyUserUpdate(ctx, id, params, nil)
 	return update.User, err
+}
+
+// UpdateUserTheme sets the UI theme preference of an active user. Nil clears
+// the preference. It returns ErrNotFound if the user does not exist or has
+// been soft-deleted, and an error from the database CHECK constraint for a
+// value other than dark, light or system.
+func (d *DB) UpdateUserTheme(ctx context.Context, id string, theme *string) error {
+	p := d.dialect.Placeholder
+	query := "UPDATE users SET theme = " + p(1) + ", updated_at = CURRENT_TIMESTAMP " +
+		"WHERE id = " + p(2) + " AND deleted_at IS NULL"
+
+	result, err := d.sql.ExecContext(ctx, query, theme, id)
+	if err != nil {
+		return fmt.Errorf("UpdateUserTheme %s: %w", id, translateError(err))
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("UpdateUserTheme %s rows affected: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("UpdateUserTheme %s: %w", id, ErrNotFound)
+	}
+	return nil
 }
 
 // UserUpdate is the outcome of ApplyUserUpdate.
@@ -650,6 +677,7 @@ func scanUser(row *sql.Row) (*User, error) {
 	err := row.Scan(
 		&u.ID, &u.Email, &u.DisplayName, &u.AuthProvider,
 		&isSystemAdminInt,
+		&u.Theme,
 		&u.CreatedAt, &u.UpdatedAt, &u.DeletedAt,
 	)
 	if err != nil {

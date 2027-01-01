@@ -19,7 +19,9 @@ export function Toggle({ checked, onChange, label, size = 'md', disabled, classN
   )
 
   const knobClasses = cn(
-    'block rounded-full bg-white transition-transform duration-200',
+    'block rounded-full transition-transform duration-200',
+    // White thumb on the accent track, theme text token on the neutral track.
+    checked ? 'bg-white' : 'bg-text-primary', // bg-white thumb on accent: allow-listed contrast
     size === 'md' ? 'h-4 w-4' : 'h-3 w-3',
     checked
       ? size === 'md'

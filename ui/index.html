@@ -6,6 +6,19 @@
     <meta name="color-scheme" content="dark" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VoidLLM</title>
+    <script>
+      (function () {
+        var pref = null
+        try { pref = localStorage.getItem('voidllm_theme') } catch (e) {}
+        if (pref !== 'dark' && pref !== 'light' && pref !== 'system') pref = 'dark'
+        var systemDark = false
+        try { systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches } catch (e) {}
+        var resolved = pref === 'system' ? (systemDark ? 'dark' : 'light') : pref
+        var root = document.documentElement
+        root.dataset.theme = resolved
+        root.style.colorScheme = resolved
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

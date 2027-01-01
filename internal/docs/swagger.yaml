@@ -1699,6 +1699,10 @@ definitions:
         items:
           $ref: '#/definitions/internal_api_admin.meTeam'
         type: array
+      theme:
+        description: Theme is the caller's UI theme preference. Null until the user
+          picks one.
+        type: string
     type: object
   internal_api_admin.meTeam:
     properties:
@@ -3533,6 +3537,13 @@ definitions:
           excluded) per minute. 0 means unlimited.
         type: integer
     type: object
+  internal_api_admin.updatePreferencesRequest:
+    properties:
+      theme:
+        description: 'Theme is the requested UI theme: dark, light or system. It is
+          required.'
+        type: string
+    type: object
   internal_api_admin.updateServiceAccountRequest:
     properties:
       name:
@@ -5212,6 +5223,49 @@ paths:
       security:
       - BearerAuth: []
       summary: Change own password
+      tags:
+      - auth
+  /me/preferences:
+    patch:
+      consumes:
+      - application/json
+      description: Sets the authenticated user's UI theme preference to dark, light
+        or system. Requires a user-scoped key. Theme changes are not audited.
+      parameters:
+      - description: Preferences update
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api_admin.updatePreferencesRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Update own preferences
       tags:
       - auth
   /models:

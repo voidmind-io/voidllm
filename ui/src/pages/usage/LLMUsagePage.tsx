@@ -15,6 +15,7 @@ import { exportData } from '../../lib/export'
 import { isOrgAdmin } from '../../lib/roles'
 import { cacheHitRate, formatHitRate } from '../../lib/cache'
 import { buildTrendChartData, trendGroupBy } from '../../lib/timeSeries'
+import { useChartColors } from '../../lib/chartColors'
 
 const TIME_RANGES = ['24h', '7d', '30d', '90d'] as const
 type TimeRange = (typeof TIME_RANGES)[number]
@@ -175,6 +176,7 @@ function DownloadIcon() {
 // ---------------------------------------------------------------------------
 
 export default function LLMUsagePage() {
+  const chartColors = useChartColors()
   const [range, setRange] = useState<TimeRange>('24h')
   const [groupBy, setGroupBy] = useState('model')
   const [crossOrg, setCrossOrg] = useState(false)
@@ -466,8 +468,8 @@ export default function LLMUsagePage() {
             <h3 className="text-sm font-semibold text-text-primary mb-4">Token Distribution</h3>
             <DonutChart
               segments={[
-                { label: 'Prompt', value: totalPrompt, color: '#8b5cf6' },
-                { label: 'Completion', value: totalCompletion, color: '#25252d' },
+                { label: 'Prompt', value: totalPrompt, color: chartColors.accent },
+                { label: 'Completion', value: totalCompletion, color: chartColors.grid },
               ]}
               centerLabel="Total"
               centerValue={formatTokens(totalPrompt + totalCompletion)}

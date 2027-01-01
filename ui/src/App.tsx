@@ -63,6 +63,8 @@ import MCPServersListPage from './pages/mcp/MCPServersListPage'
 import MCPServerCreatePage from './pages/mcp/MCPServerCreatePage'
 import MCPServerPage from './pages/mcp/MCPServerPage'
 import { ToastProvider, useToast } from './hooks/useToast'
+import { ThemeProvider } from './lib/theme'
+import { ThemeSync } from './hooks/themeSync'
 import { Shell } from './components/layout/Shell'
 import { SessionScope } from './components/layout/SessionScope'
 import { RequireRole } from './components/layout/RequireRole'
@@ -210,6 +212,7 @@ export function RequireAuth() {
   }
   return (
     <SessionScope key={sessionNo}>
+      <ThemeSync />
       <Shell />
     </SessionScope>
   )
@@ -312,9 +315,11 @@ const router = createBrowserRouter(routes)
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <RouterProvider router={router} />
-      </ToastProvider>
+      <ThemeProvider>
+        <ToastProvider>
+          <RouterProvider router={router} />
+        </ToastProvider>
+      </ThemeProvider>
     </QueryClientProvider>
   )
 }

@@ -49,6 +49,7 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Current user profile — no role restriction.
 	api.Get("/me", handler.Me)
 	api.Post("/me/password", handler.ChangeOwnPassword)
+	api.Patch("/me/preferences", handler.UpdatePreferences)
 	api.Get("/me/available-models", handler.AvailableModels)
 	api.Get("/me/mcp-servers", handler.ListMyMCPServers)
 	api.Post("/me/mcp-servers", handler.CreateMyMCPServer)

@@ -84,13 +84,13 @@ export interface PiiTypeInfo {
   className: string
 }
 
-const NAME: PiiTypeInfo = { label: 'NAME', words: 'a person name', className: 'bg-sky-500/20 text-sky-200 border-sky-400/50' }
-const PLACE: PiiTypeInfo = { label: 'PLACE', words: 'a place', className: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50' }
-const ORG: PiiTypeInfo = { label: 'ORG', words: 'an organization', className: 'bg-amber-500/20 text-amber-200 border-amber-400/50' }
-const EMAIL: PiiTypeInfo = { label: 'EMAIL', words: 'an email address', className: 'bg-pink-500/20 text-pink-200 border-pink-400/50' }
-const IBAN: PiiTypeInfo = { label: 'IBAN', words: 'a bank account number', className: 'bg-rose-500/20 text-rose-200 border-rose-400/50' }
-const PHONE: PiiTypeInfo = { label: 'PHONE', words: 'a phone number', className: 'bg-teal-500/20 text-teal-200 border-teal-400/50' }
-const GENERIC: PiiTypeInfo = { label: 'PII', words: 'sensitive data', className: 'bg-violet-500/20 text-violet-200 border-violet-400/50' }
+const NAME: PiiTypeInfo = { label: 'NAME', words: 'a person name', className: 'bg-sky-500/20 text-sky-200 border-sky-400/50 light:text-sky-900 light:border-sky-600' }
+const PLACE: PiiTypeInfo = { label: 'PLACE', words: 'a place', className: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50 light:text-emerald-900 light:border-emerald-600' }
+const ORG: PiiTypeInfo = { label: 'ORG', words: 'an organization', className: 'bg-amber-500/20 text-amber-200 border-amber-400/50 light:text-amber-900 light:border-amber-600' }
+const EMAIL: PiiTypeInfo = { label: 'EMAIL', words: 'an email address', className: 'bg-pink-500/20 text-pink-200 border-pink-400/50 light:text-pink-900 light:border-pink-600' }
+const IBAN: PiiTypeInfo = { label: 'IBAN', words: 'a bank account number', className: 'bg-rose-500/20 text-rose-200 border-rose-400/50 light:text-rose-900 light:border-rose-600' }
+const PHONE: PiiTypeInfo = { label: 'PHONE', words: 'a phone number', className: 'bg-teal-500/20 text-teal-200 border-teal-400/50 light:text-teal-900 light:border-teal-600' }
+const GENERIC: PiiTypeInfo = { label: 'PII', words: 'sensitive data', className: 'bg-violet-500/20 text-violet-200 border-violet-400/50 light:text-violet-900 light:border-violet-600' }
 
 const TYPE_MAP: Record<string, PiiTypeInfo> = {
   NAME: NAME,

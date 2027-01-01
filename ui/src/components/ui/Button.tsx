@@ -24,9 +24,10 @@ function LoadingSpinner({ label }: { label: string }) {
 }
 
 const variantClasses: Record<NonNullable<ButtonProps['variant']>, string> = {
-  primary: 'bg-accent text-white',
+  // White text on the accent/error brand fills meets WCAG AA in both themes.
+  primary: 'bg-accent text-white', // white text on brand fill: WCAG AA in both themes; allow-listed
   secondary: 'bg-transparent border border-border text-text-secondary',
-  destructive: 'bg-error text-white',
+  destructive: 'bg-error text-white', // white text on status fill: WCAG AA in both themes; allow-listed
   ghost: 'bg-transparent text-text-secondary',
 }
 

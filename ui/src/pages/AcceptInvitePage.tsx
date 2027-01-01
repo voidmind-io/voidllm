@@ -122,7 +122,7 @@ export default function AcceptInvitePage() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-bg-primary px-4">
-      <div className="w-full max-w-sm bg-bg-secondary border border-white/5 rounded-xl p-8">
+      <div className="w-full max-w-sm bg-bg-secondary border border-border rounded-xl p-8">
         <div className="mb-8 text-center">
           <h1 className="text-3xl font-bold gradient-text">VoidLLM</h1>
         </div>

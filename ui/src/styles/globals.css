@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant light (&:where([data-theme='light'], [data-theme='light'] *));
+
 @theme {
   /* Backgrounds */
   --color-bg-primary: #0a0a0f;
@@ -46,6 +48,26 @@
   --gradient-start: #6366f1;
   --gradient-mid: #8b5cf6;
   --gradient-end: #a855f7;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --color-bg-primary: #ffffff;
+  --color-bg-secondary: #f8fafc;
+  --color-bg-tertiary: #f1f5f9;
+  --color-text-primary: #0f172a;
+  --color-text-secondary: #475569;
+  --color-text-tertiary: #52637a;
+  --color-accent: #7c3aed;
+  --color-accent-glow: rgba(124, 58, 237, 0.25);
+  --color-success: #15803d;
+  --color-warning: #b45309;
+  --color-error: #b91c1c;
+  --color-info: #1d4ed8;
+  --color-border: #e2e8f0;
+  --gradient-start: #4f46e5;
+  --gradient-mid: #7c3aed;
+  --gradient-end: #9333ea;
 }
 
 @layer base {

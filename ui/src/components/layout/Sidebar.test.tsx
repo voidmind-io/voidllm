@@ -169,3 +169,15 @@ describe('Sidebar Teams entry', () => {
     expect(await screen.findByText('Teams')).toBeInTheDocument()
   })
 })
+
+describe('Sidebar appearance', () => {
+  it('does not render the theme selector', async () => {
+    mockFetch(async () => new Response(null, { status: 204 }))
+    renderSidebar()
+    await screen.findByText('VoidLLM 0.0.27')
+
+    expect(screen.queryByRole('button', { name: 'Appearance' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: 'Theme' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Profile' })).toHaveAttribute('href', '/profile')
+  })
+})

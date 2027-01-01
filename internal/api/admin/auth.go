@@ -64,6 +64,8 @@ type meResponse struct {
 	Role          string `json:"role"`
 	OrgID         string `json:"org_id,omitempty"`
 	IsSystemAdmin bool   `json:"is_system_admin"`
+	// Theme is the caller's UI theme preference. Null until the user picks one.
+	Theme *string `json:"theme"`
 	// Currency is the currency of cost limits and model prices, always "USD".
 	Currency string `json:"currency"`
 	// MCPPersonalServersEnabled reports whether the caller's current
@@ -321,6 +323,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			Role:          role,
 			OrgID:         orgID,
 			IsSystemAdmin: user.IsSystemAdmin,
+			Theme:         user.Theme,
 			Currency:      money.Currency,
 
 			MCPPersonalServersEnabled: personalEnabled,
@@ -621,8 +624,66 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		Role:                      keyInfo.Role,
 		OrgID:                     keyInfo.OrgID,
 		IsSystemAdmin:             user.IsSystemAdmin,
+		Theme:                     user.Theme,
 		Currency:                  money.Currency,
 		MCPPersonalServersEnabled: personalEnabled,
 		Teams:                     teams,
 	})
+}
+
+// updatePreferencesRequest is the JSON body for PATCH /api/v1/me/preferences.
+type updatePreferencesRequest struct {
+	// Theme is the requested UI theme: dark, light or system. It is required.
+	Theme *string `json:"theme"`
+}
+
+// UpdatePreferences handles PATCH /api/v1/me/preferences. It stores the
+// caller's UI theme preference on their user record. Theme changes are
+// cosmetic and are not written to the audit log.
+//
+// @Summary      Update own preferences
+// @Description  Sets the authenticated user's UI theme preference to dark, light or system. Requires a user-scoped key. Theme changes are not audited.
+// @Tags         auth
+// @Accept       json
+// @Produce      json
+// @Param        body  body      updatePreferencesRequest  true  "Preferences update"
+// @Success      200   {object}  map[string]string
+// @Failure      400   {object}  swaggerErrorResponse
+// @Failure      401   {object}  swaggerErrorResponse
+// @Failure      404   {object}  swaggerErrorResponse
+// @Failure      500   {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /me/preferences [patch]
+func (h *Handler) UpdatePreferences(c fiber.Ctx) error {
+	keyInfo := auth.KeyInfoFromCtx(c)
+	if keyInfo == nil {
+		return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "missing authentication")
+	}
+	if keyInfo.UserID == "" {
+		return apierror.Send(c, fiber.StatusBadRequest, "bad_request", "this endpoint requires a user-scoped key")
+	}
+
+	var req updatePreferencesRequest
+	if err := c.Bind().JSON(&req); err != nil {
+		return apierror.BadRequest(c, "invalid request body: theme must be one of dark, light, system")
+	}
+	if req.Theme == nil {
+		return apierror.BadRequest(c, "theme is required and must be one of dark, light, system")
+	}
+	switch *req.Theme {
+	case "dark", "light", "system":
+	default:
+		return apierror.BadRequest(c, "theme must be one of dark, light, system")
+	}
+
+	ctx := c.Context()
+	if err := h.DB.UpdateUserTheme(ctx, keyInfo.UserID, req.Theme); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "user not found")
+		}
+		h.Log.ErrorContext(ctx, "update preferences: set theme", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to update preferences")
+	}
+
+	return c.JSON(fiber.Map{"theme": *req.Theme})
 }

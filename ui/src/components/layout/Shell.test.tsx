@@ -9,6 +9,7 @@ import { Dialog } from '../ui/Dialog'
 import { Select } from '../ui/Select'
 import { ToastProvider, useToast } from '../../hooks/useToast'
 import { LOCAL_STORAGE_KEY } from '../../lib/constants'
+import { ThemeProvider } from '../../lib/theme'
 
 const DESKTOP_QUERY = '(min-width: 64rem)'
 
@@ -85,15 +86,17 @@ function renderShell(me: Record<string, unknown> = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route element={<Shell />}>
-              <Route path="*" element={<Page />} />
-            </Route>
-          </Routes>
-        </BrowserRouter>
-      </ToastProvider>
+      <ThemeProvider>
+        <ToastProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route element={<Shell />}>
+                <Route path="*" element={<Page />} />
+              </Route>
+            </Routes>
+          </BrowserRouter>
+        </ToastProvider>
+      </ThemeProvider>
     </QueryClientProvider>,
   )
 }

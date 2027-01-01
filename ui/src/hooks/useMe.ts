@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import type { ThemePreference } from '../lib/theme'
 
 /** The caller's role inside one team. */
 export type TeamRole = 'team_admin' | 'member'
@@ -20,6 +21,8 @@ export interface MeResponse {
   role: string
   org_id?: string
   is_system_admin: boolean
+  /** Stored UI theme preference; null until the user chooses one. */
+  theme?: ThemePreference | null
   /** Whether the caller's org lets members add personal MCP servers. Always read from /me, never from the login response. */
   mcp_personal_servers_enabled: boolean
   /** Teams the caller belongs to with the role in each team. */
@@ -31,8 +34,13 @@ const meQuery = {
   queryFn: ({ signal }: { signal: AbortSignal }) => apiClient<MeResponse>('/me', { signal }),
 }
 
-export function useMe({ refetchOnMount }: { refetchOnMount?: 'always' } = {}) {
-  return useQuery({ ...meQuery, staleTime: 5 * 60 * 1000, refetchOnMount })
+export function useMe({ refetchOnMount, enabled = true }: { refetchOnMount?: 'always'; enabled?: boolean } = {}) {
+  return useQuery({
+    ...meQuery,
+    staleTime: 5 * 60 * 1000,
+    refetchOnMount,
+    enabled,
+  })
 }
 
 /** /me as the server has it now, for a decision that must not rest on a cached answer. */

@@ -224,7 +224,7 @@ export function FallbackModelField({ value, onChange, modelName, modelType, disa
         </p>
       )}
       {hasFallbackFeature && license?.fallback_max_depth === 0 && (
-        <p className="text-xs text-amber-400 mt-1">
+        <p className="text-xs text-warning mt-1">
           Fallback is configured but disabled. Set fallback_max_depth in your server config to enable.
         </p>
       )}

@@ -17,7 +17,7 @@ import { IconPencil, IconTrash } from './icons'
 import { isDestinationConflict, isKeyRequired } from './keyDestination'
 import { ChangedMeanwhile } from './KeyNotices'
 import { providerLabels } from './options'
-import { NEW_CARD, openCard, type OpenCard, type OpenCards } from './savedDeployments'
+import { NEW_CARD, openCard, type OpenCard, type OpenCards } from './savedCards'
 import { useHealthByName } from './useHealthByName'
 
 interface CardEditorProps {

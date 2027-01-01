@@ -261,7 +261,7 @@ export default function UsageOverviewPage() {
             <AreaChart
               data={mcpTrendData}
               height={140}
-              color="#22c55e"
+              color="success"
               formatValue={formatNumber}
             />
           )}
