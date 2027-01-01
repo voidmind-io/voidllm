@@ -50,6 +50,8 @@ export interface ModelResponse {
   is_active: boolean
   has_api_key: boolean
   source: string
+  /** True when a yaml model is still in voidllm.yaml. Older servers omit it. */
+  in_config_file?: boolean
   aliases: string[]
   created_at: string
   updated_at: string
@@ -165,7 +167,7 @@ interface MutationOpts {
 }
 
 function invalidateModelQueries(queryClient: QueryClient): void {
-  for (const key of ['models', 'available-models', 'model-health', 'model-access', 'team-model-access', 'pricing-suggestions']) {
+  for (const key of ['models', 'available-models', 'model-health', 'model-access', 'team-model-access', 'model-options', 'pricing-suggestions']) {
     queryClient.invalidateQueries({ queryKey: [key] })
   }
 }

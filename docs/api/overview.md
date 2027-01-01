@@ -240,8 +240,10 @@ Models and deployments defined in `voidllm.yaml` are handled differently: the fi
 |---|---|
 | `GET` | `/api/v1/orgs/:org_id/model-access` |
 | `PUT` | `/api/v1/orgs/:org_id/model-access` |
+| `GET` | `/api/v1/orgs/:org_id/model-access/options` |
 | `GET` | `/api/v1/orgs/:org_id/teams/:team_id/model-access` |
 | `PUT` | `/api/v1/orgs/:org_id/teams/:team_id/model-access` |
+| `GET` | `/api/v1/orgs/:org_id/teams/:team_id/model-access/options` |
 | `GET` | `/api/v1/orgs/:org_id/keys/:key_id/model-access` |
 | `PUT` | `/api/v1/orgs/:org_id/keys/:key_id/model-access` |
 

@@ -864,16 +864,6 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// cannot block this fallback hop indefinitely.
 		if resp != nil {
 			finalErr = mergeRoutingErr(finalErr, errUpstreamFailed)
-			// tryModel leaves the breaker verdict of a streamed response to
-			// handleStreamingResponse, which never sees a discarded one.
-			if p.CircuitBreakers != nil && !isRateLimited(resp.StatusCode) && isStreamingResponse(resp, adapter) {
-				breaker := p.CircuitBreakers.Get(deploymentKey(currentModel.Name, usedDep.Name))
-				if upstreamPath == messagesCountTokensPath {
-					breaker.RecordNeutral()
-				} else {
-					breaker.RecordFailure()
-				}
-			}
 			boundedDrainAndClose(resp.Body, cancelUpstream, maxRespBody)
 			resp = nil
 			cancelUpstream = nil
@@ -932,14 +922,11 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 
 	if isStreamingResponse(resp, adapter) {
 		var breaker *circuitbreaker.Breaker
-		// A 429 can carry Content-Type: text/event-stream and still be
-		// dispatched into handleStreamingResponse below. Its neutral outcome
-		// was already recorded via RecordNeutral() in tryModel; resolving a
-		// breaker here as well would let handleStreamingResponse additionally
-		// record success/failure when the stream ends, defeating that
-		// neutrality. isStreamingResponse itself is left untouched so the
-		// handling of other non-2xx SSE responses is unaffected.
-		if p.CircuitBreakers != nil && !isRateLimited(resp.StatusCode) {
+		// A 429 or 5xx can carry Content-Type: text/event-stream and still be
+		// dispatched into handleStreamingResponse below. tryModel has already
+		// recorded its outcome, so the stream gets no breaker: how it ends
+		// must not add a second one.
+		if p.CircuitBreakers != nil && resp.StatusCode < http.StatusInternalServerError && !isRateLimited(resp.StatusCode) {
 			breaker = p.CircuitBreakers.Get(deploymentKey(currentModel.Name, usedDep.Name))
 		}
 		err := p.handleStreamingResponse(c, resp, cancelUpstream, currentModel,
@@ -1096,9 +1083,9 @@ func (p *ProxyHandler) tryModel(
 		// Allow's godoc requires every true return to be balanced by exactly
 		// one RecordSuccess/RecordFailure/RecordNeutral call; resolved is set
 		// at every point below that makes one. handedToCaller marks the sole
-		// legitimate exception: the streaming branch deliberately leaves the
-		// reservation open because handleStreamingResponse records the
-		// verdict once the stream completes — see the comment there.
+		// legitimate exception: for a stream with a status below 500 (429
+		// aside) the reservation stays open because handleStreamingResponse
+		// records the verdict once the stream completes.
 		//
 		// The defer is what makes this structural rather than a "remember to
 		// call it" convention: it fires no later than tryModel's return (in
@@ -1278,13 +1265,13 @@ func (p *ProxyHandler) tryModel(
 		}
 
 		// Success or non-retryable status (4xx, or last retryable/rate-limited
-		// with no more candidates). Record circuit breaker outcome for
-		// non-streaming responses immediately; streaming outcome is recorded
-		// inside the goroutine once the stream completes. A 429 is NEUTRAL —
-		// it is neither a success (RecordSuccess would erase real accumulated
-		// failures) nor a breaker failure (a rate-limited upstream is not
-		// broken) — but the deployment is still marked cooling so the next
-		// request does not try it first again.
+		// with no more candidates). Non-streaming answers, any 5xx and 429 are
+		// settled on the circuit breaker here, at once. Only the other streams
+		// are settled when they complete, in handleStreamingResponse. A 429 is
+		// neutral: it is neither a success (RecordSuccess would erase real
+		// accumulated failures) nor a breaker failure (a rate-limited upstream
+		// is not broken), but the deployment is still marked cooling so the
+		// next request does not try it first again.
 		if isRateLimited(currentResp.StatusCode) {
 			if breaker != nil {
 				// Neutral: releases the half-open probe reservation Allow() took
@@ -1294,7 +1281,7 @@ func (p *ProxyHandler) tryModel(
 				resolved = true
 			}
 			p.Cooldowns.Mark(depKey, retryAfterOrDefault(currentResp))
-		} else if breaker != nil && !isStreamingResponse(currentResp, currentAdapter) {
+		} else if breaker != nil && (currentResp.StatusCode >= http.StatusInternalServerError || !isStreamingResponse(currentResp, currentAdapter)) {
 			if path.Clean(strings.TrimPrefix(c.Path(), "/v1/")) == messagesCountTokensPath {
 				// count_tokens is a cheap side endpoint that does not exercise
 				// generation: its outcome says nothing reliable about the
@@ -1308,11 +1295,12 @@ func (p *ProxyHandler) tryModel(
 			}
 			resolved = true
 		} else if breaker != nil {
-			// Streaming response, not rate-limited: the reservation is
-			// deliberately left open. The response (and this reservation)
-			// are being handed back to the caller — handleStreamingResponse
-			// records the verdict once the stream completes, so recording
-			// one here would double-record against the same reservation.
+			// Streaming response with a status below 500, not rate-limited:
+			// the reservation is deliberately left open. The response (and this
+			// reservation) are handed back to the caller, and
+			// handleStreamingResponse records the verdict once the stream
+			// completes, so recording one here would double-record against the
+			// same reservation.
 			handedToCaller = true
 		}
 
@@ -1921,8 +1909,9 @@ func writeStreamAbortEvent(w *bufio.Writer, code string) bool {
 // SendStreamWriter goroutine that pipes the upstream event stream to the client.
 // The goroutine owns cancelUpstream, resp.Body.Close, and the trackDone call —
 // none of these must be deferred at Handle scope on the streaming path.
-// breaker may be nil when circuit breaking is disabled; when non-nil, the
-// goroutine records success or failure after the stream completes.
+// breaker is nil when circuit breaking is disabled or the outcome is already
+// recorded (429 and 5xx); when non-nil, the goroutine records it after the
+// stream completes.
 // requestedModelName is the canonical name the client originally asked for;
 // it may differ from model.Name when a fallback was activated.
 // maxRespBody is the aggregate byte cap for the PII-buffered streaming path;

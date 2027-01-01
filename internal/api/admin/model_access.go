@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
@@ -22,6 +24,19 @@ type modelAccessRequest struct {
 // modelAccessResponse is the JSON body returned by all model access handlers.
 type modelAccessResponse struct {
 	Models []string `json:"models"`
+}
+
+// modelOptionResponse describes one model that may be put on an allowlist.
+type modelOptionResponse struct {
+	Name      string `json:"name"`
+	Provider  string `json:"provider"`
+	IsPattern bool   `json:"is_pattern"`
+}
+
+// modelOptionsResponse is the JSON body returned by the model access options
+// handlers.
+type modelOptionsResponse struct {
+	Models []modelOptionResponse `json:"models"`
 }
 
 // GetOrgModelAccess handles GET /api/v1/orgs/:org_id/model-access.
@@ -56,6 +71,37 @@ func (h *Handler) GetOrgModelAccess(c fiber.Ctx) error {
 		models = []string{}
 	}
 	return c.JSON(modelAccessResponse{Models: models})
+}
+
+// GetOrgModelAccessOptions handles GET /api/v1/orgs/:org_id/model-access/options.
+// Returns the active models an org allowlist can be built from, including the
+// concrete ids on the org's list that a pattern entry serves.
+//
+// @Summary      List org model access options
+// @Description  Returns the active models that can be put on the org's allowlist, sorted by name: all model entries, and the concrete ids on the org's allowlist that a pattern entry serves.
+// @Tags         model-access
+// @Produce      json
+// @Param        org_id  path      string  true  "Organization ID"
+// @Success      200     {object}  modelOptionsResponse
+// @Failure      401     {object}  swaggerErrorResponse
+// @Failure      403     {object}  swaggerErrorResponse
+// @Failure      500     {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /orgs/{org_id}/model-access/options [get]
+func (h *Handler) GetOrgModelAccessOptions(c fiber.Ctx) error {
+	orgID := c.Params("org_id")
+
+	if _, ok := requireOrgAccess(c, orgID); !ok {
+		return nil
+	}
+
+	orgModels, err := h.DB.GetOrgModelAccess(c.Context(), orgID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "get org model access options", slog.String("org_id", orgID), slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to get org model access options")
+	}
+
+	return c.JSON(h.modelOptions(orgModels, func(string) bool { return true }))
 }
 
 // SetOrgModelAccess handles PUT /api/v1/orgs/:org_id/model-access.
@@ -140,6 +186,47 @@ func (h *Handler) GetTeamModelAccess(c fiber.Ctx) error {
 		models = []string{}
 	}
 	return c.JSON(modelAccessResponse{Models: models})
+}
+
+// GetTeamModelAccessOptions handles GET /api/v1/orgs/:org_id/teams/:team_id/model-access/options.
+// Returns the active models a team allowlist can be built from: those the org
+// allowlist covers, or all of them when it is empty, including the concrete ids
+// on the org's and the team's list that a pattern entry serves.
+// Only an administrator of the team (or an org admin) may access it.
+//
+// @Summary      List team model access options
+// @Description  Returns the active models that can be put on the team's allowlist, sorted by name: model entries, and the concrete ids on the org's or team's allowlist that a pattern entry serves. Limited to what the org allows.
+// @Tags         model-access
+// @Produce      json
+// @Param        org_id   path      string  true  "Organization ID"
+// @Param        team_id  path      string  true  "Team ID"
+// @Success      200      {object}  modelOptionsResponse
+// @Failure      401      {object}  swaggerErrorResponse
+// @Failure      403      {object}  swaggerErrorResponse
+// @Failure      404      {object}  swaggerErrorResponse
+// @Failure      500      {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /orgs/{org_id}/teams/{team_id}/model-access/options [get]
+func (h *Handler) GetTeamModelAccessOptions(c fiber.Ctx) error {
+	orgID := c.Params("org_id")
+	teamID := c.Params("team_id")
+
+	if _, _, ok := h.requireTeamAdmin(c, teamID); !ok {
+		return nil
+	}
+
+	orgModels, allowed, err := h.orgModelFilter(c.Context(), orgID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "get team model access options", slog.String("org_id", orgID), slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to get team model access options")
+	}
+	teamModels, err := h.DB.GetTeamModelAccess(c.Context(), teamID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "get team model access options", slog.String("team_id", teamID), slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to get team model access options")
+	}
+
+	return c.JSON(h.modelOptions(slices.Concat(orgModels, teamModels), allowed))
 }
 
 // SetTeamModelAccess handles PUT /api/v1/orgs/:org_id/teams/:team_id/model-access.
@@ -339,23 +426,62 @@ func (h *Handler) validateModelNames(c fiber.Ctx, models []string) error {
 	return nil
 }
 
-// requireSubsetOfOrgModels checks that all requested models are permitted at the org level.
-// A model is permitted when the org list names it or contains a pattern that matches it.
-// If the org has no configured allowlist the check is skipped (empty = all allowed).
-// It writes a 400 response and returns a non-nil error on violation.
+// modelOptions lists what validateModelNames accepts and allowed permits,
+// sorted by name: every registry entry, which are the active models, and those
+// names in stored that are concrete ids served by a pattern entry. Such ids
+// are too many to list otherwise.
+func (h *Handler) modelOptions(stored []string, allowed func(name string) bool) modelOptionsResponse {
+	options := []modelOptionResponse{}
+	for _, m := range h.Registry.ListInfo() {
+		if allowed(m.Name) {
+			options = append(options, modelOptionResponse{Name: m.Name, Provider: m.Provider, IsPattern: m.Pattern})
+		}
+	}
+
+	seen := make(map[string]struct{}, len(stored))
+	for _, name := range stored {
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		// Entry names are listed above; an alias is saved as its entry name.
+		if _, configured := h.Registry.ResolveConfigured(name); configured || !allowed(name) {
+			continue
+		}
+		if m, err := h.Registry.Resolve(name); err == nil {
+			options = append(options, modelOptionResponse{Name: name, Provider: m.Provider})
+		}
+	}
+
+	slices.SortFunc(options, func(a, b modelOptionResponse) int { return strings.Compare(a.Name, b.Name) })
+	return modelOptionsResponse{Models: options}
+}
+
+// orgModelFilter returns the org's model list and a predicate reporting whether
+// the org permits a model: the list names it or contains a pattern that matches
+// it. An org without a configured list permits every model.
+func (h *Handler) orgModelFilter(ctx context.Context, orgID string) ([]string, func(name string) bool, error) {
+	orgModels, err := h.DB.GetOrgModelAccess(ctx, orgID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get org model access: %w", err)
+	}
+	return orgModels, func(name string) bool {
+		return len(orgModels) == 0 || modelpattern.Covered(orgModels, name, h.Registry.IsPatternEntry)
+	}, nil
+}
+
+// requireSubsetOfOrgModels checks that all requested models are permitted at the
+// org level (see orgModelFilter). It writes a 400 response and returns a non-nil
+// error on violation.
 func (h *Handler) requireSubsetOfOrgModels(c fiber.Ctx, orgID string, models []string) error {
-	orgModels, err := h.DB.GetOrgModelAccess(c.Context(), orgID)
+	_, allowed, err := h.orgModelFilter(c.Context(), orgID)
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "set team model access: get org allowlist", slog.String("org_id", orgID), slog.String("error", err.Error()))
 		return responseWritten(apierror.InternalError(c, "failed to validate org model access"))
 	}
 
-	if len(orgModels) == 0 {
-		return nil
-	}
-
 	for _, name := range models {
-		if !modelpattern.Covered(orgModels, name, h.Registry.IsPatternEntry) {
+		if !allowed(name) {
 			return responseWritten(apierror.BadRequest(c, "model not allowed by org: "+name))
 		}
 	}

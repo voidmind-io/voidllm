@@ -1745,6 +1745,22 @@ definitions:
       team_id:
         type: string
     type: object
+  internal_api_admin.modelOptionResponse:
+    properties:
+      is_pattern:
+        type: boolean
+      name:
+        type: string
+      provider:
+        type: string
+    type: object
+  internal_api_admin.modelOptionsResponse:
+    properties:
+      models:
+        items:
+          $ref: '#/definitions/internal_api_admin.modelOptionResponse'
+        type: array
+    type: object
   internal_api_admin.modelResponse:
     properties:
       aliases:
@@ -1818,6 +1834,12 @@ definitions:
         type: boolean
       id:
         type: string
+      in_config_file:
+        description: |-
+          InConfigFile is true for a model with source "yaml" whose name is in the
+          voidllm.yaml this instance was started with. Such a model is created
+          again at the next start when it is deleted.
+        type: boolean
       input_price_per_1m:
         type: number
       is_active:
@@ -5306,7 +5328,8 @@ paths:
       - models
   /models/{model_id}:
     delete:
-      description: Soft-deletes the model and removes it from the live registry. Requires
+      description: Soft-deletes the model and removes it from the live registry. A
+        model with in_config_file true is created again at the next start. Requires
         system admin.
       parameters:
       - description: Model ID
@@ -7468,6 +7491,41 @@ paths:
       summary: Set org model access
       tags:
       - model-access
+  /orgs/{org_id}/model-access/options:
+    get:
+      description: 'Returns the active models that can be put on the org''s allowlist,
+        sorted by name: all model entries, and the concrete ids on the org''s allowlist
+        that a pattern entry serves.'
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.modelOptionsResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List org model access options
+      tags:
+      - model-access
   /orgs/{org_id}/model-aliases:
     get:
       description: Returns all model aliases defined at the org scope.
@@ -9147,6 +9205,50 @@ paths:
       security:
       - BearerAuth: []
       summary: Set team model access
+      tags:
+      - model-access
+  /orgs/{org_id}/teams/{team_id}/model-access/options:
+    get:
+      description: 'Returns the active models that can be put on the team''s allowlist,
+        sorted by name: model entries, and the concrete ids on the org''s or team''s
+        allowlist that a pattern entry serves. Limited to what the org allows.'
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      - description: Team ID
+        in: path
+        name: team_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.modelOptionsResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List team model access options
       tags:
       - model-access
   /orgs/{org_id}/teams/{team_id}/model-aliases:

@@ -180,8 +180,11 @@ DB models take precedence over YAML models on name collision.
 
 The models served are the active ones in the database, which includes the YAML models. A model
 that is deactivated through the Admin API or the UI is not served, also not after a restart and
-also when `voidllm.yaml` defines it. A deleted YAML model is created again at the next start,
-and a model removed from the file stays until it is deleted through the Admin API or the UI.
+also when `voidllm.yaml` defines it. A deleted YAML model that is still in the file is created
+again at the next start, so the UI disables Delete for it: switch it off, or remove it from the
+file and restart. A model removed from the file stays until it is deleted through the Admin API
+or the UI. The Admin API reports this as `in_config_file` on every model: `true` for a YAML
+model whose name is in the file this instance was started with.
 
 Changes made through the Admin API reach other instances through Redis at once. Every instance
 also reads the model list again every `cache.model_ttl` (default 60s), so a deleted, renamed or
@@ -627,7 +630,7 @@ Independent of TTL, VoidLLM also listens for change notifications on upstreams t
 
 Every MCP endpoint (`/api/v1/mcp`, `/api/v1/mcp/voidllm`, `/api/v1/mcp/:alias`, both `POST` and `GET`) validates the `Origin` header when a caller sends one, per the MCP Streamable HTTP spec's mandatory DNS-rebinding protection. Requests with no `Origin` header (the normal case for CLIs, SDKs, and service-to-service integrations) are never affected.
 
-This check is explicit-allow, the same principle VoidLLM applies to model access (an empty allowlist grants nothing):
+This check is explicit-allow:
 
 - `allowed_origins` set: an `Origin` header must exactly match one of the listed values (e.g. `https://app.example.com`); anything else is rejected with HTTP 403. The request's own `Host` header plays no role.
 - `allowed_origins` empty (default): only a built-in localhost allowlist is accepted, `http` or `https` on `localhost`, `127.0.0.1`, or `[::1]`, each with or without a port; anything else is rejected with HTTP 403.
