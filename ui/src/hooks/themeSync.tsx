@@ -2,47 +2,42 @@ import { useEffect, useRef } from 'react'
 import { updateThemePreference } from '../api/auth'
 import { sessionToken } from '../lib/session'
 import { useMe } from './useMe'
-import { useTheme } from '../lib/theme'
-import type { ThemePreference } from '../lib/theme'
-
-function isThemePreference(value: unknown): value is ThemePreference {
-  return value === 'dark' || value === 'light' || value === 'system'
-}
+import { THEME_CHANGE_EVENT, isThemePreference, readStoredTheme, useTheme } from '../lib/theme'
 
 /**
- * Reconciles the local theme with the user's stored preference once per
- * mount. A non-null server value wins; a null server value pulls up a local
- * choice. After the merge, user changes are PATCHed immediately, and a failed
- * PATCH keeps the local choice for this session.
+ * Reconciles the local theme with the signed-in user's stored preference once
+ * per user. A non-null server value wins; a null server value pulls up a
+ * local choice. After the merge, user changes are PATCHed immediately, and a
+ * failed PATCH keeps the local choice for this session.
  */
 export function ThemeSync() {
   const { data: me } = useMe({ enabled: sessionToken() !== '' })
-  const { applyPreference, setOnPreferenceChange } = useTheme()
-  const syncedRef = useRef(false)
+  const { applyPreference } = useTheme()
+  const syncedUserRef = useRef<string | null>(null)
 
-  // Wire the provider's user-action callback to the PATCH endpoint. The
-  // provider only calls it for setPreference, never for applyPreference.
+  // The provider dispatches this only for setPreference (a user action), never
+  // for applyPreference (the server merge). Validate the payload before use.
   useEffect(() => {
-    setOnPreferenceChange((pref) => {
-      if (sessionToken() === '') return
+    const onThemeChange = (event: Event) => {
+      const pref = (event as CustomEvent<unknown>).detail
+      if (sessionToken() === '' || !isThemePreference(pref)) return
       void updateThemePreference(pref).catch((err) => {
         console.error('Failed to save theme preference', err)
       })
-    })
-    return () => {
-      setOnPreferenceChange(undefined)
     }
-  }, [setOnPreferenceChange])
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange)
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange)
+  }, [])
 
   useEffect(() => {
-    if (syncedRef.current || me === undefined) return
-    syncedRef.current = true
+    if (me === undefined || syncedUserRef.current === me.id) return
+    syncedUserRef.current = me.id
     if (isThemePreference(me.theme)) {
       applyPreference(me.theme)
       return
     }
-    const local = readLocal()
-    if (isThemePreference(local)) {
+    const local = readStoredTheme()
+    if (local !== null) {
       void updateThemePreference(local).catch((err) => {
         console.error('Failed to sync theme preference', err)
       })
@@ -50,12 +45,4 @@ export function ThemeSync() {
   }, [me, applyPreference])
 
   return null
-}
-
-function readLocal(): string | null {
-  try {
-    return window.localStorage.getItem('voidllm_theme')
-  } catch {
-    return null
-  }
 }

@@ -1,3 +1,5 @@
+import { useChartColors } from '../../../lib/chartColors'
+
 export interface DonutSegment {
   label: string
   value: number
@@ -106,4 +108,3 @@ export function DonutChart({
     </div>
   )
 }
-import { useChartColors } from '../../../lib/chartColors'

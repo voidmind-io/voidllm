@@ -20,7 +20,7 @@ export interface HorizontalBarProps {
 export function HorizontalBar({ items, maxValue, color }: HorizontalBarProps) {
   const colors = useChartColors()
   const max = maxValue ?? Math.max(...items.map((i) => i.value), 1)
-  const solid = color && color !== 'accent' ? colors[color] : undefined
+  const solid = color ? colors[color] : undefined
 
   return (
     <div className="space-y-5">

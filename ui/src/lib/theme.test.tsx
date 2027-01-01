@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  THEME_CHANGE_EVENT,
   THEME_STORAGE_KEY,
   ThemeProvider,
   applyTheme,
@@ -152,6 +153,20 @@ describe('ThemeProvider', () => {
     expect(document.documentElement.dataset.theme).toBe('light')
   })
 
+  it('uses the current OS theme when switching to system after a change in a fixed mode', () => {
+    const media = installMatchMedia(true)
+    render(<ThemeProvider><Probe /></ThemeProvider>)
+    expect(screen.getByTestId('resolved')).toHaveTextContent('dark')
+
+    media.fire(false)
+    expect(screen.getByTestId('resolved')).toHaveTextContent('dark')
+
+    act(() => screen.getByRole('button', { name: 'set-system' }).click())
+    expect(screen.getByTestId('pref')).toHaveTextContent('system')
+    expect(screen.getByTestId('resolved')).toHaveTextContent('light')
+    expect(document.documentElement.dataset.theme).toBe('light')
+  })
+
   it('persists selection and removes the media listener on unmount', () => {
     const media = installMatchMedia(true)
     const view = render(<ThemeProvider><Probe /></ThemeProvider>)
@@ -187,5 +202,22 @@ describe('ThemeProvider', () => {
 
     act(() => screen.getByRole('button', { name: 'set-light' }).click())
     expect(onPreferenceChange).toHaveBeenCalledWith('light')
+  })
+
+  it('dispatches the theme-change event only for user changes', () => {
+    installMatchMedia(false)
+    const events: string[] = []
+    const listener = (event: Event) => events.push((event as CustomEvent<string>).detail)
+    window.addEventListener(THEME_CHANGE_EVENT, listener)
+    try {
+      render(<ThemeProvider><Probe /></ThemeProvider>)
+      act(() => screen.getByRole('button', { name: 'apply-dark' }).click())
+      expect(events).toEqual([])
+
+      act(() => screen.getByRole('button', { name: 'set-light' }).click())
+      expect(events).toEqual(['light'])
+    } finally {
+      window.removeEventListener(THEME_CHANGE_EVENT, listener)
+    }
   })
 })

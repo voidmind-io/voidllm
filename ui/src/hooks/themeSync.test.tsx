@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ThemeProvider, useTheme, THEME_STORAGE_KEY } from '../lib/theme'
+import { ThemeProvider, useTheme, THEME_CHANGE_EVENT, THEME_STORAGE_KEY } from '../lib/theme'
 import { ThemeSync } from './themeSync'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
 
@@ -58,7 +58,7 @@ function Probe() {
 
 function renderApp(initial?: 'dark' | 'light' | 'system') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <ThemeProvider initialPreference={initial}>
         <ThemeSync />
@@ -66,6 +66,7 @@ function renderApp(initial?: 'dark' | 'light' | 'system') {
       </ThemeProvider>
     </QueryClientProvider>,
   )
+  return { ...view, queryClient }
 }
 
 beforeEach(() => {
@@ -104,6 +105,19 @@ describe('ThemeSync', () => {
     expect(screen.getByTestId('pref')).toHaveTextContent('light')
   })
 
+  it('ignores malformed theme-change events', async () => {
+    setSession('vl_sk_x')
+    const { patches } = mockServer('dark')
+    renderApp()
+    await waitFor(() => expect(screen.getByTestId('pref')).toHaveTextContent('dark'))
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: 'sepia' }))
+    })
+    await act(async () => { await Promise.resolve() })
+    expect(patches).toEqual([])
+  })
+
   it('server preference wins, is stored and applied without being PATCHed back', async () => {
     setSession('vl_sk_x')
     localStorage.setItem(THEME_STORAGE_KEY, 'light')
@@ -122,6 +136,15 @@ describe('ThemeSync', () => {
     renderApp()
     await waitFor(() => expect(patches).toEqual(['light']))
     expect(screen.getByTestId('pref')).toHaveTextContent('light')
+  })
+
+  it('pulls up a locally selected system preference when the server has none', async () => {
+    setSession('vl_sk_x')
+    localStorage.setItem(THEME_STORAGE_KEY, 'system')
+    const { patches } = mockServer(null)
+    renderApp()
+    await waitFor(() => expect(patches).toEqual(['system']))
+    expect(screen.getByTestId('pref')).toHaveTextContent('system')
   })
 
   it('both null keeps the dark default and does not PATCH', async () => {
@@ -159,13 +182,20 @@ describe('ThemeSync', () => {
     expect(document.documentElement.dataset.theme).toBe('light')
   })
 
-  it('runs the merge once per mount, not on refetch', async () => {
+  it('does not re-apply the server theme on refetch after a user change', async () => {
     setSession('vl_sk_x')
     const { patches } = mockServer('light')
-    renderApp('dark')
+    const { queryClient } = renderApp('dark')
     await waitFor(() => expect(screen.getByTestId('pref')).toHaveTextContent('light'))
 
     act(() => screen.getByRole('button', { name: 'system' }).click())
     await waitFor(() => expect(patches).toEqual(['system']))
+    expect(screen.getByTestId('pref')).toHaveTextContent('system')
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['me'] })
+    })
+    expect(screen.getByTestId('pref')).toHaveTextContent('system')
+    expect(patches).toEqual(['system'])
   })
 })

@@ -5,13 +5,16 @@ export type ThemePreference = 'dark' | 'light' | 'system'
 export type ResolvedTheme = 'dark' | 'light'
 
 export const THEME_STORAGE_KEY = 'voidllm_theme'
+/** Dispatched only when the user picks a theme, never for a server-applied one. */
+export const THEME_CHANGE_EVENT = 'voidllm:theme-change'
 
 /** The preference for a first-time visitor with no saved choice. */
 export const DEFAULT_THEME: ThemePreference = 'dark'
 
 const DARK_QUERY = '(prefers-color-scheme: dark)'
 
-function isThemePreference(value: unknown): value is ThemePreference {
+// eslint-disable-next-line react-refresh/only-export-components -- shared type guard alongside the provider
+export function isThemePreference(value: unknown): value is ThemePreference {
   return value === 'dark' || value === 'light' || value === 'system'
 }
 
@@ -73,8 +76,6 @@ export interface ThemeContextValue {
   setPreference: (pref: ThemePreference) => void
   /** Applies a preference from an external source (such as the server) without notifying sync. */
   applyPreference: (pref: ThemePreference) => void
-  /** Registers the callback invoked for user-initiated changes; returns an unregister function. */
-  setOnPreferenceChange: (handler: ((pref: ThemePreference) => void) | undefined) => () => void
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
@@ -101,13 +102,7 @@ export function ThemeProvider({
     () => initialPreference ?? readStoredTheme() ?? DEFAULT_THEME,
   )
   const [systemDark, setSystemDark] = useState<boolean>(() => systemPrefersDark())
-  const preferenceRef = useRef(preference)
   const propCallbackRef = useRef(onPreferenceChange)
-  const registeredCallbackRef = useRef<((pref: ThemePreference) => void) | undefined>(undefined)
-
-  useEffect(() => {
-    preferenceRef.current = preference
-  }, [preference])
 
   useEffect(() => {
     propCallbackRef.current = onPreferenceChange
@@ -127,7 +122,6 @@ export function ThemeProvider({
     if (!media?.addEventListener) return
 
     const onChange = (event: MediaQueryListEvent) => {
-      if (preferenceRef.current !== 'system') return
       setSystemDark(event.matches)
     }
     media.addEventListener('change', onChange)
@@ -137,29 +131,25 @@ export function ThemeProvider({
   const setPreference = useCallback((pref: ThemePreference) => {
     setPreferenceState(pref)
     writeStoredTheme(pref)
-    preferenceRef.current = pref
+    if (pref === 'system') setSystemDark(systemPrefersDark())
     applyThemeWithSystem(pref, systemPrefersDark())
-    ;(registeredCallbackRef.current ?? propCallbackRef.current)?.(pref)
+    propCallbackRef.current?.(pref)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent<ThemePreference>(THEME_CHANGE_EVENT, { detail: pref }))
+    }
   }, [])
 
   const applyPreference = useCallback((pref: ThemePreference) => {
     setPreferenceState(pref)
     writeStoredTheme(pref)
-    preferenceRef.current = pref
+    if (pref === 'system') setSystemDark(systemPrefersDark())
     applyThemeWithSystem(pref, systemPrefersDark())
-  }, [])
-
-  const setOnPreferenceChange = useCallback((handler: ((pref: ThemePreference) => void) | undefined) => {
-    registeredCallbackRef.current = handler
-    return () => {
-      if (registeredCallbackRef.current === handler) registeredCallbackRef.current = undefined
-    }
   }, [])
 
   const resolvedTheme = resolveTheme(preference, systemDark)
   const value = useMemo<ThemeContextValue>(
-    () => ({ preference, resolvedTheme, setPreference, applyPreference, setOnPreferenceChange }),
-    [preference, resolvedTheme, setPreference, applyPreference, setOnPreferenceChange],
+    () => ({ preference, resolvedTheme, setPreference, applyPreference }),
+    [preference, resolvedTheme, setPreference, applyPreference],
   )
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
