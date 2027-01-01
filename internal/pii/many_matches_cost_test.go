@@ -16,13 +16,17 @@ const (
 	// work then takes about 8 times as long and quadratic work 64 times.
 	growth = 8
 	// maxGrowthRatio is the largest accepted ratio of the two times. Measured
-	// with -race on a 24 core amd64 machine, the combinations above judgedAbove
-	// give a median of 8 to 9 and at most 9 on an idle machine, and at most 11
-	// on a loaded one. The rules detector on "emails" and "emails+titles" gives
-	// a median of about 14, at most 16 idle and 19 loaded, with a large input
-	// of at most 29 ms: its cost per unit is higher at the large size than at
-	// the small one, but does not keep rising beyond it. Making a single step
-	// of a detector quadratic gave 33 to 61.
+	// with -race on a 24 core amd64 machine over all combinations, the median
+	// ratio of a combination is at most 11 on an idle machine and 12 on a
+	// loaded one, and the highest single ratio is 11.3 idle and 14.8 loaded.
+	//
+	// The rules detector takes more units of "emails" and "emails+titles" (see
+	// rulesN). With -race and garbage collection off, its cost per unit on
+	// "emails" was 730 ns at 1500 units, 1320 ns at 12000 and 1510 ns at 96000.
+	// The cause of that step is unknown. With 12000 units for the large input
+	// these two gave a median of about 14 and up to 19 on a loaded machine,
+	// with 24000 about 11 and up to 14.4. Making a single step of a detector
+	// quadratic gave 33 to 62.
 	maxGrowthRatio = 21
 	// judgedAbove is the CPU time the large input must take before the ratio
 	// says anything. Below it the two times can be a few milliseconds or less,
@@ -73,23 +77,30 @@ func TestAdversarial_ManyMatchesStayFast(t *testing.T) {
 		t.Fatal(err)
 	}
 	detectors := map[string]pii.Detector{"rules": rules, "names": names}
+	// n is the number of units of the large input, and rulesN replaces it for
+	// the rules detector where that needs a larger input, see maxGrowthRatio.
 	units := map[string]struct {
-		unit string
-		n    int
+		unit   string
+		n      int
+		rulesN int
 	}{
-		"emails":        {"a@b.co ", 12_000},
-		"emails+titles": {"a@b.co Mr Smith\n", 12_000},
-		"numbers":       {"10115 ", 12_000},
-		"ips":           {"8.8.8.8 ", 24_000},
-		"titles":        {"Dr ", 16_000},
-		"title mix":     {"Herr Dr. Prof. ", 8_000},
-		"cards":         {"4111111111111111 ", 24_000},
+		"emails":        {unit: "a@b.co ", n: 12_000, rulesN: 24_000},
+		"emails+titles": {unit: "a@b.co Mr Smith\n", n: 12_000, rulesN: 24_000},
+		"numbers":       {unit: "10115 ", n: 12_000},
+		"ips":           {unit: "8.8.8.8 ", n: 24_000},
+		"titles":        {unit: "Dr ", n: 16_000},
+		"title mix":     {unit: "Herr Dr. Prof. ", n: 8_000},
+		"cards":         {unit: "4111111111111111 ", n: 24_000},
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	for name, u := range units {
-		small := strings.Repeat(u.unit, u.n/growth)
-		large := strings.Repeat(u.unit, u.n)
 		for dn, d := range detectors {
+			n := u.n
+			if dn == "rules" && u.rulesN > 0 {
+				n = u.rulesN
+			}
+			small := strings.Repeat(u.unit, n/growth)
+			large := strings.Repeat(u.unit, n)
 			// growth runs of the small input do as much linear work as one
 			// run of the large one, so both measurements last about equally
 			// long and get a like share of garbage collection.
