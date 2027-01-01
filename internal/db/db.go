@@ -46,7 +46,7 @@ func Open(ctx context.Context, cfg config.DatabaseConfig) (*DB, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open sqlite: %w", err)
 		}
-		sqlDB = sql.OpenDB(sqliteConnector{connector})
+		sqlDB = sql.OpenDB(&sqliteConnector{Connector: connector})
 
 		// SQLite is single-writer; one connection eliminates SQLITE_BUSY
 		// contention from concurrent writers of this process.

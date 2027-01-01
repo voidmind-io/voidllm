@@ -117,7 +117,7 @@ func TestBudgetAlertChannelWrites_ReturnRowDeletedRightAfter(t *testing.T) {
 			}
 			deletions := 0
 			var deleteErr error
-			hooked := sql.OpenDB(commitHookConnector{Connector: sqliteConnector{connector}, hook: func() {
+			hooked := sql.OpenDB(commitHookConnector{Connector: &sqliteConnector{Connector: connector}, hook: func() {
 				if deletions == 0 {
 					deletions++
 					_, deleteErr = d.DeleteOrg(ctx, org.ID)
