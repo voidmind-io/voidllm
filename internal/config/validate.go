@@ -190,7 +190,7 @@ func (c *Config) validate() error {
 	for i, m := range c.Models {
 		prefix := fmt.Sprintf("models[%d]", i)
 
-		if m.Name == "" {
+		if strings.TrimSpace(m.Name) == "" {
 			errs = append(errs, fmt.Errorf("%s.name: must not be empty", prefix))
 		} else {
 			if seenNames[m.Name] {
@@ -260,7 +260,7 @@ func (c *Config) validate() error {
 			for j, d := range m.Deployments {
 				dprefix := fmt.Sprintf("%s.deployments[%d]", prefix, j)
 
-				if d.Name == "" {
+				if strings.TrimSpace(d.Name) == "" {
 					errs = append(errs, fmt.Errorf("%s.name: must not be empty", dprefix))
 				} else {
 					if seenDeploymentNames[d.Name] {
