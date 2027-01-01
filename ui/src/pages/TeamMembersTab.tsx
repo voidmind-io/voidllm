@@ -234,6 +234,12 @@ function AddMemberDialog({
     onClose()
   }
 
+  // While the member is being added only the answer closes the dialog: a late one
+  // would close a dialog opened anew and cancel its requests.
+  function handleDismiss() {
+    if (!addMember.isPending) handleClose()
+  }
+
   function validate(): boolean {
     if (!selectOptions.some((o) => o.value === userId)) {
       setUserIdError('Please select a user')
@@ -265,7 +271,12 @@ function AddMemberDialog({
   }
 
   return (
-    <Dialog open={open} onClose={handleClose} title="Add Team Member">
+    <Dialog
+      open={open}
+      onClose={handleDismiss}
+      closeDisabled={addMember.isPending}
+      title="Add Team Member"
+    >
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <div>
           <p id={userLabelId} className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-1.5">

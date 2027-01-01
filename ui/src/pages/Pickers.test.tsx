@@ -647,6 +647,41 @@ describe('team member picker', () => {
     expect(asked()).toBe(before)
   })
 
+  it('stays open on Escape, X and backdrop while the member is being added', async () => {
+    const server = globalThis.fetch
+    let answer = () => {}
+    const waiting = new Promise<void>((resolve) => (answer = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method !== 'POST') return server(input, init)
+        await waiting
+        return { ok: true, status: 201, json: () => Promise.resolve({}) }
+      }),
+    )
+    show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+    await userEvent.click(await button('Add Member'))
+    const dialog = () => screen.getByRole('dialog', { name: 'Add Team Member' })
+    const picker = () => within(dialog()).getByRole('combobox', { name: 'User' })
+    await vi.waitFor(() => expect(picker()).toBeEnabled())
+    await open(picker())
+    await choose('User u1')
+    await userEvent.click(within(dialog()).getByRole('button', { name: 'Add Member' }))
+    await vi.waitFor(() => expect(within(dialog()).getByRole('button', { name: 'Cancel' })).toBeDisabled())
+
+    await userEvent.keyboard('{Escape}')
+    expect(dialog()).toBeInTheDocument()
+    const close = within(dialog()).getByRole('button', { name: 'Close' })
+    expect(close).toBeDisabled()
+    await userEvent.click(close)
+    expect(dialog()).toBeInTheDocument()
+    fireEvent.mouseDown(dialog().parentElement as HTMLElement)
+    expect(dialog()).toBeInTheDocument()
+
+    await act(async () => answer())
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
   it('leaves out someone who is on another page of the member table', async () => {
     const path = '/orgs/org-1/teams/t1/members'
     const before = LISTS[path]
