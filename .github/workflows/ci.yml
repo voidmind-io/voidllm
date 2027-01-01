@@ -465,9 +465,12 @@ jobs:
       # script starts it with a read-only root file system and NER on the
       # mounted model, waits for healthy and for the detector, sends a chat
       # request through a fake upstream and checks that only pseudonyms
-      # arrive there.
+      # arrive there. Its cache phase downloads the catalog model from the
+      # registry, or, when the gate says download=false, uses the cached files.
       - name: Smoke test the -ner image
         if: steps.changes.outputs.run == 'true'
+        env:
+          NER_REAL_DOWNLOAD: ${{ steps.changes.outputs.download }}
         run: bash ner/ci/smoke-image.sh voidllm-ner-smoke:ci "${RUNNER_TEMP}/ner-model"
 
       - name: Build the helper image
