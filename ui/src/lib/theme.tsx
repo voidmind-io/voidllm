@@ -5,6 +5,8 @@ export type ThemePreference = 'dark' | 'light' | 'system'
 export type ResolvedTheme = 'dark' | 'light'
 
 export const THEME_STORAGE_KEY = 'voidllm_theme'
+/** The user who made the stored choice. A choice may only be uploaded for its owner. */
+export const THEME_OWNER_STORAGE_KEY = 'voidllm_theme_owner'
 /** Dispatched only when the user picks a theme, never for a server-applied one. */
 export const THEME_CHANGE_EVENT = 'voidllm:theme-change'
 
@@ -43,6 +45,26 @@ export function writeStoredTheme(pref: ThemePreference): void {
     window.localStorage.setItem(THEME_STORAGE_KEY, pref)
   } catch {
     // The in-memory preference still applies for this page.
+  }
+}
+
+/** The user who owns the stored theme choice, or null when unknown or storage is unavailable. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure theme helper alongside the provider
+export function readStoredThemeOwner(): string | null {
+  try {
+    return window.localStorage.getItem(THEME_OWNER_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+/** Records the owner of the stored theme choice; storage failures are ignored. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure theme helper alongside the provider
+export function writeStoredThemeOwner(owner: string): void {
+  try {
+    window.localStorage.setItem(THEME_OWNER_STORAGE_KEY, owner)
+  } catch {
+    // The preference still applies for this page; only the upload is affected.
   }
 }
 
