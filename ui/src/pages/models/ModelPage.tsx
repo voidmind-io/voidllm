@@ -10,6 +10,7 @@ import { Button } from '../../components/ui/Button'
 import { ConfirmDialog } from '../../components/ui/Dialog'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { PatternBadge } from '../../components/ui/PatternBadge'
+import { ReasonTooltip } from '../../components/ui/ReasonTooltip'
 import { Toggle } from '../../components/ui/Toggle'
 import {
   modelQueryKey,
@@ -22,6 +23,7 @@ import {
 import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isKnownProvider, providerBadgeVariant } from '../../lib/providers'
+import { deleteBlockedReason } from './deleteRule'
 import { HealthBadge } from './HealthBadge'
 import { modelHealth } from './health'
 import { isDestinationConflict, isKeyRequired, keyState } from './keyDestination'
@@ -120,6 +122,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const savingRef = useRef(false)
 
   const readOnly = model.source !== 'api'
+  const deleteBlocked = deleteBlockedReason(model)
   const loadBalanced = isLoadBalanced(base)
   const changes = Object.keys(buildPatch(values, base)).length
   // Cards of a model that is no longer load balanced are not on the screen.
@@ -254,6 +257,11 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   }
 
   function handleDelete() {
+    // A refetch while the dialog was open may have locked the model.
+    if (deleteBlocked) {
+      setConfirmDelete(false)
+      return
+    }
     deleteModel.mutate(base.id, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Model deleted' })
@@ -304,7 +312,21 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
                 <Button variant="secondary" size="sm" onClick={() => navigate(`/models/new?from=${encodeURIComponent(model.id)}`)}>
                   Duplicate
                 </Button>
-                {!readOnly && (
+                {deleteBlocked ? (
+                  <ReasonTooltip reason={deleteBlocked}>
+                    {(describedBy) => (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        aria-disabled="true"
+                        aria-describedby={describedBy}
+                        className="opacity-50 cursor-not-allowed hover:brightness-100 active:brightness-100"
+                      >
+                        Delete
+                      </Button>
+                    )}
+                  </ReasonTooltip>
+                ) : (
                   <Button
                     variant="destructive"
                     size="sm"
@@ -367,7 +389,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
             onClose={() => setConfirmDelete(false)}
             onConfirm={handleDelete}
             title="Delete Model"
-            description="Are you sure you want to delete this model? This action cannot be undone. YAML-sourced models must be removed from the config file."
+            description="Are you sure you want to delete this model? This action cannot be undone."
             confirmLabel="Delete"
             loading={deleteModel.isPending}
           />

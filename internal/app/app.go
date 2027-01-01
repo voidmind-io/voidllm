@@ -226,6 +226,15 @@ func stopRedisBudget(counter *ratelimit.RedisBudgetCounter) {
 	counter.Stop(ctx)
 }
 
+// modelNames returns the set of the names of the configured models.
+func modelNames(models []config.ModelConfig) map[string]struct{} {
+	names := make(map[string]struct{}, len(models))
+	for _, m := range models {
+		names[m.Name] = struct{}{}
+	}
+	return names
+}
+
 // New constructs a fully-initialised Application by wiring all dependencies in
 // the exact order required by their dependency graph. Startup order:
 //
@@ -968,6 +977,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		KeyCache:           keyCache,
 		KeyReloader:        keyReloader,
 		Registry:           registry,
+		ConfigFileModels:   modelNames(cfg.Models),
 		AccessCache:        accessCache,
 		AliasCache:         aliasCache,
 		PIIPolicies:        piiPolicies,

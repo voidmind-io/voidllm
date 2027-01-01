@@ -1818,6 +1818,12 @@ definitions:
         type: boolean
       id:
         type: string
+      in_config_file:
+        description: |-
+          InConfigFile is true for a model with source "yaml" whose name is in the
+          voidllm.yaml this instance was started with. Such a model is created
+          again at the next start when it is deleted.
+        type: boolean
       input_price_per_1m:
         type: number
       is_active:
@@ -5306,7 +5312,8 @@ paths:
       - models
   /models/{model_id}:
     delete:
-      description: Soft-deletes the model and removes it from the live registry. Requires
+      description: Soft-deletes the model and removes it from the live registry. A
+        model with in_config_file true is created again at the next start. Requires
         system admin.
       parameters:
       - description: Model ID
