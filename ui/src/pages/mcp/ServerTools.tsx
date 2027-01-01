@@ -181,7 +181,7 @@ export function ServerTools({
                     className={cn(
                       'ml-3 px-2 py-1 text-xs rounded-md font-medium shrink-0 transition-colors disabled:opacity-40',
                       tool.blocked
-                        ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20'
+                        ? 'bg-error/10 text-error hover:bg-error/20'
                         : 'text-text-tertiary hover:text-text-secondary hover:bg-bg-tertiary',
                     )}
                   >
@@ -189,7 +189,7 @@ export function ServerTools({
                   </button>
                 )}
                 {!canModify && tool.blocked && (
-                  <span className="ml-3 px-2 py-1 text-xs rounded-md font-medium shrink-0 bg-red-500/10 text-red-400">
+                  <span className="ml-3 px-2 py-1 text-xs rounded-md font-medium shrink-0 bg-error/10 text-error">
                     Blocked
                   </span>
                 )}

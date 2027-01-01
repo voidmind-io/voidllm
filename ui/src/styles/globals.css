@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant light (&:where([data-theme='light'], [data-theme='light'] *));
+
 @theme {
   /* Backgrounds */
   --color-bg-primary: #0a0a0f;
