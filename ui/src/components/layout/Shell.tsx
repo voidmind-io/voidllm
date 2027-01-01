@@ -69,13 +69,14 @@ export function Shell() {
           mainRef.current?.focus({ preventScroll: true })
         }}
         inert={menuOpen}
+        /* focus:text-white sits on the accent focus fill: allow-listed brand contrast */
         className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-3 focus:bg-accent focus:text-white focus:rounded-md focus:m-2 print:hidden"
       >
         Skip to content
       </a>
       <header
         inert={menuOpen}
-        className="sticky top-0 z-40 flex h-14 items-center justify-between border-b border-white/5 bg-bg-secondary px-4 lg:hidden print:hidden"
+        className="sticky top-0 z-40 flex h-14 items-center justify-between border-b border-border bg-bg-secondary px-4 lg:hidden print:hidden"
       >
         <Link to="/" className="flex min-h-11 items-center gap-2 no-underline">
           <img src="/logo.svg" alt="" className="h-7 w-7" />
@@ -115,6 +116,7 @@ export function Shell() {
           <div
             aria-hidden="true"
             data-testid="drawer-backdrop"
+            /* bg-black/60 is the modal drawer backdrop: allow-listed in both themes */
             className="absolute inset-0 touch-none bg-black/60 lg:hidden"
             onClick={closeMenu}
           />

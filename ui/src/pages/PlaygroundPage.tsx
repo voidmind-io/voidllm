@@ -1541,7 +1541,8 @@ export default function PlaygroundPage() {
                         'flex items-center justify-center w-8 h-8 rounded-lg transition-all duration-150',
                         'focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-bg-tertiary',
                         canSend
-                          ? 'bg-gradient-to-br from-[#6366f1] via-[#8b5cf6] to-[#a855f7] text-white hover:brightness-110 hover:shadow-[0_0_16px_rgba(139,92,246,0.5)] cursor-pointer'
+                          /* text-white on the brand gradient: allow-listed brand contrast */
+                          ? 'bg-linear-to-br from-[var(--gradient-start)] via-[var(--gradient-mid)] to-[var(--gradient-end)] text-white hover:brightness-110 hover:shadow-[0_0_16px_var(--color-accent-glow)] cursor-pointer'
                           : 'bg-bg-secondary border border-border text-text-tertiary cursor-not-allowed opacity-50',
                       )}
                       aria-label="Send message"
@@ -1550,7 +1551,7 @@ export default function PlaygroundPage() {
                         <span
                           role="status"
                           aria-label="Loading"
-                          className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent"
+                          className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-bg-primary border-t-transparent"
                         />
                       ) : (
                         <svg

@@ -286,10 +286,10 @@ export function Sidebar({ onClose }: SidebarProps) {
   return (
     <aside
       aria-label="Main navigation"
-      className="w-[260px] bg-bg-secondary border-r border-white/5 flex flex-col fixed top-0 left-0 h-dvh z-50 max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:motion-safe:animate-drawer-in print:hidden"
+      className="w-[260px] bg-bg-secondary border-r border-border flex flex-col fixed top-0 left-0 h-dvh z-50 max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:motion-safe:animate-drawer-in print:hidden"
     >
       {/* Logo */}
-      <div className="px-4 py-4 border-b border-white/5 shrink-0 flex items-center justify-between max-lg:py-2">
+      <div className="px-4 py-4 border-b border-border shrink-0 flex items-center justify-between max-lg:py-2">
         <a href="/" className="flex items-center gap-2 no-underline max-lg:min-h-11">
           <img src="/logo.svg" alt="VoidLLM" className="h-7 w-7" />
           <span className="gradient-text text-xl font-bold">VoidLLM</span>
@@ -321,7 +321,7 @@ export function Sidebar({ onClose }: SidebarProps) {
         {visibleGroups.map((group, groupIndex) => (
             <div key={group.label || `group-${groupIndex}`} className="max-lg:shrink-0">
               {groupIndex > 0 && (
-                <div className="h-px bg-white/10 my-2" />
+                <div className="h-px bg-bg-tertiary my-2" />
               )}
               {group.label && (
                 <div className="text-[11px] uppercase tracking-wider text-text-tertiary px-3 mb-1 mt-1">
@@ -363,7 +363,7 @@ export function Sidebar({ onClose }: SidebarProps) {
       </nav>
 
       {/* Footer */}
-      <div className="shrink-0 border-t border-white/5 p-3">
+      <div className="shrink-0 border-t border-border p-3">
         <div className="flex items-center justify-between mb-2">
           <Link
             to="/profile"
@@ -392,7 +392,7 @@ export function Sidebar({ onClose }: SidebarProps) {
         <div className="flex gap-2">
           <Link
             to="/profile"
-            className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-accent/40 hover:text-text-primary text-center no-underline"
+            className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-border rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-accent/40 hover:text-text-primary text-center no-underline"
           >
             Profile
           </Link>
@@ -410,7 +410,7 @@ export function Sidebar({ onClose }: SidebarProps) {
                 window.location.href = '/login'
               })
             }}
-            className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-error hover:text-error"
+            className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-border rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-error hover:text-error"
           >
             Logout
           </button>

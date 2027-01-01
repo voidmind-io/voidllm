@@ -91,7 +91,7 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-bg-primary px-4">
-      <div className="w-full max-w-sm bg-bg-secondary border border-white/5 rounded-xl p-8">
+      <div className="w-full max-w-sm bg-bg-secondary border border-border rounded-xl p-8">
         <div className="mb-8 text-center">
           <h1 className="text-3xl font-bold gradient-text">VoidLLM</h1>
           <p className="mt-2 text-sm text-text-tertiary">Sign in to your workspace</p>
@@ -132,9 +132,9 @@ export default function LoginPage() {
         {providers?.oidc === true && (
           <>
             <div className="my-6 flex items-center gap-3">
-              <div className="flex-1 h-px bg-white/10" />
+              <div className="flex-1 h-px bg-bg-tertiary" />
               <span className="text-xs text-text-tertiary">or</span>
-              <div className="flex-1 h-px bg-white/10" />
+              <div className="flex-1 h-px bg-bg-tertiary" />
             </div>
 
             <a

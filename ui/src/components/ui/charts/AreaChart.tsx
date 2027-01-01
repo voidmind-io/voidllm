@@ -9,18 +9,40 @@ import {
 } from 'recharts'
 import type { TooltipContentProps } from 'recharts'
 import type { ValueType, NameType } from 'recharts/types/component/DefaultTooltipContent'
+import { useChartColors } from '../../../lib/chartColors'
+import type { ChartColors } from '../../../lib/chartColors'
+
+export type AreaChartColor = 'accent' | 'success' | 'error' | 'warning' | 'info'
 
 export interface AreaChartProps {
   /** `tooltipLabel` replaces `label` in the tooltip when the axis label alone is ambiguous. */
   data: { label: string; value: number; tooltipLabel?: string }[]
   height?: number
-  color?: string
+  /** Theme token key for the series color. Defaults to the accent token. */
+  color?: AreaChartColor
   showGrid?: boolean
   formatValue?: (n: number) => string
 }
 
+function resolveColor(color: AreaChartColor | undefined, colors: ChartColors): string {
+  switch (color) {
+    case 'success':
+      return colors.success
+    case 'error':
+      return colors.error
+    case 'warning':
+      return colors.warning
+    case 'info':
+      return colors.info
+    case 'accent':
+    case undefined:
+      return colors.accent
+  }
+}
+
 function renderTooltip(
   props: TooltipContentProps<ValueType, NameType>,
+  colors: ChartColors,
   formatValue?: (n: number) => string,
 ) {
   const { active, payload, label } = props
@@ -32,14 +54,14 @@ function renderTooltip(
   return (
     <div
       style={{
-        background: '#1a1a24',
-        border: '1px solid rgba(255,255,255,0.1)',
+        background: colors.tooltipBg,
+        border: `1px solid ${colors.grid}`,
         borderRadius: 8,
         padding: '8px 12px',
       }}
     >
-      <p style={{ color: '#8494a8', fontSize: 11, marginBottom: 2 }}>{point?.tooltipLabel ?? label}</p>
-      <p style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 600 }}>{display}</p>
+      <p style={{ color: colors.tertiary, fontSize: 11, marginBottom: 2 }}>{point?.tooltipLabel ?? label}</p>
+      <p style={{ color: colors.primary, fontSize: 14, fontWeight: 600 }}>{display}</p>
     </div>
   )
 }
@@ -49,34 +71,36 @@ const GRADIENT_ID_PREFIX = 'area-chart-gradient-'
 export function AreaChart({
   data,
   height = 300,
-  color = '#8b5cf6',
+  color = 'accent',
   showGrid = false,
   formatValue,
 }: AreaChartProps) {
-  // Derive a stable ID from color so multiple charts on the same page can coexist
-  const gradientId = `${GRADIENT_ID_PREFIX}${color.replace(/[^a-z0-9]/gi, '')}`
+  const colors = useChartColors()
+  const stroke = resolveColor(color, colors)
+  // Derive a stable ID from the semantic color key so multiple charts can coexist.
+  const gradientId = `${GRADIENT_ID_PREFIX}${color}`
 
   return (
     <ResponsiveContainer width="100%" height={height}>
       <RechartsAreaChart data={data} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={color} stopOpacity={0.3} />
-            <stop offset="100%" stopColor={color} stopOpacity={0} />
+            <stop offset="0%" stopColor={stroke} stopOpacity={0.3} />
+            <stop offset="100%" stopColor={stroke} stopOpacity={0} />
           </linearGradient>
         </defs>
 
         {showGrid && (
           <CartesianGrid
             strokeDasharray="3 3"
-            stroke="rgba(255,255,255,0.05)"
+            stroke={colors.grid}
             vertical={false}
           />
         )}
 
         <XAxis
           dataKey="label"
-          tick={{ fill: '#8494a8', fontSize: 11 }}
+          tick={{ fill: colors.tertiary, fontSize: 11 }}
           axisLine={false}
           tickLine={false}
         />
@@ -84,18 +108,18 @@ export function AreaChart({
         <YAxis hide />
 
         <Tooltip
-          content={(tooltipProps) => renderTooltip(tooltipProps, formatValue)}
-          cursor={{ stroke: 'rgba(255,255,255,0.08)', strokeWidth: 1 }}
+          content={(tooltipProps) => renderTooltip(tooltipProps, colors, formatValue)}
+          cursor={{ stroke: colors.grid, strokeWidth: 1 }}
         />
 
         <Area
           type="monotone"
           dataKey="value"
-          stroke={color}
+          stroke={stroke}
           strokeWidth={2}
           fill={`url(#${gradientId})`}
           dot={false}
-          activeDot={{ r: 4, fill: color, stroke: '#1a1a24', strokeWidth: 2 }}
+          activeDot={{ r: 4, fill: stroke, stroke: colors.track, strokeWidth: 2 }}
         />
       </RechartsAreaChart>
     </ResponsiveContainer>

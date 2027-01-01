@@ -19,6 +19,7 @@ export function DonutChart({
   size = 192,
   strokeWidth = 20,
 }: DonutChartProps) {
+  const colors = useChartColors()
   const total = segments.reduce((acc, s) => acc + s.value, 0)
   const radius = (size - strokeWidth) / 2
   const circumference = 2 * Math.PI * radius
@@ -48,7 +49,7 @@ export function DonutChart({
             cy={cy}
             r={radius}
             fill="none"
-            stroke="#25252d"
+            stroke={colors.track}
             strokeWidth={strokeWidth}
           />
           {renderedSegments.map(({ seg, dashArray, dashOffset, key }) => (
@@ -105,3 +106,4 @@ export function DonutChart({
     </div>
   )
 }
+import { useChartColors } from '../../../lib/chartColors'

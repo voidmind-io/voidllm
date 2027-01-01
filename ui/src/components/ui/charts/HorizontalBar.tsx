@@ -1,3 +1,5 @@
+import { useChartColors } from '../../../lib/chartColors'
+
 export interface HorizontalBarItem {
   /** Stable unique key; falls back to label when omitted. */
   id?: string
@@ -6,14 +8,19 @@ export interface HorizontalBarItem {
   detail?: string
 }
 
+export type HorizontalBarColor = 'accent' | 'info' | 'success' | 'error' | 'warning'
+
 export interface HorizontalBarProps {
   items: HorizontalBarItem[]
   maxValue?: number
-  color?: string
+  /** Theme token key for the bar color; defaults to the brand gradient. */
+  color?: HorizontalBarColor
 }
 
 export function HorizontalBar({ items, maxValue, color }: HorizontalBarProps) {
+  const colors = useChartColors()
   const max = maxValue ?? Math.max(...items.map((i) => i.value), 1)
+  const solid = color && color !== 'accent' ? colors[color] : undefined
 
   return (
     <div className="space-y-5">
@@ -21,11 +28,11 @@ export function HorizontalBar({ items, maxValue, color }: HorizontalBarProps) {
         const pct = max > 0 ? (item.value / max) * 100 : 0
         const opacity = Math.max(1 - idx * 0.2, 0.2)
 
-        const barStyle: React.CSSProperties = color
-          ? { width: `${pct}%`, background: color, opacity }
+        const barStyle: React.CSSProperties = solid
+          ? { width: `${pct}%`, background: solid, opacity }
           : {
               width: `${pct}%`,
-              background: 'linear-gradient(90deg, #6366f1, #8b5cf6)',
+              background: `linear-gradient(90deg, ${colors.info}, ${colors.accent})`,
               opacity,
             }
 
@@ -37,7 +44,7 @@ export function HorizontalBar({ items, maxValue, color }: HorizontalBarProps) {
                 <span className="text-xs text-text-tertiary shrink-0 tabular-nums">{item.detail}</span>
               )}
             </div>
-            <div className="h-2.5 rounded-full bg-[#25252d] overflow-hidden">
+            <div className="h-2.5 rounded-full bg-bg-tertiary overflow-hidden">
               <div className="h-full rounded-full transition-all duration-500" style={barStyle} />
             </div>
           </div>

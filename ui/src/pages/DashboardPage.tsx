@@ -25,6 +25,7 @@ import { useModelHealth } from '../hooks/useModelHealth'
 import type { ModelHealthInfo } from '../hooks/useModelHealth'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
 import { formatTokens, formatNumber, formatMoney, formatIntegerString, formatCost } from '../lib/utils'
+import { useChartColors } from '../lib/chartColors'
 
 const Markdown = lazy(() =>
   import('../components/ui/Markdown').then((m) => ({ default: m.Markdown })),
@@ -379,6 +380,7 @@ const scopeDescriptions: Record<string, string> = {
 }
 
 export default function DashboardPage() {
+  const chartColors = useChartColors()
   const { data: me, isError: meFailed, refetch: refetchMe } = useMe()
   const statsQuery = useDashboardStats()
   const stats = statsQuery.data
@@ -469,10 +471,10 @@ export default function DashboardPage() {
     const totalCompletion = topModels.data.reduce((acc, m) => acc + m.completion_tokens, 0)
     if (totalPrompt + totalCompletion === 0) return []
     return [
-      { label: 'Prompt', value: totalPrompt, color: '#8b5cf6' },
-      { label: 'Completion', value: totalCompletion, color: '#25252d' },
+      { label: 'Prompt', value: totalPrompt, color: chartColors.accent },
+      { label: 'Completion', value: totalCompletion, color: chartColors.grid },
     ]
-  }, [topModels])
+  }, [topModels, chartColors])
 
   // Build team usage bars (admin only)
   const teamBars = useMemo(() => {
@@ -612,7 +614,7 @@ export default function DashboardPage() {
               <AreaChart
                 data={areaData}
                 height={220}
-                color="#8b5cf6"
+                color="accent"
                 formatValue={formatNumber}
               />
             ) : (
@@ -696,7 +698,7 @@ export default function DashboardPage() {
                   ))}
                 </div>
               ) : teamBars.length > 0 ? (
-                <HorizontalBar items={teamBars} color="#6366f1" />
+                <HorizontalBar items={teamBars} color="info" />
               ) : (
                 <p className="text-sm text-text-tertiary">No team usage in the last 24 hours</p>
               )}
@@ -739,6 +741,7 @@ export default function DashboardPage() {
                   href={updateInfo.release_url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  /* text-white on the accent brand fill: WCAG AA in both themes; allow-listed */
                   className="inline-flex items-center gap-2 text-sm font-bold bg-accent hover:bg-accent/90 text-white px-4 py-2 rounded-lg transition-all duration-200"
                 >
                   View on GitHub

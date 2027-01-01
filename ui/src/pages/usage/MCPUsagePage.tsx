@@ -13,6 +13,7 @@ import { isOrgAdmin } from '../../lib/roles'
 import { formatNumber, shortenId } from '../../lib/utils'
 import { exportData } from '../../lib/export'
 import { buildTrendChartData, trendGroupBy } from '../../lib/timeSeries'
+import { useChartColors } from '../../lib/chartColors'
 
 const TIME_RANGES = ['24h', '7d', '30d', '90d'] as const
 type TimeRange = (typeof TIME_RANGES)[number]
@@ -182,6 +183,7 @@ function DownloadIcon() {
 // ---------------------------------------------------------------------------
 
 function MCPUsageContent() {
+  const chartColors = useChartColors()
   const [range, setRange] = useState<TimeRange>('24h')
   const [groupBy, setGroupBy] = useState('server')
   const [crossOrg, setCrossOrg] = useState(false)
@@ -457,9 +459,9 @@ function MCPUsageContent() {
           <h3 className="text-sm font-semibold text-text-primary mb-4">Status Distribution</h3>
           <DonutChart
             segments={[
-              { label: 'Success', value: totals.success, color: '#22c55e' },
-              { label: 'Error', value: totals.errors, color: '#ef4444' },
-              { label: 'Timeout', value: totals.timeouts, color: '#f59e0b' },
+              { label: 'Success', value: totals.success, color: chartColors.success },
+              { label: 'Error', value: totals.errors, color: chartColors.error },
+              { label: 'Timeout', value: totals.timeouts, color: chartColors.warning },
             ]}
             centerLabel="Total"
             centerValue={formatNumber(totals.calls)}

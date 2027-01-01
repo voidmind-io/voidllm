@@ -85,6 +85,7 @@ export function Dialog({
 
   return ReactDOM.createPortal(
     <div
+      /* bg-black/60 is the modal backdrop: allow-listed in both themes */
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
       onMouseDown={handleBackdropMouseDown}
     >
@@ -95,7 +96,7 @@ export function Dialog({
         aria-labelledby={titleId}
         tabIndex={-1}
         className="focus:outline-none rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 border-t border-accent/15 max-h-[90dvh] flex flex-col"
-        style={{ background: 'rgba(25, 25, 31, 0.85)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)' }}
+        style={{ background: 'color-mix(in srgb, var(--color-bg-secondary) 90%, transparent)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)' }}
       >
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold text-text-primary">
@@ -127,7 +128,7 @@ export function Dialog({
 
         <div
           className={cn('flex-1 overflow-y-auto', className)}
-          style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgba(255,255,255,0.15) transparent' }}
+          style={{ scrollbarWidth: 'thin', scrollbarColor: 'var(--color-border) transparent' }}
         >{children}</div>
 
         {footer != null && <div className="mt-6">{footer}</div>}
