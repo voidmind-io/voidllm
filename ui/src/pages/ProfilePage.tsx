@@ -7,6 +7,7 @@ import { ConnectedAccountsSection } from '../components/features/ConnectedAccoun
 import { useMe } from '../hooks/useMe'
 import { useUpdateProfile, useChangePassword } from '../hooks/useProfile'
 import { useToast } from '../hooks/useToast'
+import { ThemeSwitcher } from '../components/ui/ThemeSwitcher'
 
 function formatRole(role?: string): string {
   if (!role) return ''
@@ -285,6 +286,13 @@ export default function ProfilePage() {
               </div>
             )}
           </div>
+        </SectionCard>
+
+        <SectionCard title="Appearance">
+          <p className="mb-3 text-sm text-text-secondary">
+            Choose how VoidLLM looks. System follows your device setting.
+          </p>
+          <ThemeSwitcher />
         </SectionCard>
 
         <EditProfileSection userId={me.id} initialDisplayName={me.display_name} />

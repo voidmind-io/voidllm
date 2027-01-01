@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Sidebar } from './Sidebar'
 import { onSessionChange } from '../../lib/session'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../../lib/constants'
+import { ThemeProvider } from '../../lib/theme'
 
 const originalLocation = window.location
 
@@ -38,9 +39,11 @@ function renderSidebar() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <Sidebar />
-      </MemoryRouter>
+      <ThemeProvider>
+        <MemoryRouter>
+          <Sidebar />
+        </MemoryRouter>
+      </ThemeProvider>
     </QueryClientProvider>,
   )
 }
@@ -167,5 +170,34 @@ describe('Sidebar Teams entry', () => {
     mockFetch(noop, { role: 'org_admin' })
     renderSidebar()
     expect(await screen.findByText('Teams')).toBeInTheDocument()
+  })
+})
+
+describe('Sidebar appearance', () => {
+  it('opens the theme switcher accordion and changes the theme', async () => {
+    mockFetch(async () => new Response(null, { status: 204 }))
+    renderSidebar()
+    await screen.findByText('VoidLLM 0.0.27')
+
+    const toggle = screen.getByRole('button', { name: 'Appearance' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    const panel = document.getElementById(toggle.getAttribute('aria-controls')!)
+    expect(panel).not.toBeVisible()
+    expect(screen.queryByRole('radiogroup', { name: 'Theme' })).not.toBeInTheDocument()
+
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(panel).toBeVisible()
+    expect(screen.getByRole('radiogroup', { name: 'Theme' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Dark' })).toBeChecked()
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Light' }))
+    expect(screen.getByRole('radio', { name: 'Light' })).toBeChecked()
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(localStorage.getItem('voidllm_theme')).toBe('light')
+
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(panel).not.toBeVisible()
   })
 })
