@@ -12,24 +12,22 @@ export function useTeamModelAccess(orgId: string, teamId: string) {
   })
 }
 
-export function useSetTeamModelAccess(orgId: string, teamId: string) {
+// The ids travel with the variables: a save that was paused offline runs with the
+// newest options of the hook, which may show another team by then.
+export function useSetTeamModelAccess() {
   const queryClient = useQueryClient()
   return useMutation({
-    // The team at the start of the save: the hook may show another one when it ends.
-    onMutate: () => ({
-      key: ['team-model-access', orgId, teamId],
-      optionsKey: ['model-options', 'team', orgId, teamId],
-    }),
-    mutationFn: (models: string[]) =>
+    mutationFn: ({ orgId, teamId, models }: { orgId: string; teamId: string; models: string[] }) =>
       apiClient<{ models: string[] }>(
         `/orgs/${orgId}/teams/${teamId}/model-access`,
         { method: 'PUT', body: JSON.stringify({ models }) },
       ),
-    onSuccess: (saved, _sent, { key, optionsKey }) => {
+    onSuccess: (saved, { orgId, teamId }) => {
+      const key = ['team-model-access', orgId, teamId]
       // Shown also when the refresh fails: the next save starts from this list.
       queryClient.setQueryData(key, saved)
       queryClient.invalidateQueries({ queryKey: key })
-      queryClient.invalidateQueries({ queryKey: optionsKey })
+      queryClient.invalidateQueries({ queryKey: ['model-options', 'team', orgId, teamId] })
       // The key editor offers what the caller can use.
       queryClient.invalidateQueries({ queryKey: ['available-models'] })
     },

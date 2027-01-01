@@ -20,7 +20,7 @@ export default function TeamModelsTab() {
 
   const { data: options, isError: optionsFailed, error: optionsError, refetch: refetchOptions } = useTeamModelOptions(orgId, teamId)
   const { data: access, isError: accessFailedNow, refetch: refetchAccess } = useTeamModelAccess(orgId, teamId)
-  const setAccess = useSetTeamModelAccess(orgId, teamId)
+  const setAccess = useSetTeamModelAccess()
   const { toast } = useToast()
 
   // null means "no unsaved edits — derive from server data".
@@ -66,7 +66,7 @@ export default function TeamModelsTab() {
   function save() {
     setConfirmScope(null)
     if (!pendingModels) return
-    setAccess.mutate(Array.from(pendingModels), {
+    setAccess.mutate({ orgId, teamId, models: Array.from(pendingModels) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Team model access updated' })
         setPending((prev) => (prev?.scope === scope ? null : prev))

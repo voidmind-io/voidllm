@@ -17,7 +17,7 @@ export default function MCPAccessTab() {
 
   const { data: globalServers, isLoading: serversLoading } = useAvailableGlobalMCPServers(orgId)
   const { data: access, error: accessError, refetch: refetchAccess } = useOrgMCPAccess(orgId)
-  const setAccess = useSetOrgMCPAccess(orgId)
+  const setAccess = useSetOrgMCPAccess()
   const { toast } = useToast()
 
   // null means "no unsaved edits — derive from server data".
@@ -48,7 +48,7 @@ export default function MCPAccessTab() {
 
   function handleSave() {
     if (!pendingServers) return
-    setAccess.mutate(Array.from(pendingServers), {
+    setAccess.mutate({ orgId, servers: Array.from(pendingServers) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'MCP access updated' })
         setPending((prev) => (prev?.scope === scope ? null : prev))

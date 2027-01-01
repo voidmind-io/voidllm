@@ -18,7 +18,7 @@ export default function TeamMCPAccessTab() {
   const { data: availableServers, isLoading: serversLoading } = useAvailableGlobalMCPServers(orgId)
   const { data: orgAccess, error: orgAccessError, refetch: refetchOrgAccess } = useOrgMCPAccess(orgId)
   const { data: teamAccess, error: teamAccessError, refetch: refetchTeamAccess } = useTeamMCPAccess(orgId, teamId)
-  const setAccess = useSetTeamMCPAccess(orgId, teamId)
+  const setAccess = useSetTeamMCPAccess()
   const { toast } = useToast()
 
   // null means "no unsaved edits — derive from server data".
@@ -67,7 +67,7 @@ export default function TeamMCPAccessTab() {
 
   function handleSave() {
     if (!pendingServers) return
-    setAccess.mutate(Array.from(pendingServers), {
+    setAccess.mutate({ orgId, teamId, servers: Array.from(pendingServers) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Team MCP access updated' })
         setPending((prev) => (prev?.scope === scope ? null : prev))

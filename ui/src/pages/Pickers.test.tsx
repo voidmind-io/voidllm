@@ -1,12 +1,10 @@
 /** Every picker and unpaged list offers what only a later page of the server holds. */
-import { act, render, renderHook, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactElement, ReactNode } from 'react'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactElement } from 'react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useSetTeamMCPAccess } from '../hooks/useMCPAccess'
-import { useSetTeamModelAccess } from '../hooks/useTeamModelAccess'
 import { ToastProvider } from '../hooks/useToast'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../lib/constants'
 import KeyCreatePage from './keys/KeyCreatePage'
@@ -375,42 +373,6 @@ describe('saving an allowlist', () => {
     await userEvent.click(await box(second))
     expect(await box(second)).toBeChecked()
   })
-
-  it.each([
-    ['models', useSetTeamModelAccess, ['team-model-access', 'org-1']],
-    ['MCP servers', useSetTeamMCPAccess, ['mcp-access', 'team', 'org-1']],
-  ])('of %s keeps the answer with the team it was sent for', async (_, useSave, key) => {
-    const client = new QueryClient()
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    )
-    const { result, rerender } = renderHook(({ team }) => useSave('org-1', team), {
-      wrapper,
-      initialProps: { team: 't1' },
-    })
-    let answer = () => {}
-    const waiting = new Promise<void>((resolve) => (answer = resolve))
-    const server = globalThis.fetch
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string, init?: RequestInit) => {
-        await waiting
-        return server(input, init)
-      }),
-    )
-    let saving: Promise<unknown> = Promise.resolve()
-    act(() => {
-      saving = result.current.mutateAsync(['x'])
-    })
-    // Another team is shown before the answer is there.
-    rerender({ team: 't2' })
-    await act(async () => {
-      answer()
-      await saving
-    })
-    expect(client.getQueryData([...key, 't1'])).toBeDefined()
-    expect(client.getQueryData([...key, 't2'])).toBeUndefined()
-  })
 })
 
 describe('unsaved MCP edits and another allowlist on the same page', () => {
@@ -498,6 +460,82 @@ describe('unsaved MCP edits and another allowlist on the same page', () => {
     await userEvent.click(save())
     await vi.waitFor(() => expect(stored[tab.second]).toEqual(['mcp-2', 'mcp-1']))
     expect(stored[tab.first]).toEqual(['mcp-1'])
+  })
+})
+
+describe('a save paused offline, sent after another allowlist is shown', () => {
+  afterEach(() => onlineManager.setOnline(true))
+
+  type Shown = ReturnType<typeof show>
+  const toOrg = async ({ client }: Shown) => {
+    callerOrg = 'org-2'
+    await act(async () => void client.setQueryData(['me'], (me: object) => ({ ...me, org_id: 'org-2' })))
+  }
+  const toTeam = async ({ router }: Shown) => {
+    await act(() => router.navigate('/teams/t2'))
+  }
+
+  it.each([
+    {
+      name: 'organization models',
+      element: <ModelsAccessTab />,
+      box: /model-one/,
+      sent: { models: ['model-one'] },
+      paths: ['/orgs/org-1/model-access', '/orgs/org-2/model-access'],
+      keys: [['model-access', 'org-1'], ['model-access', 'org-2']],
+      switchAway: toOrg,
+    },
+    {
+      name: 'team models',
+      element: <TeamModelsTab />,
+      box: /model-one/,
+      sent: { models: ['model-one'] },
+      paths: ['/orgs/org-1/teams/t1/model-access', '/orgs/org-1/teams/t2/model-access'],
+      keys: [['team-model-access', 'org-1', 't1'], ['team-model-access', 'org-1', 't2']],
+      switchAway: toTeam,
+    },
+    {
+      name: 'organization MCP servers',
+      element: <MCPAccessTab />,
+      box: /Docs server/,
+      sent: { servers: ['mcp-1'] },
+      paths: ['/orgs/org-1/mcp-access', '/orgs/org-2/mcp-access'],
+      keys: [['mcp-access', 'org', 'org-1'], ['mcp-access', 'org', 'org-2']],
+      switchAway: toOrg,
+    },
+    {
+      name: 'team MCP servers',
+      element: <TeamMCPAccessTab />,
+      box: /Docs server/,
+      sent: { servers: ['mcp-1'] },
+      paths: ['/orgs/org-1/teams/t1/mcp-access', '/orgs/org-1/teams/t2/mcp-access'],
+      keys: [['mcp-access', 'team', 'org-1', 't1'], ['mcp-access', 'team', 'org-1', 't2']],
+      switchAway: toTeam,
+    },
+  ])('$name: goes to the one it was made for', async ({ element, box, sent, paths, keys, switchAway }) => {
+    const [first, second] = paths
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[first] = []
+    const shown = showTab(element)
+    await userEvent.click(await screen.findByRole('checkbox', { name: box }))
+
+    act(() => onlineManager.setOnline(false))
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await vi.waitFor(() => expect(shown.client.getMutationCache().getAll()[0]?.state.isPaused).toBe(true))
+    await switchAway(shown)
+    // Back online only once the tab has rendered for the other one.
+    await vi.waitFor(() => expect(shown.client.getQueryCache().find({ queryKey: keys[1] })).toBeDefined())
+    expect(saved()).toHaveLength(0)
+    // The other list is not read, so only the save could put something in its cache.
+    failing = second
+    await act(async () => onlineManager.setOnline(true))
+
+    await vi.waitFor(() => expect(saved()).toHaveLength(1))
+    await vi.waitFor(() => expect(shown.client.isMutating() + shown.client.isFetching()).toBe(0))
+    expect(saved()[0][0]).toBe(`/api/v1${first}`)
+    expect(shown.client.getQueryData(keys[0])).toEqual(sent)
+    expect(shown.client.getQueryData(keys[1])).toBeUndefined()
+    expect(stored[second]).toBeUndefined()
   })
 })
 
