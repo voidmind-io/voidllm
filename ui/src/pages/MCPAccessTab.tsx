@@ -48,10 +48,12 @@ export default function MCPAccessTab() {
 
   function handleSave() {
     if (!pendingServers) return
+    const sent = pending
     setAccess.mutate({ orgId, servers: Array.from(pendingServers) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'MCP access updated' })
-        setPending((prev) => (prev?.scope === scope ? null : prev))
+        // An edit accepted before the checkboxes were disabled was not sent: it stays.
+        setPending((prev) => (prev === sent ? null : prev))
       },
       onError: (err) => {
         toast({

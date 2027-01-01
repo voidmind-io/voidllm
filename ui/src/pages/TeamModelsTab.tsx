@@ -66,10 +66,12 @@ export default function TeamModelsTab() {
   function save() {
     setConfirmScope(null)
     if (!pendingModels) return
+    const sent = pending
     setAccess.mutate({ orgId, teamId, models: Array.from(pendingModels) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Team model access updated' })
-        setPending((prev) => (prev?.scope === scope ? null : prev))
+        // An edit accepted before the checkboxes were disabled was not sent: it stays.
+        setPending((prev) => (prev === sent ? null : prev))
       },
       onError: (err) => {
         toast({

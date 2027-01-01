@@ -67,10 +67,12 @@ export default function TeamMCPAccessTab() {
 
   function handleSave() {
     if (!pendingServers) return
+    const sent = pending
     setAccess.mutate({ orgId, teamId, servers: Array.from(pendingServers) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Team MCP access updated' })
-        setPending((prev) => (prev?.scope === scope ? null : prev))
+        // An edit accepted before the checkboxes were disabled was not sent: it stays.
+        setPending((prev) => (prev === sent ? null : prev))
       },
       onError: (err) => {
         toast({

@@ -102,11 +102,13 @@ export default function ModelsAccessTab() {
   function save() {
     setConfirmScope(null)
     if (!pendingModels) return
+    const sent = pending
     setAccess.mutate({ orgId, models: Array.from(pendingModels) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Access control updated' })
         // Reset to null so UI re-derives from the freshly invalidated query
-        setPending((prev) => (prev?.scope === scope ? null : prev))
+        // An edit accepted before the checkboxes were disabled was not sent: it stays.
+        setPending((prev) => (prev === sent ? null : prev))
       },
       onError: (err) => {
         toast({

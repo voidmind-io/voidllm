@@ -1,5 +1,5 @@
 /** Every picker and unpaged list offers what only a later page of the server holds. */
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
@@ -460,6 +460,35 @@ describe('unsaved MCP edits and another allowlist on the same page', () => {
     await userEvent.click(save())
     await vi.waitFor(() => expect(stored[tab.second]).toEqual(['mcp-2', 'mcp-1']))
     expect(stored[tab.first]).toEqual(['mcp-1'])
+  })
+})
+
+describe('an edit accepted before the checkboxes are disabled', () => {
+  it.each([
+    ['organization models', <ModelsAccessTab />, '/orgs/org-1/model-access', [/model-one/, /model-two/]],
+    ['team models', <TeamModelsTab />, '/orgs/org-1/teams/t1/model-access', [/model-one/, /model-two/]],
+    ['organization MCP servers', <MCPAccessTab />, '/orgs/org-1/mcp-access', [/Docs server/, /Search server/]],
+    ['team MCP servers', <TeamMCPAccessTab />, '/orgs/org-1/teams/t1/mcp-access', [/Docs server/, /Search server/]],
+  ])('%s: stays after the save', async (_, element, path, names) => {
+    const [first, second] = names
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[path] = []
+    const { client } = showTab(element)
+    const box = (name: RegExp) => screen.findByRole('checkbox', { name })
+    await userEvent.click(await box(first))
+    const late = await box(second)
+
+    // No wait between the two: the tab has not yet rendered the running save.
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    fireEvent.click(late)
+    expect(late).toBeChecked()
+
+    await vi.waitFor(() => expect(saved()).toHaveLength(1))
+    await vi.waitFor(() => expect(client.isMutating() + client.isFetching()).toBe(0))
+    await vi.waitFor(async () => expect(await box(first)).toBeEnabled())
+    expect(await box(second)).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    expect(stored[path]).toHaveLength(1)
   })
 })
 
