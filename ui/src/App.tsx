@@ -212,6 +212,7 @@ export function RequireAuth() {
   }
   return (
     <SessionScope key={sessionNo}>
+      <ThemeSync />
       <Shell />
     </SessionScope>
   )
@@ -315,7 +316,6 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <ThemeSync />
         <ToastProvider>
           <RouterProvider router={router} />
         </ToastProvider>

@@ -11,6 +11,11 @@ import { queryClient } from './lib/queryClient'
 import { ToastProvider, useToast } from './hooks/useToast'
 import { sessionToken } from './lib/session'
 
+// These tests count fetches and toasts; the theme sync's own /me query is noise here.
+vi.mock('./hooks/themeSync', () => ({
+  ThemeSync: () => null,
+}))
+
 let mounts = 0
 const finished = vi.fn()
 vi.mock('./components/layout/Shell', () => ({
