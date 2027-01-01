@@ -45,7 +45,7 @@ import { ModelPageLayout, SaveBar } from './ModelPageLayout'
 import { ModelSections } from './ModelSections'
 import { providerLabels, typeBadgeVariant, typeLabels } from './options'
 import { SavedDeployments } from './SavedDeployments'
-import { isCardEdited, NEW_CARD, openCard, rebaseCard, type OpenCard, type OpenCards } from './savedDeployments'
+import { isCardEdited, NEW_CARD, openCard, rebaseCard, type OpenCard, type OpenCards } from './savedCards'
 import { savedProbeSignature, TEST_FIELDS, useConnectionTest } from './useConnectionTest'
 import { useHealthByName } from './useHealthByName'
 

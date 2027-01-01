@@ -48,6 +48,7 @@ export function ModelAllowlistRows({
           'hover:bg-bg-tertiary',
           className,
           isSelected && 'bg-accent/5',
+          disabled && 'cursor-not-allowed',
         )}
       >
         <input
@@ -55,7 +56,7 @@ export function ModelAllowlistRows({
           checked={isSelected}
           onChange={() => onToggle(name)}
           disabled={disabled}
-          className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
+          className="accent-accent h-4 w-4 shrink-0 cursor-pointer disabled:cursor-not-allowed"
         />
         <span className="font-mono text-sm text-text-primary flex-1">{name}</span>
         {(option?.is_pattern || isPatternName(name)) && <PatternBadge withAccessHint />}

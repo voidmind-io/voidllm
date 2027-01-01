@@ -31,20 +31,20 @@ export function useOrgMCPAccess(orgId: string) {
   })
 }
 
-export function useSetOrgMCPAccess(orgId: string) {
+// The ids travel with the variables: a save that was paused offline runs with the
+// newest options of the hook, which may show another organization or team by then.
+export function useSetOrgMCPAccess() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (servers: string[]) =>
+    mutationFn: ({ orgId, servers }: { orgId: string; servers: string[] }) =>
       apiClient<{ servers: string[] }>(`/orgs/${orgId}/mcp-access`, {
         method: 'PUT',
         body: JSON.stringify({ servers }),
       }),
-    onSuccess: (saved) => {
+    onSuccess: (saved, { orgId }) => {
       // Shown also when the refresh fails: the next save starts from this list.
       queryClient.setQueryData(['mcp-access', 'org', orgId], saved)
-      queryClient.invalidateQueries({
-        queryKey: ['mcp-access', 'org', orgId],
-      })
+      queryClient.invalidateQueries({ queryKey: ['mcp-access', 'org', orgId] })
       invalidateGrantedUse(queryClient)
     },
   })
@@ -61,17 +61,16 @@ export function useTeamMCPAccess(orgId: string, teamId: string) {
   })
 }
 
-export function useSetTeamMCPAccess(orgId: string, teamId: string) {
+export function useSetTeamMCPAccess() {
   const queryClient = useQueryClient()
   return useMutation({
-    // The team at the start of the save: the hook may show another one when it ends.
-    onMutate: () => ({ key: ['mcp-access', 'team', orgId, teamId] }),
-    mutationFn: (servers: string[]) =>
+    mutationFn: ({ orgId, teamId, servers }: { orgId: string; teamId: string; servers: string[] }) =>
       apiClient<{ servers: string[] }>(
         `/orgs/${orgId}/teams/${teamId}/mcp-access`,
         { method: 'PUT', body: JSON.stringify({ servers }) },
       ),
-    onSuccess: (saved, _sent, { key }) => {
+    onSuccess: (saved, { orgId, teamId }) => {
+      const key = ['mcp-access', 'team', orgId, teamId]
       // Shown also when the refresh fails: the next save starts from this list.
       queryClient.setQueryData(key, saved)
       queryClient.invalidateQueries({ queryKey: key })

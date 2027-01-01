@@ -133,10 +133,10 @@ describe('what a change refreshes', () => {
   })
 
   it.each([
-    ['organization', () => useSetOrgMCPAccess('org-1')],
-    ['team', () => useSetTeamMCPAccess('org-1', 'team-1')],
+    ['organization', () => useSetOrgMCPAccess()],
+    ['team', () => useSetTeamMCPAccess()],
   ])('refreshes tools and sign-in status after %s access changed', async (_, hook) => {
-    const keys = await mutate(hook, ['s1'])
+    const keys = await mutate(hook, { orgId: 'org-1', teamId: 'team-1', servers: ['s1'] })
     expect(keys).toEqual(expect.arrayContaining(['mcp-server-tools', 'mcp-oauth-connection']))
   })
 

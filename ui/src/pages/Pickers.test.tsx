@@ -1,12 +1,10 @@
 /** Every picker and unpaged list offers what only a later page of the server holds. */
-import { act, render, renderHook, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactElement, ReactNode } from 'react'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactElement } from 'react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useSetTeamMCPAccess } from '../hooks/useMCPAccess'
-import { useSetTeamModelAccess } from '../hooks/useTeamModelAccess'
 import { ToastProvider } from '../hooks/useToast'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../lib/constants'
 import KeyCreatePage from './keys/KeyCreatePage'
@@ -60,6 +58,8 @@ let failing = ''
 let held = ''
 /** Allowlists by path. A save replaces one. */
 let stored: Record<string, string[]> = {}
+/** The organization of the caller. */
+let callerOrg = 'org-1'
 /** Set to make every read of an allowlist fail once it has been saved. */
 let failAfterSave = false
 
@@ -77,6 +77,7 @@ beforeEach(() => {
   held = ''
   stored = {}
   failAfterSave = false
+  callerOrg = 'org-1'
   caller = systemAdmin
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_invented')
   localStorage.setItem(SESSION_EXPIRY_KEY, '2099-01-01T00:00:00Z')
@@ -102,7 +103,7 @@ beforeEach(() => {
         status = 500
         body = { error: { message: 'no answer' } }
       } else if (path === '/me') {
-        body = { ...caller, org_id: 'org-1', mcp_personal_servers_enabled: false }
+        body = { ...caller, org_id: callerOrg, mcp_personal_servers_enabled: false }
       } else if (path === '/license') {
         body = { features: ['sso_oidc', 'fallback_chains'] }
       } else if (path.startsWith('/users/')) {
@@ -132,6 +133,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  onlineManager.setOnline(true)
   vi.unstubAllGlobals()
   localStorage.clear()
 })
@@ -332,39 +334,271 @@ describe('saving an allowlist', () => {
   })
 
   it.each([
-    ['models', useSetTeamModelAccess, ['team-model-access', 'org-1']],
-    ['MCP servers', useSetTeamMCPAccess, ['mcp-access', 'team', 'org-1']],
-  ])('of %s keeps the answer with the team it was sent for', async (_, useSave, key) => {
-    const client = new QueryClient()
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    )
-    const { result, rerender } = renderHook(({ team }) => useSave('org-1', team), {
-      wrapper,
-      initialProps: { team: 't1' },
-    })
-    let answer = () => {}
-    const waiting = new Promise<void>((resolve) => (answer = resolve))
+    ['organization models', <ModelsAccessTab />, '/orgs/org-1/model-access', [/model-one/, /model-two/]],
+    ['team models', <TeamModelsTab />, '/orgs/org-1/teams/t1/model-access', [/model-one/, /model-two/]],
+    ['organization MCP servers', <MCPAccessTab />, '/orgs/org-1/mcp-access', [/Docs server/, /Search server/]],
+    ['team MCP servers', <TeamMCPAccessTab />, '/orgs/org-1/teams/t1/mcp-access', [/Docs server/, /Search server/]],
+  ])('%s: takes no change during a save and keeps the edits when it fails', async (_, element, path, names) => {
+    const [first, second] = names
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[path] = []
+    showTab(element)
+    const box = (name: RegExp) => screen.findByRole('checkbox', { name })
+    await userEvent.click(await box(first))
+
     const server = globalThis.fetch
+    let fail = () => {}
+    const waiting = new Promise<void>((resolve) => (fail = resolve))
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method !== 'PUT') return server(input, init)
         await waiting
+        return { ok: false, status: 500, json: () => Promise.resolve({ error: { message: 'not saved' } }) }
+      }),
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await vi.waitFor(async () => expect(await box(second)).toBeDisabled())
+    expect(await box(first)).toBeDisabled()
+    await userEvent.click(await box(second))
+    await userEvent.click(await box(first))
+    expect(await box(first)).toBeChecked()
+    expect(await box(second)).not.toBeChecked()
+
+    await act(async () => fail())
+    expect(await screen.findByText('not saved')).toBeInTheDocument()
+    expect(await box(first)).toBeChecked()
+    expect(await box(second)).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    await userEvent.click(await box(second))
+    expect(await box(second)).toBeChecked()
+  })
+})
+
+describe('unsaved MCP edits and another allowlist on the same page', () => {
+  const docs = () => screen.findByRole('checkbox', { name: /Docs server/ })
+  const search = () => screen.findByRole('checkbox', { name: /Search server/ })
+  const save = () => screen.getByRole('button', { name: 'Save Changes' })
+
+  type Shown = ReturnType<typeof show>
+  const tabs = [
+    {
+      name: 'organization tab',
+      element: <MCPAccessTab />,
+      first: '/orgs/org-1/mcp-access',
+      second: '/orgs/org-2/mcp-access',
+      secondKey: ['mcp-access', 'org', 'org-2'],
+      toSecond: async ({ client }: Shown) => {
+        callerOrg = 'org-2'
+        await act(() => client.refetchQueries({ queryKey: ['me'] }))
+      },
+    },
+    {
+      name: 'team tab',
+      element: <TeamMCPAccessTab />,
+      first: '/orgs/org-1/teams/t1/mcp-access',
+      second: '/orgs/org-1/teams/t2/mcp-access',
+      secondKey: ['mcp-access', 'team', 'org-1', 't2'],
+      toSecond: async ({ router }: Shown) => {
+        await act(() => router.navigate('/teams/t2'))
+      },
+    },
+  ]
+
+  /** Both lists offer both servers; the first grants none, the second only Search. */
+  async function editFirst({ element, first, second }: (typeof tabs)[number]) {
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[first] = []
+    stored[second] = ['mcp-2']
+    const shown = showTab(element)
+    await userEvent.click(await docs())
+    expect(await docs()).toBeChecked()
+    return shown
+  }
+
+  async function expectSecondAsStored() {
+    await vi.waitFor(async () => expect(await search()).toBeChecked())
+    expect(await docs()).not.toBeChecked()
+    expect(save()).toBeDisabled()
+  }
+
+  it.each(tabs)('$name: shows the stored list of the other one, with nothing to save', async (tab) => {
+    const shown = await editFirst(tab)
+    await tab.toSecond(shown)
+    await expectSecondAsStored()
+    await userEvent.click(save())
+    expect(saved()).toHaveLength(0)
+  })
+
+  it.each(tabs)('$name: a save that ends after the switch leaves the other one alone', async (tab) => {
+    const shown = await editFirst(tab)
+    const server = globalThis.fetch
+    let answer = () => {}
+    const waiting = new Promise<void>((resolve) => (answer = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method === 'PUT' && input.endsWith(tab.first)) await waiting
         return server(input, init)
       }),
     )
-    let saving: Promise<unknown> = Promise.resolve()
-    act(() => {
-      saving = result.current.mutateAsync(['x'])
-    })
-    // Another team is shown before the answer is there.
-    rerender({ team: 't2' })
-    await act(async () => {
-      answer()
-      await saving
-    })
-    expect(client.getQueryData([...key, 't1'])).toBeDefined()
-    expect(client.getQueryData([...key, 't2'])).toBeUndefined()
+    await userEvent.click(save())
+    await tab.toSecond(shown)
+    await vi.waitFor(async () => expect(await search()).toBeChecked())
+    expect(await docs()).not.toBeChecked()
+
+    // No new read of the other list, so what the save writes to its cache stays visible.
+    failing = tab.second
+    await act(async () => answer())
+    await vi.waitFor(() => expect(shown.client.isMutating() + shown.client.isFetching()).toBe(0))
+    expect(shown.client.getQueryData(tab.secondKey)).toEqual({ servers: ['mcp-2'] })
+    await expectSecondAsStored()
+
+    // Edits made now start from the list shown and are sent for it.
+    failing = ''
+    await userEvent.click(await docs())
+    await userEvent.click(save())
+    await vi.waitFor(() => expect(stored[tab.second]).toEqual(['mcp-2', 'mcp-1']))
+    expect(stored[tab.first]).toEqual(['mcp-1'])
+  })
+})
+
+describe('an edit accepted before the checkboxes are disabled', () => {
+  it.each([
+    ['organization models', <ModelsAccessTab />, '/orgs/org-1/model-access', [/model-one/, /model-two/]],
+    ['team models', <TeamModelsTab />, '/orgs/org-1/teams/t1/model-access', [/model-one/, /model-two/]],
+    ['organization MCP servers', <MCPAccessTab />, '/orgs/org-1/mcp-access', [/Docs server/, /Search server/]],
+    ['team MCP servers', <TeamMCPAccessTab />, '/orgs/org-1/teams/t1/mcp-access', [/Docs server/, /Search server/]],
+  ])('%s: stays after the save', async (_, element, path, names) => {
+    const [first, second] = names
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[path] = []
+    const { client } = showTab(element)
+    const box = (name: RegExp) => screen.findByRole('checkbox', { name })
+    await userEvent.click(await box(first))
+    const late = await box(second)
+
+    // No wait between the two: the tab has not yet rendered the running save.
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    fireEvent.click(late)
+    expect(late).toBeChecked()
+
+    await vi.waitFor(() => expect(saved()).toHaveLength(1))
+    await vi.waitFor(() => expect(client.isMutating() + client.isFetching()).toBe(0))
+    await vi.waitFor(async () => expect(await box(first)).toBeEnabled())
+    expect(await box(second)).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    expect(stored[path]).toHaveLength(1)
+  })
+})
+
+describe('a save paused offline, sent after another allowlist is shown', () => {
+  type Shown = ReturnType<typeof show>
+  const toOrg = async ({ client }: Shown) => {
+    callerOrg = 'org-2'
+    await act(async () => void client.setQueryData(['me'], (me: object) => ({ ...me, org_id: 'org-2' })))
+  }
+  const toTeam = async ({ router }: Shown) => {
+    await act(() => router.navigate('/teams/t2'))
+  }
+
+  it.each([
+    {
+      name: 'organization models',
+      element: <ModelsAccessTab />,
+      box: /model-one/,
+      sent: { models: ['model-one'] },
+      paths: ['/orgs/org-1/model-access', '/orgs/org-2/model-access'],
+      keys: [['model-access', 'org-1'], ['model-access', 'org-2']],
+      switchAway: toOrg,
+    },
+    {
+      name: 'team models',
+      element: <TeamModelsTab />,
+      box: /model-one/,
+      sent: { models: ['model-one'] },
+      paths: ['/orgs/org-1/teams/t1/model-access', '/orgs/org-1/teams/t2/model-access'],
+      keys: [['team-model-access', 'org-1', 't1'], ['team-model-access', 'org-1', 't2']],
+      switchAway: toTeam,
+    },
+    {
+      name: 'organization MCP servers',
+      element: <MCPAccessTab />,
+      box: /Docs server/,
+      sent: { servers: ['mcp-1'] },
+      paths: ['/orgs/org-1/mcp-access', '/orgs/org-2/mcp-access'],
+      keys: [['mcp-access', 'org', 'org-1'], ['mcp-access', 'org', 'org-2']],
+      switchAway: toOrg,
+    },
+    {
+      name: 'team MCP servers',
+      element: <TeamMCPAccessTab />,
+      box: /Docs server/,
+      sent: { servers: ['mcp-1'] },
+      paths: ['/orgs/org-1/teams/t1/mcp-access', '/orgs/org-1/teams/t2/mcp-access'],
+      keys: [['mcp-access', 'team', 'org-1', 't1'], ['mcp-access', 'team', 'org-1', 't2']],
+      switchAway: toTeam,
+    },
+  ])('$name: goes to the one it was made for', async ({ element, box, sent, paths, keys, switchAway }) => {
+    const [first, second] = paths
+    stored['/orgs/org-1/mcp-access'] = ['mcp-1', 'mcp-2']
+    stored[first] = []
+    const shown = showTab(element)
+    await userEvent.click(await screen.findByRole('checkbox', { name: box }))
+
+    act(() => onlineManager.setOnline(false))
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await vi.waitFor(() => expect(shown.client.getMutationCache().getAll()[0]?.state.isPaused).toBe(true))
+    await switchAway(shown)
+    // Back online only once the tab has rendered for the other one.
+    await vi.waitFor(() => expect(shown.client.getQueryCache().find({ queryKey: keys[1] })).toBeDefined())
+    expect(saved()).toHaveLength(0)
+    // The other list is not read, so only the save could put something in its cache.
+    failing = second
+    await act(async () => onlineManager.setOnline(true))
+
+    await vi.waitFor(() => expect(saved()).toHaveLength(1))
+    await vi.waitFor(() => expect(shown.client.isMutating() + shown.client.isFetching()).toBe(0))
+    expect(saved()[0][0]).toBe(`/api/v1${first}`)
+    expect(shown.client.getQueryData(keys[0])).toEqual(sent)
+    expect(shown.client.getQueryData(keys[1])).toBeUndefined()
+    expect(stored[second]).toBeUndefined()
+  })
+})
+
+describe('a team model save that is answered after another team is shown', () => {
+  it('writes and refreshes what belongs to the team it was sent for', async () => {
+    const server = globalThis.fetch
+    let answer = () => {}
+    const waiting = new Promise<void>((resolve) => (answer = resolve))
+    let started = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          started = true
+          await waiting
+        }
+        return server(input, init)
+      }),
+    )
+    const { client, router } = showTab(<TeamModelsTab />)
+    const options = (team: string) => client.getQueryState(['model-options', 'team', 'org-1', team])
+    await userEvent.click(await screen.findByRole('checkbox', { name: /model-one/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await vi.waitFor(() => expect(started).toBe(true))
+
+    await act(() => router.navigate('/teams/t2'))
+    await vi.waitFor(() => expect(options('t2')?.data).toBeDefined())
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+    await act(async () => answer())
+    await vi.waitFor(() => expect(client.isMutating() + client.isFetching()).toBe(0))
+
+    expect(client.getQueryData(['team-model-access', 'org-1', 't1'])).toEqual({ models: ['model-one'] })
+    expect(client.getQueryData(['team-model-access', 'org-1', 't2'])).toEqual({ models: [] })
+    expect(options('t1')?.isInvalidated).toBe(true)
+    expect(options('t2')?.isInvalidated).toBe(false)
   })
 })
 
@@ -405,6 +639,144 @@ describe('team member picker', () => {
     await vi.waitFor(() => expect(select).toBeEnabled())
     await open(select)
     expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+  })
+
+  it('cancels the running requests when the dialog closes, and loads again when it opens', async () => {
+    const server = globalThis.fetch
+    const signals: AbortSignal[] = []
+    let holding = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string, init?: RequestInit) => {
+        if (!holding || !input.includes('/users/u2') || !init?.signal) return server(input, init)
+        const { signal } = init
+        signals.push(signal)
+        // Like fetch: no answer, and a rejection once the request is aborted.
+        return new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+      }),
+    )
+    show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+    const dialogPicker = () => within(screen.getByRole('dialog')).getByRole('combobox', { name: 'User' })
+    await userEvent.click(await button('Add Member'))
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    expect(signals[0].aborted).toBe(false)
+
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    expect(signals[0].aborted).toBe(true)
+
+    holding = false
+    await userEvent.click(await button('Add Member'))
+    await vi.waitFor(() => expect(dialogPicker()).toBeEnabled())
+    await open(dialogPicker())
+    expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}{Escape}')
+
+    // The complete list stays: the next opening offers it without reading it again.
+    const asked = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/users/u2')).length
+    const before = asked()
+    await userEvent.click(await button('Add Member'))
+    await vi.waitFor(() => expect(dialogPicker()).toBeEnabled())
+    await open(dialogPicker())
+    expect(await screen.findByRole('option', { name: /User u2/ })).toBeInTheDocument()
+    expect(asked()).toBe(before)
+  })
+
+  describe('adding a member', () => {
+    const dialog = () => screen.getByRole('dialog', { name: 'Add Team Member' })
+    const picker = () => within(dialog()).getByRole('combobox', { name: 'User' })
+    const posts = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+
+    async function pick(name: string) {
+      await vi.waitFor(() => expect(picker()).toBeEnabled())
+      await open(picker())
+      await choose(name)
+    }
+    async function submit() {
+      await userEvent.click(await button('Add Member'))
+      await pick('User u1')
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Add Member' }))
+    }
+    const added = () => ({ ok: true, status: 201, json: () => Promise.resolve({}) })
+
+    it('closes the dialog on success', async () => {
+      const server = globalThis.fetch
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string, init?: RequestInit) => (init?.method === 'POST' ? added() : server(input, init))),
+      )
+      show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await submit()
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.getByText('Member added to team')).toBeInTheDocument()
+    })
+
+    it('leaves a dialog opened anew alone when the answer of the dismissed one arrives', async () => {
+      const server = globalThis.fetch
+      let answer = () => {}
+      const waiting = new Promise<void>((resolve) => (answer = resolve))
+      let holdOptions = false
+      const optionSignals: AbortSignal[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string, init?: RequestInit) => {
+          if (init?.method === 'POST') {
+            await waiting
+            return added()
+          }
+          if (holdOptions && input.includes('/users/u2') && init?.signal) {
+            const { signal } = init
+            optionSignals.push(signal)
+            return new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+          }
+          return server(input, init)
+        }),
+      )
+      const { client } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await submit()
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      await userEvent.click(await button('Add Member'))
+      await pick('User u2')
+      // A renewal of the options is under way when the first answer arrives.
+      holdOptions = true
+      act(() => void client.invalidateQueries({ queryKey: ['org-member-options'] }))
+      await vi.waitFor(() => expect(optionSignals).toHaveLength(1))
+
+      await act(async () => answer())
+      expect(await screen.findByText('Member added to team')).toBeInTheDocument()
+      await vi.waitFor(() => expect(picker()).toBeEnabled())
+      expect(picker()).toHaveTextContent('User u2')
+      expect(within(dialog()).getByRole('button', { name: 'Add Member' })).toBeEnabled()
+      expect(optionSignals[0].aborted).toBe(false)
+    })
+
+    it('fails at once offline and sends nothing later', async () => {
+      const server = globalThis.fetch
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string, init?: RequestInit) => {
+          if (init?.method !== 'POST') return server(input, init)
+          if (!onlineManager.isOnline()) throw new TypeError('Failed to fetch')
+          return added()
+        }),
+      )
+      const { client } = show(<TeamMembersTab />, '/teams/:teamId', '/teams/t1')
+      await userEvent.click(await button('Add Member'))
+      await pick('User u1')
+      act(() => onlineManager.setOnline(false))
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Add Member' }))
+
+      expect(await screen.findByText('Failed to fetch')).toBeInTheDocument()
+      expect(client.getMutationCache().getAll().some((m) => m.state.isPaused)).toBe(false)
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      const before = posts().length
+      await act(async () => onlineManager.setOnline(true))
+      await vi.waitFor(() => expect(client.isMutating() + client.isFetching()).toBe(0))
+      expect(posts()).toHaveLength(before)
+    })
   })
 
   it('leaves out someone who is on another page of the member table', async () => {

@@ -37,6 +37,8 @@ export function useTeamMembers(orgId: string, teamId: string, cursor?: string) {
 export function useAddTeamMember(orgId: string, teamId: string) {
   const queryClient = useQueryClient()
   return useMutation({
+    // Fails at once offline: a queued request would be sent long after its dialog.
+    networkMode: 'always',
     mutationFn: (params: CreateTeamMemberParams) =>
       apiClient<TeamMembershipResponse>(
         `/orgs/${orgId}/teams/${teamId}/members`,

@@ -5,7 +5,7 @@ import { Dialog, ConfirmDialog } from '../components/ui/Dialog'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
-import { Select } from '../components/ui/Select'
+import { MemberRoleSelect } from '../components/features/MemberRoleSelect'
 import TabSwitcher from '../components/ui/TabSwitcher'
 import { StatCard } from '../components/ui/StatCard'
 import { CopyButton } from '../components/ui/CopyButton'
@@ -502,7 +502,8 @@ export default function OrgUsersPage() {
       render: (row) => {
         if (isAdmin && row.user_id !== me?.id && row.role !== 'system_admin') {
           return (
-            <Select
+            <MemberRoleSelect
+              userId={row.user_id}
               options={ROLE_OPTIONS}
               value={row.role === 'org_admin' ? 'org_admin' : 'member'}
               onChange={(newRole) => {

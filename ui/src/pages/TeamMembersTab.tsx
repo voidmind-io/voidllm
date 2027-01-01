@@ -1,12 +1,13 @@
-import React, { useId, useState } from 'react'
+import React, { useId, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Table } from '../components/ui/Table'
 import type { Column } from '../components/ui/Table'
 import { Dialog, ConfirmDialog } from '../components/ui/Dialog'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Select } from '../components/ui/Select'
+import { MemberRoleSelect } from '../components/features/MemberRoleSelect'
 import { StatCard } from '../components/ui/StatCard'
 import { TimeAgo } from '../components/ui/TimeAgo'
 import { useMe } from '../hooks/useMe'
@@ -196,7 +197,10 @@ function AddMemberDialog({
   const roleLabelId = useId()
   const [role, setRole] = useState('member')
   const [userIdError, setUserIdError] = useState<string | undefined>()
+  // Counts the closings, so that a late answer can tell whether its dialog is still open.
+  const closings = useRef(0)
 
+  const queryClient = useQueryClient()
   const addMember = useAddTeamMember(orgId, teamId)
   const { toast } = useToast()
   const optionList = useOrgMemberOptions(orgId, open)
@@ -224,6 +228,11 @@ function AddMemberDialog({
     }))
 
   function handleClose() {
+    closings.current += 1
+    // A request still running belongs to the dialog being closed, not to the next one.
+    addMember.reset()
+    // One request per member of the organization: none is wanted any more.
+    void queryClient.cancelQueries({ queryKey: ['org-member-options', orgId] })
     setUserId('')
     setRole('member')
     setUserIdError(undefined)
@@ -243,19 +252,19 @@ function AddMemberDialog({
     e.preventDefault()
     if (!validate()) return
 
-    addMember.mutate(
-      { user_id: userId, role },
-      {
-        onSuccess: () => {
-          toast({ variant: 'success', message: 'Member added to team' })
-          handleClose()
-        },
-        onError: (err) => {
-          toast({
-            variant: 'error',
-            message: membershipErrorMessage(err, 'Failed to add member'),
-          })
-        },
+    const sentFrom = closings.current
+    // Not the callbacks of mutate: those are dropped by the reset on closing, and
+    // the outcome is reported even after that.
+    void addMember.mutateAsync({ user_id: userId, role }).then(
+      () => {
+        toast({ variant: 'success', message: 'Member added to team' })
+        if (closings.current === sentFrom) handleClose()
+      },
+      (err: unknown) => {
+        toast({
+          variant: 'error',
+          message: membershipErrorMessage(err, 'Failed to add member'),
+        })
       },
     )
   }
@@ -346,7 +355,8 @@ export default function TeamMembersTab() {
       render: (row) => {
         if (canManage && row.user_id !== me?.id) {
           return (
-            <Select
+            <MemberRoleSelect
+              userId={row.user_id}
               options={TEAM_ROLE_OPTIONS}
               value={row.role === 'team_admin' ? 'team_admin' : 'member'}
               onChange={(newRole) => {

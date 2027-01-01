@@ -17,13 +17,16 @@ export default function MCPAccessTab() {
 
   const { data: globalServers, isLoading: serversLoading } = useAvailableGlobalMCPServers(orgId)
   const { data: access, error: accessError, refetch: refetchAccess } = useOrgMCPAccess(orgId)
-  const setAccess = useSetOrgMCPAccess(orgId)
+  const setAccess = useSetOrgMCPAccess()
   const { toast } = useToast()
 
   // null means "no unsaved edits — derive from server data".
   // Once the user makes a change this is populated with a copy of the server
   // set and subsequent toggles update it. On save success it resets to null.
-  const [pendingServers, setPendingServers] = useState<Set<string> | null>(null)
+  // The edits belong to one allowlist and are never shown for another.
+  const scope = orgId
+  const [pending, setPending] = useState<{ scope: string; servers: Set<string> } | null>(null)
+  const pendingServers = pending?.scope === scope ? pending.servers : null
 
   // The displayed selection: pending edits take priority over server data.
   const serverSet = useMemo(() => new Set(access?.servers ?? []), [access?.servers])
@@ -31,24 +34,26 @@ export default function MCPAccessTab() {
   const isDirty = pendingServers !== null
 
   function toggleServer(id: string) {
-    setPendingServers((prev) => {
-      const base = prev ?? new Set(access?.servers ?? [])
-      const next = new Set(base)
+    setPending((prev) => {
+      // First toggle: copy server baseline into local state
+      const next = new Set(prev?.scope === scope ? prev.servers : access?.servers)
       if (next.has(id)) {
         next.delete(id)
       } else {
         next.add(id)
       }
-      return next
+      return { scope, servers: next }
     })
   }
 
   function handleSave() {
     if (!pendingServers) return
-    setAccess.mutate(Array.from(pendingServers), {
+    const sent = pending
+    setAccess.mutate({ orgId, servers: Array.from(pendingServers) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'MCP access updated' })
-        setPendingServers(null)
+        // An edit accepted before the checkboxes were disabled was not sent: it stays.
+        setPending((prev) => (prev === sent ? null : prev))
       },
       onError: (err) => {
         toast({
@@ -140,13 +145,16 @@ export default function MCPAccessTab() {
                       'flex items-center gap-3 py-3 px-4 cursor-pointer transition-colors duration-150',
                       'hover:bg-bg-tertiary first:rounded-t-xl last:rounded-b-xl',
                       isSelected && 'bg-accent/5',
+                      setAccess.isPending && 'cursor-not-allowed',
                     )}
                   >
                     <input
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => toggleServer(server.id)}
-                      className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
+                      // A change made during the save would be dropped when it succeeds.
+                      disabled={setAccess.isPending}
+                      className="accent-accent h-4 w-4 shrink-0 cursor-pointer disabled:cursor-not-allowed"
                     />
                     <span className="text-sm text-text-primary flex-1 font-medium">
                       {server.name}

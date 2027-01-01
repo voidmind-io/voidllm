@@ -369,7 +369,7 @@ voidllm license verify < license.jwt
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 
 [![codecov](https://codecov.io/gh/voidmind-io/voidllm/graph/badge.svg?token=1OCK31RDMG)](https://codecov.io/gh/voidmind-io/voidllm)
-[![Go Report Card](https://goreportcard.com/badge/github.com/voidmind-io/voidllm)](https://goreportcard.com/report/github.com/voidmind-io/voidllm)
+[![Go Reference](https://pkg.go.dev/badge/github.com/voidmind-io/voidllm.svg)](https://pkg.go.dev/github.com/voidmind-io/voidllm)
 [![Go](https://img.shields.io/github/go-mod/go-version/voidmind-io/voidllm)](go.mod)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/voidllm)](https://artifacthub.io/packages/search?repo=voidllm)
 

@@ -20,7 +20,7 @@ export default function TeamModelsTab() {
 
   const { data: options, isError: optionsFailed, error: optionsError, refetch: refetchOptions } = useTeamModelOptions(orgId, teamId)
   const { data: access, isError: accessFailedNow, refetch: refetchAccess } = useTeamModelAccess(orgId, teamId)
-  const setAccess = useSetTeamModelAccess(orgId, teamId)
+  const setAccess = useSetTeamModelAccess()
   const { toast } = useToast()
 
   // null means "no unsaved edits — derive from server data".
@@ -66,10 +66,12 @@ export default function TeamModelsTab() {
   function save() {
     setConfirmScope(null)
     if (!pendingModels) return
-    setAccess.mutate(Array.from(pendingModels), {
+    const sent = pending
+    setAccess.mutate({ orgId, teamId, models: Array.from(pendingModels) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Team model access updated' })
-        setPending((prev) => (prev?.scope === scope ? null : prev))
+        // An edit accepted before the checkboxes were disabled was not sent: it stays.
+        setPending((prev) => (prev === sent ? null : prev))
       },
       onError: (err) => {
         toast({
@@ -201,7 +203,8 @@ export default function TeamModelsTab() {
                 stored={serverSet}
                 selected={selectedModels}
                 onToggle={toggleModel}
-                disabled={!canEdit}
+                // A change made during the save would be dropped when it succeeds.
+                disabled={!canEdit || setAccess.isPending}
                 className="first:rounded-t-lg last:rounded-b-lg"
               />
             )}

@@ -23,15 +23,17 @@ function useOrgModelAccess(orgId: string) {
   })
 }
 
-function useSetOrgModelAccess(orgId: string) {
+// The organization travels with the variables: a save that was paused offline runs
+// with the newest options of the hook, which may show another one by then.
+function useSetOrgModelAccess() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (models: string[]) =>
+    mutationFn: ({ orgId, models }: { orgId: string; models: string[] }) =>
       apiClient<{ models: string[] }>(`/orgs/${orgId}/model-access`, {
         method: 'PUT',
         body: JSON.stringify({ models }),
       }),
-    onSuccess: (saved) => {
+    onSuccess: (saved, { orgId }) => {
       // Shown also when the refresh fails: the next save starts from this list.
       queryClient.setQueryData(['model-access', orgId], saved)
       queryClient.invalidateQueries({ queryKey: ['model-access', orgId] })
@@ -54,7 +56,7 @@ export default function ModelsAccessTab() {
 
   const { data: options, isError: optionsFailed, error: optionsError, refetch: refetchOptions } = useOrgModelOptions(orgId)
   const { data: access, isError: accessFailedNow, refetch: refetchAccess } = useOrgModelAccess(orgId)
-  const setAccess = useSetOrgModelAccess(orgId)
+  const setAccess = useSetOrgModelAccess()
   const { toast } = useToast()
 
   // null means "no unsaved edits — derive from server data".
@@ -100,11 +102,13 @@ export default function ModelsAccessTab() {
   function save() {
     setConfirmScope(null)
     if (!pendingModels) return
-    setAccess.mutate(Array.from(pendingModels), {
+    const sent = pending
+    setAccess.mutate({ orgId, models: Array.from(pendingModels) }, {
       onSuccess: () => {
         toast({ variant: 'success', message: 'Access control updated' })
         // Reset to null so UI re-derives from the freshly invalidated query
-        setPending((prev) => (prev?.scope === scope ? null : prev))
+        // An edit accepted before the checkboxes were disabled was not sent: it stays.
+        setPending((prev) => (prev === sent ? null : prev))
       },
       onError: (err) => {
         toast({
@@ -192,6 +196,8 @@ export default function ModelsAccessTab() {
                 stored={serverSet}
                 selected={selectedModels}
                 onToggle={toggleModel}
+                // A change made during the save would be dropped when it succeeds.
+                disabled={setAccess.isPending}
                 className="first:rounded-t-xl last:rounded-b-xl"
               />
             )}
