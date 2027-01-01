@@ -88,6 +88,14 @@ type AnthropicAdapter struct {
 	// the current stream. Events that depend on message_start (content blocks,
 	// message_delta, message_stop) abort the stream when it is still false.
 	startSeen bool
+
+	// finishSent is set once the stream's only finish_reason chunk has been
+	// emitted. Later message_delta events then contribute usage only.
+	finishSent bool
+	// finishPending is set when a message_delta without a stop_reason arrives
+	// before the finish_reason chunk was emitted. message_stop emits the chunk
+	// if no later message_delta does.
+	finishPending bool
 }
 
 // anthropicIncomingMessage is the parsed form of a single message in the
@@ -1231,6 +1239,10 @@ func (a *AnthropicAdapter) TransformResponse(body []byte) ([]byte, error) {
 // as a normal response with zero prompt tokens. ping, content_block_stop and
 // unknown event types are unaffected.
 //
+// The client receives one finish_reason chunk: from the first message_delta that
+// carries a stop_reason, or at message_stop when none of them did. Usage is
+// taken from every message_delta.
+//
 // A "data: " line whose payload is not valid JSON (including "data: [DONE]")
 // and an Anthropic "error" event also abort the stream. Blank lines and lines
 // that do not start with "data: " are handled as before (blank lines pass
@@ -1430,13 +1442,24 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 			return nil, errStreamTransformAborted
 		}
 		a.usage.merge(usage)
-		reason := mapStopReason(stopReason)
-		chunk := a.buildChunk(openAIChunkDelta{}, &reason)
-		return [][]byte{appendDataPrefix(chunk)}, nil
+		if a.finishSent {
+			return nil, nil
+		}
+		if stopReason == nil {
+			// A later message_delta may still carry the stop_reason.
+			a.finishPending = true
+			return nil, nil
+		}
+		return [][]byte{a.finishLine(stopReason)}, nil
 
 	case "message_stop":
 		if !a.startSeen {
 			return nil, errStreamTransformAborted
+		}
+		var lines [][]byte
+		if a.finishPending && !a.finishSent {
+			// No message_delta carried a stop_reason.
+			lines = append(lines, a.finishLine(nil))
 		}
 		// When the client requested stream_options.include_usage, emit a
 		// trailing usage-only chunk before [DONE], mirroring OpenAI's final
@@ -1446,10 +1469,10 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		// TransformStreamLine again.
 		if a.includeUsage {
 			if usageLine := a.buildStreamUsageChunk(); usageLine != nil {
-				return [][]byte{appendDataPrefix(usageLine), []byte("data: [DONE]")}, nil
+				lines = append(lines, appendDataPrefix(usageLine))
 			}
 		}
-		return [][]byte{[]byte("data: [DONE]")}, nil
+		return append(lines, []byte("data: [DONE]")), nil
 
 	case "ping", "content_block_stop":
 		return nil, nil
@@ -1457,6 +1480,14 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 	default:
 		return nil, nil
 	}
+}
+
+// finishLine builds the stream's finish_reason line and records that it was
+// emitted.
+func (a *AnthropicAdapter) finishLine(stopReason *string) []byte {
+	a.finishSent = true
+	reason := mapStopReason(stopReason)
+	return appendDataPrefix(a.buildChunk(openAIChunkDelta{}, &reason))
 }
 
 // decodeMessageDelta reads stop_reason and usage of a message_delta event.

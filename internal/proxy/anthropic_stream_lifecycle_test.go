@@ -166,6 +166,100 @@ func TestAnthropicStreamLifecycle_NormalStream(t *testing.T) {
 	}
 }
 
+func TestAnthropicStreamLifecycle_OneFinishReason(t *testing.T) {
+	t.Parallel()
+
+	const (
+		noReason  = `data: {"type":"message_delta","delta":{},"usage":{"input_tokens":20,"output_tokens":3}}`
+		nullDelta = `data: {"type":"message_delta","delta":{"stop_reason":null},"usage":{"input_tokens":20,"output_tokens":3}}`
+		endTurn   = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":20,"output_tokens":3}}`
+		maxTokens = `data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}`
+		usageOnly = `data: {"type":"message_delta","delta":{},"usage":{"output_tokens":9}}`
+	)
+
+	tests := []struct {
+		name   string
+		deltas []string
+		want   string
+		// wantAt is the index of the event that must produce the finish_reason;
+		// len(deltas) stands for message_stop.
+		wantAt         int
+		wantCompletion int
+	}{
+		{"both carry a stop_reason, first wins", []string{endTurn, maxTokens}, "stop", 0, 9},
+		{"only the first carries a stop_reason", []string{endTurn, usageOnly}, "stop", 0, 9},
+		{"stop_reason missing, then set", []string{noReason, maxTokens}, "length", 1, 9},
+		{"stop_reason null, then set", []string{nullDelta, maxTokens}, "length", 1, 9},
+		{"no stop_reason at all", []string{noReason, usageOnly}, "stop", 2, 9},
+		{"single delta without stop_reason", []string{noReason}, "stop", 1, 3},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			a := &AnthropicAdapter{includeUsage: true}
+			for _, l := range []string{lcMessageStart, lcBlockStart, lcBlockDelta, lcBlockStop} {
+				if _, err := a.TransformStreamLine([]byte(l)); err != nil {
+					t.Fatalf("line %q: %v", l, err)
+				}
+			}
+
+			var reasons, lines []string
+			var at []int
+			for i, l := range append(append([]string{}, tc.deltas...), lcMessageStop) {
+				out, err := a.TransformStreamLine([]byte(l))
+				if err != nil {
+					t.Fatalf("line %q: %v", l, err)
+				}
+				for _, o := range out {
+					lines = append(lines, string(o))
+					if string(o) == "data: [DONE]" {
+						continue
+					}
+					for _, ch := range parseChunk(t, o).Choices {
+						if ch.FinishReason != nil {
+							reasons = append(reasons, *ch.FinishReason)
+							at = append(at, i)
+						}
+					}
+				}
+			}
+
+			if len(reasons) != 1 {
+				t.Fatalf("finish_reasons = %q, want exactly one", reasons)
+			}
+			if reasons[0] != tc.want || at[0] != tc.wantAt {
+				t.Errorf("finish_reason = %q at event %d, want %q at event %d", reasons[0], at[0], tc.want, tc.wantAt)
+			}
+			// The finish chunk precedes the usage chunk, which precedes [DONE].
+			if len(lines) != 3 || !strings.Contains(lines[0], `"finish_reason":"`) ||
+				!strings.Contains(lines[1], `"usage":{`) || lines[2] != "data: [DONE]" {
+				t.Errorf("lines = %q, want finish chunk, usage chunk, [DONE]", lines)
+			}
+
+			u := a.StreamUsage()
+			if u.PromptTokens != 20 || u.CompletionTokens != tc.wantCompletion || u.TotalTokens != 20+tc.wantCompletion {
+				t.Errorf("StreamUsage = %+v, want prompt 20 completion %d", u, tc.wantCompletion)
+			}
+		})
+	}
+}
+
+// A stream without any message_delta gets no invented finish_reason.
+func TestAnthropicStreamLifecycle_NoMessageDelta(t *testing.T) {
+	t.Parallel()
+
+	a := &AnthropicAdapter{startSeen: true}
+	out, err := a.TransformStreamLine([]byte(lcMessageStop))
+	if err != nil {
+		t.Fatalf("message_stop: %v", err)
+	}
+	if len(out) != 1 || string(out[0]) != "data: [DONE]" {
+		t.Errorf("output = %q, want only [DONE]", out)
+	}
+}
+
 // lifecycleUpstream serves the given SSE data lines as an Anthropic stream.
 func lifecycleUpstream(t *testing.T, lines []string) *httptest.Server {
 	t.Helper()
