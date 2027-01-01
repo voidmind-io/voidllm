@@ -19,7 +19,7 @@ import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isPatternName } from '../../lib/modelPattern'
 import { draftPayload, sameDeployment, valuesFromDeployment, type DeploymentValues } from './deploymentForm'
 import { DraftDeployments } from './DraftDeployments'
-import { isDraftEdited, type Drafts } from './draftDeployments'
+import { isDraftEdited, type Drafts } from './draftCards'
 import {
   buildCreateParams,
   duplicateDeployment,

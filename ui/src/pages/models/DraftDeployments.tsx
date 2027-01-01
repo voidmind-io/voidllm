@@ -2,7 +2,7 @@ import { Button } from '../../components/ui/Button'
 import type { ProviderKey } from '../../lib/providers'
 import { DeploymentFields } from './DeploymentFields'
 import { validateDeployment } from './deploymentForm'
-import { newDraft, type Drafts, type OpenDraft } from './draftDeployments'
+import { newDraft, type Drafts, type OpenDraft } from './draftCards'
 import { IconPencil, IconTrash } from './icons'
 import { providerLabels } from './options'
 
