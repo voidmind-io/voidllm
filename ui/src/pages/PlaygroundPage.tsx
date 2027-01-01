@@ -1543,7 +1543,10 @@ export default function PlaygroundPage() {
                         canSend
                           /* text-white on the brand gradient: allow-listed brand contrast */
                           ? 'bg-linear-to-br from-[var(--gradient-start)] via-[var(--gradient-mid)] to-[var(--gradient-end)] text-white hover:brightness-110 hover:shadow-[0_0_16px_var(--color-accent-glow)] cursor-pointer'
-                          : 'bg-bg-secondary border border-border text-text-tertiary cursor-not-allowed opacity-50',
+                          : cn(
+                              'bg-bg-secondary border border-border text-text-tertiary cursor-not-allowed',
+                              !loading && 'opacity-50',
+                            ),
                       )}
                       aria-label="Send message"
                     >
@@ -1551,7 +1554,7 @@ export default function PlaygroundPage() {
                         <span
                           role="status"
                           aria-label="Loading"
-                          className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-bg-primary border-t-transparent"
+                          className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent"
                         />
                       ) : (
                         <svg
