@@ -15,7 +15,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 | # | Connection | Target | Needs a license | On by default | Can be disabled by config |
 |---|---|---|---|---|---|
-| 1 | Update check | `api.github.com` | No | Yes (release builds) | No, block it at the firewall |
+| 1 | Update check | `api.github.com` | No | Yes (release builds) | Yes, `settings.update_check: false` |
 | 2 | License heartbeat | `license.voidllm.ai` | A license key must be present | Yes, when a key is present | No, block it at the firewall |
 | 3 | Price catalog refresh | `models.dev` | No | No | Yes, off unless enabled |
 | 4 | Model providers (proxied requests) | URLs you configure | No | Yes, this is the product | n/a |
@@ -37,7 +37,7 @@ The container `voidllm-ner` in `sidecar` and `remote` setups is a program of its
 ### 1. Update check (phones home without a license)
 
 - **Target:** `https://api.github.com/repos/voidmind-io/voidllm/releases/latest` (GitHub, not a VoidMind server).
-- **Trigger:** a background goroutine, first run 5 minutes after start, then every 24 hours. It starts whenever the binary was built with a version other than `dev`, which is every released binary and image. **No license is needed.** Code: `internal/app/app.go` (update checker block), `internal/update/checker.go`.
+- **Trigger:** a background goroutine, first run 5 minutes after start, then every 24 hours. Unless disabled (see below), it starts whenever the binary was built with a version other than `dev`, which is every released binary and image. **No license is needed.** Code: `internal/app/app.go` (update checker block), `internal/update/checker.go`.
 - **Data sent:** a plain `GET` with `Accept` and `User-Agent: VoidLLM/<version>`. No instance ID, no key, no usage data. GitHub sees the source IP address of your server and the version in the user agent.
 - **Data used:** the latest release tag, URL and notes are cached in the database and shown in the admin UI as "update available".
 - **How to disable:** set `settings.update_check: false` (or `VOIDLLM_SETTINGS_UPDATE_CHECK=false` when the YAML leaves it unset). The default is `true`. When disabled, VoidLLM makes no request to `api.github.com` and logs `update check disabled` once at startup; the admin UI simply shows no update banner. Alternatively block outbound access to `api.github.com` at your firewall or egress proxy. The check is best effort: failures are logged at debug level as a fixed category (never the raw error, which can name a proxy) and have no other effect. A binary built without a version (a plain `go build`, version `dev`) does not run the check. Development mode (`--dev`) does not switch it off.
