@@ -1023,11 +1023,14 @@ var errStreamMaxBytesExceeded = errors.New("mcp proxy: stream exceeded configure
 // server that sends data slowly.
 //
 // maxBytes, when non-zero, is the settings.mcp.stream_max_bytes ceiling
-// (h.MCPStreamMaxBytes): once the running total of bytes written would
-// exceed it, Write returns errStreamMaxBytesExceeded instead of writing
-// anything more. Zero means unbounded. A pointer receiver is required — the
-// written counter must survive across the many Write calls a single io.Copy
-// makes into the same flushingWriter.
+// (h.MCPStreamMaxBytes): a Write that would take the running total past it
+// writes only the part that still fits and returns errStreamMaxBytesExceeded.
+// A write or flush error takes precedence over that sentinel. Without such an
+// error, a stream cut off here has had exactly maxBytes bytes written out,
+// however the upstream's data was split into reads; that is not proof the
+// caller received them. Zero means unbounded. A pointer receiver is required —
+// the written counter must survive across the many Write calls a single
+// io.Copy makes into the same flushingWriter.
 type flushingWriter struct {
 	w        *bufio.Writer
 	maxBytes int64
@@ -1036,8 +1039,10 @@ type flushingWriter struct {
 
 // Write implements io.Writer.
 func (f *flushingWriter) Write(p []byte) (int, error) {
-	if f.maxBytes > 0 && f.written+int64(len(p)) > f.maxBytes {
-		return 0, errStreamMaxBytesExceeded
+	var limitErr error
+	if f.maxBytes > 0 && int64(len(p)) > f.maxBytes-f.written {
+		p = p[:f.maxBytes-f.written]
+		limitErr = errStreamMaxBytesExceeded
 	}
 	n, err := f.w.Write(p)
 	f.written += int64(n)
@@ -1047,7 +1052,7 @@ func (f *flushingWriter) Write(p []byte) (int, error) {
 	if err := f.w.Flush(); err != nil {
 		return n, err
 	}
-	return n, nil
+	return n, limitErr
 }
 
 // HandleMCPProxySSE handles GET requests for the MCP SSE transport.
