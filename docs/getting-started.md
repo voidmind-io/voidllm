@@ -74,7 +74,7 @@ curl http://localhost:8080/v1/chat/completions \
   -d '{"model": "default", "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
-VoidLLM resolves `default` to whatever model you configured with that alias, forwards the request, and streams the response back. Under 500 microseconds of overhead.
+VoidLLM resolves `default` to whatever model you configured with that alias, forwards the request, and streams the response back. VoidLLM adds under 2 ms of overhead without the PII filter.
 
 ## Connect Your IDE
 
